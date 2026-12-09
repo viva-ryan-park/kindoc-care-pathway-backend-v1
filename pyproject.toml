@@ -155,3 +155,5 @@ tortoise_orm = "app.db.config.TORTOISE_ORM"
 
 [tool.codespell]
 skip = "uv.lock"
+# 요구사항 번호 접두어(SER: 보안 요구사항)를 영어 오타로 잡지 않게 한다.
+ignore-words-list = "ser"

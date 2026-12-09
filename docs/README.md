@@ -27,6 +27,7 @@
 | [새 도메인 만들기](guide/new-domain.md) | 예시 도메인을 복사해 만드는 순서와 체크리스트 |
 | [테스트 작성](guide/testing.md) | 테스트 세 종류를 언제 쓰는지, factory 쓰는 법 |
 | [보안](guide/security.md) | 식약처 의료기기 사이버보안 기준(요구사항 35개)과 템플릿 적용 현황 (초안) |
+| [보안 준수 기준](guide/security-baseline.md) | 이 서비스가 지킬 보안 기준. 로그인·계정·인증부터 적용. 설계 문서의 바탕 (초안) |
 
 설명서는 `fastapi-template` 저장소의 예시 도메인(`product_categories`, `products`) 코드를 인용한다. 이 저장소에는 예시 도메인이 없다.
 코드를 바꾸면 인용한 설명서도 함께 고친다.
