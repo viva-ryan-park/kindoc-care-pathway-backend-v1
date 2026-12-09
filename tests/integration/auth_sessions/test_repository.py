@@ -24,7 +24,7 @@ async def test_update_refresh_token_hash_current_hash_moves_to_previous(
     session = await create_auth_session(await create_account(), refresh_token="old")
 
     is_updated = await repository.update_refresh_token_hash(
-        session.id, hash_token("old"), hash_token("new")
+        session.id, hash_token("old"), hash_token("new"), session.expires_at
     )
 
     assert is_updated
@@ -42,7 +42,7 @@ async def test_update_refresh_token_hash_stale_hash_changes_nothing(
     session = await create_auth_session(await create_account(), refresh_token="current")
 
     is_updated = await repository.update_refresh_token_hash(
-        session.id, hash_token("stale"), hash_token("new")
+        session.id, hash_token("stale"), hash_token("new"), session.expires_at
     )
 
     assert not is_updated
@@ -109,3 +109,17 @@ async def test_update_revoked_for_account_ends_only_that_account_sessions(
         second.id: SessionRevokeReason.NEW_LOGIN,
         others.id: None,
     }
+
+
+async def test_update_refresh_token_hash_saves_new_session_end(
+    repository: AuthSessionRepository,
+) -> None:
+    session = await create_auth_session(await create_account(), refresh_token="old")
+    new_expires_at = (datetime.now(UTC) + timedelta(hours=5)).replace(microsecond=0)
+
+    await repository.update_refresh_token_hash(
+        session.id, hash_token("old"), hash_token("new"), new_expires_at
+    )
+
+    saved = await AuthSession.get(id=session.id)
+    assert saved.expires_at == new_expires_at

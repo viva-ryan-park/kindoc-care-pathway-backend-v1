@@ -81,6 +81,16 @@ class AuthSessionService:
 
     async def refresh(self, refresh_token: str | None) -> IssuedTokens:
         """새 액세스 토큰을 주고 리프레시 토큰을 바꾼다. 세션이 끝나는 시각은 늘리지 않는다."""
+        return await self._rotate(refresh_token, is_extending=False)
+
+    async def extend(self, refresh_token: str | None) -> IssuedTokens:
+        """로그인을 연장한다. 세션이 끝나는 시각을 지금부터 세션 시간만큼 뒤로 늘린다 (SS-01).
+
+        사용자가 연장 안내에서 직접 확인할 때만 부른다. 리프레시 토큰도 새로 바꾼다.
+        """
+        return await self._rotate(refresh_token, is_extending=True)
+
+    async def _rotate(self, refresh_token: str | None, *, is_extending: bool) -> IssuedTokens:
         if not refresh_token:
             raise SessionExpiredError()
         now = datetime.now(UTC)
@@ -99,12 +109,18 @@ class AuthSessionService:
             raise AccountStoppedError()
 
         new_refresh_token = generate_refresh_token()
+        expires_at = (
+            now + timedelta(hours=self.settings.session_hours)
+            if is_extending
+            else session.expires_at
+        )
         is_updated = await self.repository.update_refresh_token_hash(
-            session.id, current_hash, hash_token(new_refresh_token)
+            session.id, current_hash, hash_token(new_refresh_token), expires_at
         )
         if not is_updated:
             # 같은 토큰으로 다른 요청이 먼저 갱신했다.
             raise SessionExpiredError()
+        session.expires_at = expires_at
         return self._issue_tokens(session, account, new_refresh_token, now)
 
     async def logout(self, current_account: CurrentAccount) -> None:

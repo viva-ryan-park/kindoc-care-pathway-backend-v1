@@ -35,12 +35,19 @@ class AuthSessionRepository:
         )
 
     async def update_refresh_token_hash(
-        self, session_id: int, current_hash: str, new_hash: str
+        self, session_id: int, current_hash: str, new_hash: str, expires_at: datetime
     ) -> bool:
-        """현재 해시가 그대로일 때만 바꾼다. 동시에 들어온 두 갱신 요청 중 하나만 성공한다."""
+        """현재 해시가 그대로일 때만 바꾼다. 동시에 들어온 두 갱신 요청 중 하나만 성공한다.
+
+        세션이 끝나는 시각도 함께 저장한다 (연장하지 않으면 원래 값).
+        """
         updated_count = await AuthSession.filter(
             id=session_id, refresh_token_hash=current_hash, revoked_at__isnull=True
-        ).update(refresh_token_hash=new_hash, previous_refresh_token_hash=current_hash)
+        ).update(
+            refresh_token_hash=new_hash,
+            previous_refresh_token_hash=current_hash,
+            expires_at=expires_at,
+        )
         return updated_count == 1
 
     async def update_revoked(

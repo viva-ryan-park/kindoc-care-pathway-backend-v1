@@ -14,6 +14,7 @@ from tests.factories.accounts import PASSWORD, WEAK_PASSWORD, create_account
 _LOGIN_URL = "/api/v1/auth/login"
 _REFRESH_URL = "/api/v1/auth/refresh"
 _LOGOUT_URL = "/api/v1/auth/logout"
+_EXTEND_URL = "/api/v1/auth/extend"
 _ME_URL = "/api/v1/me"
 _COOKIE = "pathway_refresh_token"
 
@@ -272,3 +273,58 @@ async def test_login_twice_at_same_time_creates_one_session(client: AsyncClient)
 
     assert sorted(response.status_code for response in responses) == [200, 409]
     assert await AuthSession.filter(account_id=account.id).count() == 1
+
+
+async def test_extend_near_end_moves_session_end_three_hours_ahead(client: AsyncClient) -> None:
+    account = await create_account(email="user@example.com")
+    await _login(client, "user@example.com")
+    await AuthSession.filter(account_id=account.id).update(
+        expires_at=datetime.now(UTC) + timedelta(minutes=5)
+    )
+    old_cookie = client.cookies[_COOKIE]
+    before = datetime.now(UTC)
+
+    response = await client.post(_EXTEND_URL)
+
+    assert response.status_code == 200
+    session = await AuthSession.get(account_id=account.id)
+    assert session.expires_at >= before + timedelta(hours=3) - timedelta(seconds=1)
+    # 응답 시각은 초 단위까지만 내보낸다
+    response_expires_at = datetime.fromisoformat(_data(response.json())["session_expires_at"])
+    assert response_expires_at == session.expires_at.replace(microsecond=0)
+    assert client.cookies[_COOKIE] != old_cookie
+    me = await client.get(_ME_URL, headers=_bearer(response))
+    assert me.status_code == 200
+
+
+async def test_extend_then_old_cookie_reused_ends_session(client: AsyncClient) -> None:
+    account = await create_account(email="user@example.com")
+    await _login(client, "user@example.com")
+    old_cookie = client.cookies[_COOKIE]
+    await client.post(_EXTEND_URL)
+
+    client.cookies.set(_COOKIE, old_cookie)
+    reused = await client.post(_EXTEND_URL)
+
+    assert _error_code(reused) == "SESSION_EXPIRED"
+    session = await AuthSession.get(account_id=account.id)
+    assert session.revoked_reason == SessionRevokeReason.REUSE_DETECTED
+
+
+async def test_extend_after_session_end_returns_session_expired(client: AsyncClient) -> None:
+    account = await create_account(email="user@example.com")
+    await _login(client, "user@example.com")
+    await AuthSession.filter(account_id=account.id).update(
+        expires_at=datetime.now(UTC) - timedelta(seconds=1)
+    )
+
+    response = await client.post(_EXTEND_URL)
+
+    assert response.status_code == 401
+    assert _error_code(response) == "SESSION_EXPIRED"
+
+
+async def test_extend_without_cookie_returns_session_expired(client: AsyncClient) -> None:
+    response = await client.post(_EXTEND_URL)
+
+    assert _error_code(response) == "SESSION_EXPIRED"

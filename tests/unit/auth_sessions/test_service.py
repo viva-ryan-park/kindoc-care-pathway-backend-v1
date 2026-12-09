@@ -163,11 +163,47 @@ async def test_refresh_valid_token_rotates_and_keeps_session_expiry(
     tokens = await service.refresh("old")
 
     repository.update_refresh_token_hash.assert_awaited_once_with(
-        3, hash_token("old"), hash_token(tokens.refresh_token)
+        3, hash_token("old"), hash_token(tokens.refresh_token), session.expires_at
     )
     assert tokens.refresh_token != "old"
     assert tokens.response.session_expires_at == session.expires_at
     assert 0 < tokens.refresh_cookie_max_age <= 3 * 60 * 60
+
+
+async def test_extend_valid_token_moves_session_end_and_rotates(
+    service: AuthSessionService, repository: AsyncMock, account_service: AsyncMock
+) -> None:
+    session = build_auth_session(
+        build_account(id=7),
+        id=3,
+        refresh_token="old",
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
+    repository.get_auth_session_by_refresh_token_hash.return_value = session
+    repository.update_refresh_token_hash.return_value = True
+    account_service.get_account.return_value = _account_response()
+    before = datetime.now(UTC)
+
+    tokens = await service.extend("old")
+
+    expires_at = repository.update_refresh_token_hash.await_args.args[3]
+    assert before + timedelta(hours=3) <= expires_at <= datetime.now(UTC) + timedelta(hours=3)
+    assert tokens.response.session_expires_at == expires_at
+    assert tokens.refresh_token != "old"
+    assert tokens.refresh_cookie_max_age > 2 * 60 * 60
+
+
+async def test_extend_ended_session_raises_session_expired(
+    service: AuthSessionService, repository: AsyncMock
+) -> None:
+    repository.get_auth_session_by_refresh_token_hash.return_value = build_auth_session(
+        build_account(id=7), expires_at=datetime.now(UTC) - timedelta(seconds=1)
+    )
+
+    with pytest.raises(SessionExpiredError):
+        await service.extend("token")
+
+    repository.update_refresh_token_hash.assert_not_awaited()
 
 
 async def test_refresh_without_cookie_raises_session_expired(service: AuthSessionService) -> None:

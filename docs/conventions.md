@@ -889,3 +889,7 @@ async def list_checkups(
 - 토큰·비밀번호·리프레시 토큰 쿠키 값은 로그와 응답에 남기지 않는다 (§11).
 - 오류 코드: 토큰 없음·잘못됨·세션 끝남은 401 `UNAUTHENTICATED`(화면은 토큰을 갱신하고 다시 요청),
   갱신 실패는 401 `SESSION_EXPIRED`(다시 로그인), 로그인 실패는 401 `LOGIN_FAILED`, 중지된 계정은 403 `ACCOUNT_STOPPED`.
+  이미 로그인된 곳이 있으면 409 `DUPLICATE_SESSION`(사용자가 확인하면 `end_previous_session=true` 로 다시 로그인),
+  다른 곳의 새 로그인으로 세션이 끝났으면 갱신 때 401 `SESSION_REPLACED`(그 사실을 알리고 다시 로그인).
+- 갱신(`/auth/refresh`)은 세션이 끝나는 시각을 늘리지 않는다. 늘리는 것은 사용자가 연장 안내에서 확인할 때 부르는
+  연장(`/auth/extend`)뿐이다. 이유: 화면이 열려 있기만 해도 로그인이 끝없이 이어지지 않게 한다 (SS-01).

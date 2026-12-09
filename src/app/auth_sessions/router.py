@@ -72,6 +72,29 @@ async def refresh(
 
 
 @router.post(
+    "/extend",
+    response_model=ApiResponse[TokenResponse],
+    status_code=status.HTTP_200_OK,
+    summary="로그인 연장",
+)
+async def extend(
+    response: Response,
+    service: Annotated[AuthSessionService, Depends(get_auth_session_service)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    refresh_token: RefreshCookie = None,
+) -> ApiResponse[TokenResponse]:
+    """로그인이 끝나는 시각을 지금부터 세션 시간(3시간)만큼 늘린다.
+
+    사용자가 연장 안내에서 확인할 때만 부른다. 리프레시 토큰도 새로 바꾼다.
+
+    오류는 토큰 갱신과 같다 (SESSION_EXPIRED, SESSION_REPLACED, ACCOUNT_STOPPED).
+    """
+    tokens = await service.extend(refresh_token)
+    _set_refresh_cookie(response, tokens, settings)
+    return ok(tokens.response)
+
+
+@router.post(
     "/logout",
     response_model=ApiResponse[None],
     status_code=status.HTTP_200_OK,
