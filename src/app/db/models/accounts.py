@@ -24,6 +24,7 @@ class Account(Model, BaseMixin):
         default=False, description="다음 로그인에서 비밀번호를 바꿔야 하는지 (초기화된 계정)"
     )
     password_changed_at = fields.DatetimeField(description="비밀번호를 마지막으로 정한 시각")
+    last_login_at = fields.DatetimeField(null=True, description="마지막 로그인 시각")
 
     class Meta:
         table = "accounts"
