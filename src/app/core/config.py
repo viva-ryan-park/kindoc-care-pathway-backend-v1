@@ -3,6 +3,7 @@
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 type Environment = Literal["local", "dev", "qa", "prod", "test"]
@@ -24,6 +25,15 @@ class Settings(BaseSettings):
     log_json: bool = False
 
     cors_origins: list[str] = []
+
+    # 액세스 토큰 서명 키 (HMAC-SHA256, 32자 이상). 기본값을 두지 않는다.
+    # 값이 빠지면 앱이 시작할 때 실패한다 (보안 준수 기준 SS-07).
+    jwt_secret: SecretStr = Field(min_length=32)
+    # 아래 시간은 보안 운영기준 잠정값이다 (보안 준수 기준 §3). 승인되면 값만 바꾼다.
+    access_token_minutes: int = Field(default=60, ge=1)
+    session_hours: int = Field(default=3, ge=1)
+    # 리프레시 토큰 쿠키의 Secure 속성. http 인 로컬 개발에서만 false 로 둔다.
+    refresh_cookie_secure: bool = True
 
     @property
     def docs_enabled(self) -> bool:

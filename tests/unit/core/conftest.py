@@ -25,6 +25,7 @@ _BASE_ENV = {
     "LOG_JSON": "false",
     "LOG_LEVEL": "INFO",
     "CORS_ORIGINS": "[]",
+    "JWT_SECRET": "unit-test-only-jwt-secret-0123456789abcdef",  # pragma: allowlist secret
 }
 
 

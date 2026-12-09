@@ -21,6 +21,7 @@ from app.db.config import build_tortoise_config
 
 _MYSQL_IMAGE = "mysql:9.7.4"
 _MYSQL_PORT = 3306
+TEST_JWT_SECRET = "integration-test-only-jwt-secret-0123456789"  # pragma: allowlist secret
 
 
 @pytest.fixture(scope="session")
@@ -37,6 +38,9 @@ async def app(database_url: str) -> AsyncIterator[FastAPI]:
     # 환경 변수를 바꾸고 캐시를 비워 테스트 DB 를 보게 한다.
     os.environ["DATABASE_URL"] = database_url
     os.environ["ENVIRONMENT"] = "test"
+    os.environ["JWT_SECRET"] = TEST_JWT_SECRET
+    # 테스트 클라이언트는 http 로 호출하므로 Secure 쿠키를 받지 못한다.
+    os.environ["REFRESH_COOKIE_SECURE"] = "false"
     get_settings.cache_clear()
 
     await migrate(config=build_tortoise_config(database_url))

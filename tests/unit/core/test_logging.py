@@ -7,16 +7,24 @@ from typing import Any
 
 import pytest
 from loguru import logger
+from pydantic import SecretStr
 
 from app.core.config import Settings
 from app.core.logging import configure_logging
 
+_JWT_SECRET = "unit-test-only-jwt-secret-0123456789abcdef"  # pragma: allowlist secret
 _DATABASE_URL = "mysql://unit:unit@127.0.0.1:1/unit"
 
 
 def _settings(*, log_json: bool) -> Settings:
     # .env 를 읽지 않고 필요한 값만 넣는다.
-    return Settings(_env_file=None, database_url=_DATABASE_URL, log_json=log_json, log_level="INFO")
+    return Settings(
+        _env_file=None,
+        database_url=_DATABASE_URL,
+        jwt_secret=SecretStr(_JWT_SECRET),
+        log_json=log_json,
+        log_level="INFO",
+    )
 
 
 @pytest.fixture
