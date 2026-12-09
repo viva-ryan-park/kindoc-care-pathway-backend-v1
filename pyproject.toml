@@ -1,0 +1,158 @@
+[project]
+name = "kindoc-care-pathway-backend"
+version = "0.1.0"
+description = "Kindoc Care Pathway 백엔드 API"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+  "fastapi>=0.162",
+  "uvicorn[standard]>=0.54",
+  "gunicorn>=26.2",
+  "uvicorn-worker>=0.4",
+  "pydantic>=2.14",
+  "pydantic-settings>=2.16",
+  "tortoise-orm[asyncmy]>=1.1,<2",
+  "fastapi-pagination[tortoise]>=0.16",
+  "loguru>=0.7.3",
+  "sentry-sdk[fastapi]>=2.73",
+]
+
+[dependency-groups]
+dev = [
+  "ruff>=0.17",
+  "mypy>=2.4",
+  "pytest>=9.2",
+  "pytest-asyncio>=1.4",
+  "pytest-cov>=7.1",
+  "pytest-mock>=3.17",
+  "httpx>=0.28",
+  "testcontainers[mysql]>=4.15",
+  "import-linter>=2.15",
+  "pip-audit>=2.10",
+  "pre-commit>=4.7",
+  "detect-secrets>=1.5",
+  "codespell>=2.4",
+]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "app"
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+src = ["src", "tests"]
+# 검사하지 않는 곳:
+# - docs: 코드 블록이 ❌ 예시처럼 일부러 틀린 코드나 일부만 보여 주는 코드다
+# - migrations: Tortoise 가 생성하는 파일이라 손으로 고치지 않는다 (규약 §9)
+extend-exclude = ["docs", "migrations"]
+
+[tool.ruff.lint]
+select = [
+  "E", "F", "W", # pycodestyle, pyflakes
+  "I", # import 정렬
+  "N", # 네이밍
+  "UP", # 최신 문법
+  "B", # 흔한 버그
+  "S", # 보안
+  "ASYNC", # async 안의 블로킹 호출
+  "FAST", # FastAPI
+  "DTZ", # 시간대 없는 datetime
+  "SIM", "RUF", "C4", "PT", "RET", "ARG",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# 테스트: assert 사용, 쓰지 않는 fixture 인자, 테스트 컨테이너용 가짜 비밀번호를 허용한다
+"tests/**" = ["S101", "S105", "S106", "ARG"]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+plugins = ["pydantic.mypy"]
+mypy_path = "src"
+files = ["src", "tests"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+# 테스트와 fixture 가 이벤트 루프 하나를 함께 쓴다. 세션 fixture 가 연 DB 연결 풀을 모든 테스트가 쓰기 때문이다.
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths = ["tests"]
+# 커버리지는 여기서 켜지 않는다. 일부 테스트만 돌릴 때도 전체 80% 기준이 걸려 실패하기 때문이다.
+# 전체 검사(make test, CI)만 --cov 로 켠다. 측정 방법과 기준은 아래 [tool.coverage] 에 둔다.
+addopts = "-ra"
+
+[tool.coverage.run]
+branch = true
+source = ["src/app"]
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+skip_covered = true
+
+[tool.importlinter]
+# 패키지 사이 import 방향 (ADR 0008). 실행: make lint
+# 도메인 이름을 적지 않고 와일드카드로 쓴다 — 도메인을 추가해도 여기를 고치지 않는다.
+# 도메인 사이 규칙(다른 도메인의 repository 금지 등)은 "같은/다른 도메인"을 구분해야 해서
+# tests/architecture/test_domain_boundaries.py 가 검사한다.
+root_package = "app"
+
+[[tool.importlinter.contracts]]
+name = "lib·enums 는 app 의 다른 패키지를 import 하지 않는다"
+type = "forbidden"
+source_modules = ["app.lib", "app.enums"]
+forbidden_modules = ["app.*"]
+
+[[tool.importlinter.contracts]]
+name = "core 는 lib 외의 app 패키지를 import 하지 않는다"
+type = "forbidden"
+source_modules = ["app.core"]
+forbidden_modules = [
+  "app.api", "app.main", "app.db", "app.enums", "app.integrations",
+  "app.*.router", "app.*.service", "app.*.repository", "app.*.dependencies",
+  "app.*.schemas", "app.*.exceptions",
+]
+
+[[tool.importlinter.contracts]]
+name = "db.models 는 도메인·core·integrations 를 import 하지 않는다"
+type = "forbidden"
+source_modules = ["app.db.models"]
+forbidden_modules = [
+  "app.api", "app.main", "app.core", "app.integrations",
+  "app.*.router", "app.*.service", "app.*.repository", "app.*.dependencies",
+  "app.*.schemas", "app.*.exceptions",
+]
+
+[[tool.importlinter.contracts]]
+name = "integrations 는 도메인·db 를 import 하지 않는다"
+type = "forbidden"
+source_modules = ["app.integrations"]
+forbidden_modules = [
+  "app.api", "app.main", "app.db",
+  "app.*.router", "app.*.service", "app.*.repository", "app.*.dependencies",
+  "app.*.schemas", "app.*.exceptions",
+]
+
+[[tool.importlinter.contracts]]
+name = "router 는 repository 와 모델을 직접 import 하지 않는다"
+type = "forbidden"
+source_modules = ["app.*.router"]
+forbidden_modules = ["app.*.repository", "app.db.models"]
+# router → dependencies → repository 는 정상 경로라 직접 import 만 막는다.
+allow_indirect_imports = true
+
+[tool.tortoise]
+# 마이그레이션 CLI(`tortoise makemigrations` 등)가 읽는 설정 위치
+tortoise_orm = "app.db.config.TORTOISE_ORM"
+
+[tool.codespell]
+skip = "uv.lock"

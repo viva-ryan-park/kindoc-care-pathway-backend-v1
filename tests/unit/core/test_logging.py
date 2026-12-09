@@ -1,0 +1,68 @@
+"""loguru 설정 — JSON 출력 모양과 표준 logging 연결 (ADR 0009)."""
+
+import json
+import logging
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from loguru import logger
+
+from app.core.config import Settings
+from app.core.logging import configure_logging
+
+_DATABASE_URL = "mysql://unit:unit@127.0.0.1:1/unit"
+
+
+def _settings(*, log_json: bool) -> Settings:
+    # .env 를 읽지 않고 필요한 값만 넣는다.
+    return Settings(_env_file=None, database_url=_DATABASE_URL, log_json=log_json, log_level="INFO")
+
+
+@pytest.fixture
+def json_logging() -> Iterator[None]:
+    configure_logging(_settings(log_json=True))
+    yield
+    configure_logging(_settings(log_json=False))
+
+
+def _json_lines(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines() if line]
+
+
+@pytest.mark.usefixtures("json_logging")
+def test_json_log_puts_keyword_arguments_at_top_level(capsys: pytest.CaptureFixture[str]) -> None:
+    logger.info("item_created", item_id=3)
+
+    [line] = _json_lines(capsys)
+    assert line["event"] == "item_created"
+    assert line["level"] == "INFO"
+    assert line["item_id"] == 3
+    assert line["timestamp"].endswith("+00:00")  # 로그 시각은 UTC
+
+
+@pytest.mark.usefixtures("json_logging")
+def test_json_log_includes_traceback_for_exception(capsys: pytest.CaptureFixture[str]) -> None:
+    try:
+        raise ValueError("boom")
+    except ValueError as error:
+        logger.opt(exception=error).error("payment_failed")
+
+    [line] = _json_lines(capsys)
+    assert "ValueError: boom" in line["exception"]
+
+
+@pytest.mark.usefixtures("json_logging")
+def test_stdlib_log_keeps_original_logger_name(capsys: pytest.CaptureFixture[str]) -> None:
+    logging.getLogger("tortoise").info("connected")
+
+    [line] = _json_lines(capsys)
+    assert (line["logger"], line["event"]) == ("tortoise", "connected")
+
+
+@pytest.mark.usefixtures("json_logging")
+def test_stdlib_debug_below_log_level_is_dropped(capsys: pytest.CaptureFixture[str]) -> None:
+    # LOG_LEVEL=INFO 면 Tortoise 의 SQL 로그(DEBUG)는 나가지 않는다.
+    logging.getLogger("tortoise.db_client").debug("SELECT 1")
+
+    assert _json_lines(capsys) == []

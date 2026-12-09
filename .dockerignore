@@ -1,0 +1,10 @@
+# 이미지에 넣을 파일만 허용한다. 나머지(.env, .venv, tests, docs, .git 등)는 모두 제외된다.
+# 새 파일을 이미지에 넣어야 하면 여기에 ! 줄을 추가한다.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!migrations/
+!gunicorn.conf.py
+**/__pycache__

@@ -1,0 +1,56 @@
+"""테스트 공통 설정 (ADR 0018).
+
+- DB 가 필요한 테스트(app, client fixture 를 쓰는 테스트)가 처음 실행될 때 testcontainers 로
+  MySQL 8.4 를 띄우고 실제 마이그레이션 파일을 적용한다. 세션이 끝나면 컨테이너를 지운다.
+- 앱은 세션에 하나만 띄운다 (lifespan 으로 DB 연결 풀까지 연다).
+- 단위 테스트는 이 fixture 를 쓰지 않으므로 컨테이너 없이 돈다.
+"""
+
+import os
+from collections.abc import AsyncIterator, Iterator
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from testcontainers.community.mysql import MySqlContainer
+from tortoise import Tortoise
+from tortoise.migrations.api.migrate import migrate
+
+from app.core.config import get_settings
+from app.db.config import build_tortoise_config
+
+_MYSQL_IMAGE = "mysql:8.4"
+_MYSQL_PORT = 3306
+
+
+@pytest.fixture(scope="session")
+def database_url() -> Iterator[str]:
+    with MySqlContainer(_MYSQL_IMAGE, username="test", password="test", dbname="test") as mysql:
+        host = mysql.get_container_host_ip()
+        port = mysql.get_exposed_port(_MYSQL_PORT)
+        yield f"mysql://test:test@{host}:{port}/test"
+
+
+@pytest.fixture(scope="session")
+async def app(database_url: str) -> AsyncIterator[FastAPI]:
+    # 설정은 get_settings() 한 곳에서만 읽는다.
+    # 환경 변수를 바꾸고 캐시를 비워 테스트 DB 를 보게 한다.
+    os.environ["DATABASE_URL"] = database_url
+    os.environ["ENVIRONMENT"] = "test"
+    get_settings.cache_clear()
+
+    await migrate(config=build_tortoise_config(database_url))
+    await Tortoise.close_connections()
+
+    # 환경 변수를 바꾼 뒤에 import 한다. app.main 은 import 될 때 설정을 읽어 앱을 만든다.
+    from app.main import create_app
+
+    test_app = create_app()
+    async with test_app.router.lifespan_context(test_app):
+        yield test_app
+
+
+@pytest.fixture
+async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        yield client

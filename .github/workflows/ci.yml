@@ -1,0 +1,61 @@
+# PR 과 main 푸시마다 도는 검사. 로컬과 같은 Makefile 타깃을 부른다 (규약 §1.1).
+# 이미지는 빌드만 하고 올리지 않는다 — 배포(CD)는 서비스마다 정한다.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: lint · typecheck · test · audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.3.3  # v8 부터 메이저 태그(v10)를 내지 않아 전체 버전으로 고정한다
+        with:
+          version: "0.13.6"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Lint (Ruff, import 방향)
+        run: make lint
+
+      - name: Type check
+        run: make typecheck
+
+      # 테스트 DB 는 testcontainers 가 Docker 로 띄운다. GitHub 의 Ubuntu 러너에는 Docker 가 있다.
+      - name: Test (커버리지 80% 미만이면 실패)
+        run: make test
+
+      - name: Dependency audit
+        run: make audit
+
+  image:
+    name: docker build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

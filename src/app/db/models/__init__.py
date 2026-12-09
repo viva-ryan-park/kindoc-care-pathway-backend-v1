@@ -1,0 +1,7 @@
+"""모든 Tortoise 모델을 여기서 모은다.
+
+Tortoise 는 이 패키지(app.db.models) 하나만 등록한다 (db/config.py).
+모델 파일을 새로 만들면 아래에 import 를 추가해야 Tortoise 와 마이그레이션이 그 모델을 찾는다.
+"""
+
+__all__: list[str] = []
