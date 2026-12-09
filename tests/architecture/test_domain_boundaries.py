@@ -8,6 +8,8 @@ import-linter 는 "같은 도메인 / 다른 도메인"을 구분하는 표현�
 - dependencies → 다른 도메인의 dependencies, service : 다른 도메인의 service 를 주입받는다
 - service → 다른 도메인의 service, schemas : 주입받은 service 의 타입,
   그 service 가 돌려준 값의 타입
+- router → auth_sessions 의 dependencies, schemas : 로그인 사용자 확인(get_current_account)과
+  그 타입(CurrentAccount). 모든 API 가 쓰는 인증 진입점이라 예외로 둔다 (규약 §15, ADR 0021)
 그 밖의 경우 — 다른 도메인의 repository, router 에서 다른 도메인 — 는 모두 위반이다.
 """
 
@@ -25,6 +27,9 @@ _ALLOWED_CROSS_DOMAIN = frozenset(
         ("service", "schemas"),
     }
 )
+# 인증 진입점: 어느 도메인의 router 든 이 도메인의 dependencies·schemas 를 쓸 수 있다.
+_AUTH_DOMAIN = f"{_ROOT}.auth_sessions"
+_ALLOWED_AUTH_LAYERS = frozenset({("router", "dependencies"), ("router", "schemas")})
 
 
 @cache
@@ -68,8 +73,11 @@ def test_cross_domain_imports_go_through_service() -> None:
                 if imported_domain is None or imported_domain == domain:
                     continue
                 pair = (_layer_of(importer, domain), _layer_of(imported, imported_domain))
-                if pair not in _ALLOWED_CROSS_DOMAIN:
-                    violations.append(f"{importer} → {imported}")
+                if pair in _ALLOWED_CROSS_DOMAIN:
+                    continue
+                if imported_domain == _AUTH_DOMAIN and pair in _ALLOWED_AUTH_LAYERS:
+                    continue
+                violations.append(f"{importer} → {imported}")
 
     assert violations == [], (
         "다른 도메인은 dependencies·service 를 통해서만 쓴다 (규약 §2):\n" + "\n".join(violations)

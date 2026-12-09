@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from app.accounts.schemas import AccountCreateData
 from app.db.models import Account, PasswordHistory
 
@@ -22,3 +24,6 @@ class AccountRepository:
 
     async def create_password_history(self, account: Account, password_hash: str) -> None:
         await PasswordHistory.create(account=account, password_hash=password_hash)
+
+    async def update_last_login_at(self, account_id: int, logged_in_at: datetime) -> None:
+        await Account.filter(id=account_id).update(last_login_at=logged_in_at)

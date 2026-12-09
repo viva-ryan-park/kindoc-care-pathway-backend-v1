@@ -8,9 +8,11 @@ import pytest
 from pytest_mock import MockerFixture
 from tortoise.exceptions import IntegrityError
 
+from app.accounts import service as service_module
 from app.accounts.exceptions import (
     AccountCenterInvalidError,
     AccountEmailDuplicatedError,
+    AccountNotFoundError,
     PasswordPolicyViolationError,
 )
 from app.accounts.repository import AccountRepository
@@ -98,3 +100,36 @@ async def test_create_account_duplicated_email_raises_email_duplicated(
 
     with pytest.raises(AccountEmailDuplicatedError):
         await service.create_account(_request())
+
+
+async def test_get_account_missing_raises_not_found(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = None
+
+    with pytest.raises(AccountNotFoundError):
+        await service.get_account(1)
+
+
+async def test_verify_credentials_matching_password_returns_account(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_by_email.return_value = build_account(id=7)
+
+    account = await service.verify_credentials(" User@Example.com ", PASSWORD)
+
+    assert account is not None
+    assert account.id == 7
+    repository.get_account_by_email.assert_awaited_once_with("user@example.com")
+
+
+@pytest.mark.parametrize("has_account", [True, False])
+async def test_verify_credentials_wrong_password_or_missing_account_returns_none(
+    service: AccountService, repository: AsyncMock, mocker: MockerFixture, has_account: bool
+) -> None:
+    repository.get_account_by_email.return_value = build_account() if has_account else None
+    spy = mocker.spy(service_module, "verify_password")
+
+    assert await service.verify_credentials("user@example.com", WEAK_PASSWORD) is None
+    # 없는 계정에도 비밀번호 확인을 한 번 한다 — 응답 시간으로 계정이 있는지 알 수 없게
+    assert spy.call_count == 1

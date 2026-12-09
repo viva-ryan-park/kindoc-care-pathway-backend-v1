@@ -30,3 +30,4 @@
 | [0018](0018-테스트-DB-testcontainers.md) | 테스트 DB | 미리 띄운 DB 대신 testcontainers, `make test` 하나로 | 채택 |
 | [0019](0019-서버-실행-gunicorn.md) | 서버 실행 | gunicorn + Uvicorn worker 유지 (`uvicorn-worker` 패키지) | 채택 |
 | [0020](0020-Python-버전.md) | Python 버전 | 3.14 (지원 기간이 가장 길고 핵심 의존성이 모두 지원) | 채택 |
+| [0021](0021-인증-방식.md) | 인증 방식 | 자체 계정, JWT 액세스 토큰 + 세션 테이블 + HttpOnly 리프레시 쿠키, 요청마다 세션 확인 | 채택 |

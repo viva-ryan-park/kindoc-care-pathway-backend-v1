@@ -1,4 +1,4 @@
-from app.core.exceptions import BusinessRuleError, ConflictError
+from app.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
 
 
 class AccountEmailDuplicatedError(ConflictError):
@@ -14,3 +14,8 @@ class AccountCenterInvalidError(BusinessRuleError):
 class PasswordPolicyViolationError(BusinessRuleError):
     code = "PASSWORD_POLICY_VIOLATION"
     message = "비밀번호는 영문, 숫자, 특수문자를 모두 넣어 8~64자로 정해 주세요."
+
+
+class AccountNotFoundError(NotFoundError):
+    code = "ACCOUNT_NOT_FOUND"
+    message = "계정을 찾을 수 없습니다."

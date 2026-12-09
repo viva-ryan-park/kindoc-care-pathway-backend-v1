@@ -1,0 +1,194 @@
+"""로그인 API 통합 테스트 — 실제 MySQL(testcontainers)에 HTTP 로 호출한다 (TER-005)."""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from httpx import AsyncClient, Response
+
+from app.db.models import Account, AuthSession
+from app.enums.accounts import AccountStatus
+from app.enums.auth_sessions import SessionRevokeReason
+from tests.factories.accounts import PASSWORD, WEAK_PASSWORD, create_account
+
+_LOGIN_URL = "/api/v1/auth/login"
+_REFRESH_URL = "/api/v1/auth/refresh"
+_LOGOUT_URL = "/api/v1/auth/logout"
+_ME_URL = "/api/v1/me"
+_COOKIE = "pathway_refresh_token"
+
+
+def _data(body: dict[str, Any]) -> Any:
+    assert body["success"] is True
+    assert body["error"] is None
+    return body["data"]
+
+
+def _error_code(response: Response) -> str:
+    body = response.json()
+    assert body["success"] is False
+    code: str = body["error"]["code"]
+    return code
+
+
+async def _login(client: AsyncClient, email: str) -> Response:
+    return await client.post(_LOGIN_URL, json={"email": email, "password": PASSWORD})
+
+
+def _bearer(response: Response) -> dict[str, str]:
+    return {"Authorization": f"Bearer {_data(response.json())['access_token']}"}
+
+
+async def test_login_valid_credentials_returns_token_and_http_only_cookie(
+    client: AsyncClient,
+) -> None:
+    account = await create_account(email="user@example.com")
+
+    response = await _login(client, " User@Example.com ")
+
+    assert response.status_code == 200
+    data = _data(response.json())
+    assert data["token_type"] == "Bearer"
+    assert data["access_token_expires_at"].endswith("+09:00")
+    assert "refresh_token" not in data
+    cookie = response.headers["set-cookie"]
+    assert cookie.startswith(f"{_COOKIE}=")
+    assert "HttpOnly" in cookie
+    assert "SameSite=strict" in cookie
+    assert "Path=/api/v1/auth" in cookie
+    saved = await Account.get(id=account.id)
+    assert saved.last_login_at is not None
+    session = await AuthSession.get(account_id=account.id)
+    # 쿠키 값이 아니라 해시만 저장한다
+    assert client.cookies[_COOKIE] != session.refresh_token_hash
+
+
+async def test_login_wrong_password_and_missing_account_return_same_error(
+    client: AsyncClient,
+) -> None:
+    await create_account(email="user@example.com")
+
+    wrong_password = await client.post(
+        _LOGIN_URL, json={"email": "user@example.com", "password": WEAK_PASSWORD}
+    )
+    missing_account = await _login(client, "missing@example.com")
+
+    assert wrong_password.status_code == missing_account.status_code == 401
+    assert _error_code(wrong_password) == _error_code(missing_account) == "LOGIN_FAILED"
+    assert wrong_password.json()["error"]["message"] == missing_account.json()["error"]["message"]
+    assert await AuthSession.all().count() == 0
+
+
+async def test_login_stopped_account_returns_403(client: AsyncClient) -> None:
+    await create_account(email="user@example.com", status=AccountStatus.STOPPED)
+
+    response = await _login(client, "user@example.com")
+
+    assert response.status_code == 403
+    assert _error_code(response) == "ACCOUNT_STOPPED"
+
+
+async def test_me_with_access_token_returns_my_account(client: AsyncClient) -> None:
+    account = await create_account(email="user@example.com")
+    login = await _login(client, "user@example.com")
+
+    response = await client.get(_ME_URL, headers=_bearer(login))
+
+    assert response.status_code == 200
+    data = _data(response.json())
+    assert data["id"] == account.id
+    assert data["email"] == "user@example.com"
+    assert "password_hash" not in data
+
+
+async def test_me_without_or_with_bad_token_returns_401(client: AsyncClient) -> None:
+    without_token = await client.get(_ME_URL)
+    bad_token = await client.get(_ME_URL, headers={"Authorization": "Bearer not-a-jwt"})
+
+    assert without_token.status_code == bad_token.status_code == 401
+    assert _error_code(without_token) == _error_code(bad_token) == "UNAUTHENTICATED"
+
+
+async def test_refresh_with_cookie_rotates_cookie_and_keeps_session_expiry(
+    client: AsyncClient,
+) -> None:
+    await create_account(email="user@example.com")
+    login = await _login(client, "user@example.com")
+    old_cookie = client.cookies[_COOKIE]
+
+    response = await client.post(_REFRESH_URL)
+
+    assert response.status_code == 200
+    assert client.cookies[_COOKIE] != old_cookie
+    data = _data(response.json())
+    assert data["session_expires_at"] == _data(login.json())["session_expires_at"]
+    me = await client.get(_ME_URL, headers=_bearer(response))
+    assert me.status_code == 200
+
+
+async def test_refresh_reused_old_cookie_ends_session(client: AsyncClient) -> None:
+    account = await create_account(email="user@example.com")
+    await _login(client, "user@example.com")
+    old_cookie = client.cookies[_COOKIE]
+    await client.post(_REFRESH_URL)
+    new_cookie = client.cookies[_COOKIE]
+
+    client.cookies.set(_COOKIE, old_cookie)
+    reused = await client.post(_REFRESH_URL)
+    client.cookies.set(_COOKIE, new_cookie)
+    after_reuse = await client.post(_REFRESH_URL)
+
+    assert _error_code(reused) == "SESSION_EXPIRED"
+    # 이전 토큰이 다시 쓰였으므로 새 토큰까지 막힌다
+    assert _error_code(after_reuse) == "SESSION_EXPIRED"
+    session = await AuthSession.get(account_id=account.id)
+    assert session.revoked_reason == SessionRevokeReason.REUSE_DETECTED
+
+
+async def test_refresh_without_cookie_returns_session_expired(client: AsyncClient) -> None:
+    response = await client.post(_REFRESH_URL)
+
+    assert response.status_code == 401
+    assert _error_code(response) == "SESSION_EXPIRED"
+
+
+async def test_refresh_after_session_end_time_returns_session_expired(client: AsyncClient) -> None:
+    account = await create_account(email="user@example.com")
+    await _login(client, "user@example.com")
+    await AuthSession.filter(account_id=account.id).update(
+        expires_at=datetime.now(UTC) - timedelta(seconds=1)
+    )
+
+    response = await client.post(_REFRESH_URL)
+
+    assert _error_code(response) == "SESSION_EXPIRED"
+
+
+async def test_logout_rejects_same_access_token_and_refresh(client: AsyncClient) -> None:
+    account = await create_account(email="user@example.com")
+    login = await _login(client, "user@example.com")
+    cookie = client.cookies[_COOKIE]
+
+    response = await client.post(_LOGOUT_URL, headers=_bearer(login))
+
+    assert response.status_code == 200
+    assert f"{_COOKIE}=" in response.headers["set-cookie"]
+    # 액세스 토큰은 아직 만료 전이지만 세션이 끝나 거절된다 (SS-04)
+    me = await client.get(_ME_URL, headers=_bearer(login))
+    assert _error_code(me) == "UNAUTHENTICATED"
+    client.cookies.set(_COOKIE, cookie)
+    refresh = await client.post(_REFRESH_URL)
+    assert _error_code(refresh) == "SESSION_EXPIRED"
+    session = await AuthSession.get(account_id=account.id)
+    assert session.revoked_reason == SessionRevokeReason.LOGOUT
+
+
+async def test_stopped_after_login_rejects_access_token_and_refresh(client: AsyncClient) -> None:
+    account = await create_account(email="user@example.com")
+    login = await _login(client, "user@example.com")
+    await Account.filter(id=account.id).update(status=AccountStatus.STOPPED)
+
+    me = await client.get(_ME_URL, headers=_bearer(login))
+    refresh = await client.post(_REFRESH_URL)
+
+    assert _error_code(me) == "UNAUTHENTICATED"
+    assert _error_code(refresh) == "ACCOUNT_STOPPED"

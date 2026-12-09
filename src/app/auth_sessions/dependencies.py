@@ -1,0 +1,37 @@
+from typing import Annotated
+
+from fastapi import Depends
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from app.accounts.dependencies import get_account_service
+from app.accounts.service import AccountService
+from app.auth_sessions.repository import AuthSessionRepository
+from app.auth_sessions.schemas import CurrentAccount
+from app.auth_sessions.service import AuthSessionService
+from app.core.config import Settings, get_settings
+
+# 헤더가 없을 때 FastAPI 기본 403 대신 우리 401(UNAUTHENTICATED)을 내려고 auto_error=False.
+_bearer = HTTPBearer(auto_error=False, description="로그인으로 받은 액세스 토큰")
+
+
+def get_auth_session_repository() -> AuthSessionRepository:
+    return AuthSessionRepository()
+
+
+def get_auth_session_service(
+    repository: Annotated[AuthSessionRepository, Depends(get_auth_session_repository)],
+    account_service: Annotated[AccountService, Depends(get_account_service)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AuthSessionService:
+    return AuthSessionService(repository, account_service, settings)
+
+
+async def get_current_account(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    service: Annotated[AuthSessionService, Depends(get_auth_session_service)],
+) -> CurrentAccount:
+    """로그인 사용자. 로그인이 필요한 모든 API 가 이 의존성을 쓴다 (규약 §15).
+
+    토큰이 없거나 맞지 않으면 401 UNAUTHENTICATED.
+    """
+    return await service.authenticate(credentials.credentials if credentials else None)

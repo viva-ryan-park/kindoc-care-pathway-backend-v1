@@ -1,6 +1,6 @@
 # 코드 규약 (초안)
 
-> 상태: **초안 — 검토 중**. 확정 전까지 바뀔 수 있다. 확정되지 않은 항목은 §15 에 모아 둔다.
+> 상태: **초안 — 검토 중**. 확정 전까지 바뀔 수 있다.
 
 이 문서는 팀의 모든 FastAPI 프로젝트가 따르는 공통 구조와 개발 규칙이다.
 새 프로젝트는 이 템플릿에서 시작하고, 이 문서를 그대로 따른다.
@@ -85,7 +85,6 @@ src/app/
     schemas.py         # Schema, RequestSchema 베이스
     pagination.py      # PageParams, paginate(), to_page_response()
     constants.py       # 앱 전체에서 쓰는 고정 값
-    security.py        # (자리만) 인증
   db/
     base.py            # 공통 컬럼 mixin (id, created_at, updated_at)
     config.py          # TORTOISE_ORM 설정
@@ -863,7 +862,30 @@ Python 파일의 포매터를 Ruff 로 지정한다.
 - git 이 만드는 Merge·Revert 메시지는 그대로 둔다.
 - 말머리를 바꾸려면 `.pre-commit-config.yaml` 의 `commit-message-prefix` 정규식과 이 표를 함께 고친다.
 
-## 15. 미확정
+## 15. 인증
 
-1. **인증.** 이번 템플릿 범위 밖이다. `core/security.py` 에 자리만 두고, 인증 방식(JWT, 세션 등)과
-   현재 사용자를 얻는 의존성 모양은 다음 단계에서 정한다.
+방식과 이유는 ADR 0021, 지킬 기준은 [보안 준수 기준](guide/security-baseline.md) §2.
+
+- **로그인이 필요한 API 는 `get_current_account` 의존성을 받는다.** 로그인 없이 여는 API(헬스 체크, 로그인·토큰 갱신)만 받지 않는다.
+  이유: 인증을 빠뜨린 API 가 생기지 않게, "받지 않은 API 는 공개"로 리뷰에서 바로 보이게 한다 (IA-01).
+
+```python
+from app.auth_sessions.dependencies import get_current_account
+from app.auth_sessions.schemas import CurrentAccount
+
+
+@router.get("/checkups")
+async def list_checkups(
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[CheckupService, Depends(get_checkup_service)],
+) -> ApiResponse[...]:
+    return ok(await service.list_checkups(current_account))
+```
+
+- router 는 `auth_sessions` 의 `dependencies`·`schemas` 만 import 할 수 있다. 다른 도메인 router 사이 규칙(§2)의 유일한 예외다.
+  이유: 모든 API 가 같은 인증 진입점을 써야 하는데, 각 도메인이 따로 만들면 확인 방법이 갈라진다.
+- `CurrentAccount` 의 계정 유형·소속 센터는 요청 때 DB 에서 읽은 값이다. 토큰 안의 값을 믿지 않는다.
+  센터 범위 제한은 service 가 `current_account.center_id` 로 한다.
+- 토큰·비밀번호·리프레시 토큰 쿠키 값은 로그와 응답에 남기지 않는다 (§11).
+- 오류 코드: 토큰 없음·잘못됨·세션 끝남은 401 `UNAUTHENTICATED`(화면은 토큰을 갱신하고 다시 요청),
+  갱신 실패는 401 `SESSION_EXPIRED`(다시 로그인), 로그인 실패는 401 `LOGIN_FAILED`, 중지된 계정은 403 `ACCOUNT_STOPPED`.

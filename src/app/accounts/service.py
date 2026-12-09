@@ -1,5 +1,6 @@
 import asyncio
 from datetime import UTC, datetime
+from functools import cache
 
 from tortoise.exceptions import IntegrityError
 from tortoise.transactions import in_transaction
@@ -7,12 +8,22 @@ from tortoise.transactions import in_transaction
 from app.accounts.exceptions import (
     AccountCenterInvalidError,
     AccountEmailDuplicatedError,
+    AccountNotFoundError,
     PasswordPolicyViolationError,
 )
 from app.accounts.repository import AccountRepository
 from app.accounts.schemas import AccountCreateData, AccountCreateRequest, AccountResponse
 from app.enums.accounts import AccountType
-from app.lib.passwords import hash_password, is_valid_password
+from app.lib.passwords import hash_password, is_valid_password, verify_password
+
+
+@cache
+def _dummy_password_hash() -> str:
+    """없는 계정에도 같은 시간 동안 비밀번호를 확인하려고 쓰는 해시 (보안 준수 기준 LG-01).
+
+    없는 계정에서 바로 실패하면 응답이 빨라져, 응답 시간으로 계정이 있는지 알 수 있다.
+    """
+    return hash_password("dummy-password-for-timing")
 
 
 class AccountService:
@@ -47,3 +58,27 @@ class AccountService:
             # 먼저 조회해서 확인하면 동시에 들어온 두 요청이 모두 통과할 수 있다.
             raise AccountEmailDuplicatedError() from error
         return AccountResponse.model_validate(account)
+
+    async def get_account(self, account_id: int) -> AccountResponse:
+        """없으면 AccountNotFoundError."""
+        account = await self.repository.get_account(account_id)
+        if account is None:
+            raise AccountNotFoundError()
+        return AccountResponse.model_validate(account)
+
+    async def verify_credentials(self, email: str, password: str) -> AccountResponse | None:
+        """아이디와 비밀번호가 맞으면 계정을, 아니면 None 을 돌려준다. 계정 상태는 보지 않는다.
+
+        없는 계정과 틀린 비밀번호를 구분하지 않는다 (LG-01).
+        """
+        account = await self.repository.get_account_by_email(email.strip().lower())
+        password_hash = (
+            account.password_hash if account else await asyncio.to_thread(_dummy_password_hash)
+        )
+        is_matched = await asyncio.to_thread(verify_password, password, password_hash)
+        if account is None or not is_matched:
+            return None
+        return AccountResponse.model_validate(account)
+
+    async def record_login(self, account_id: int, logged_in_at: datetime) -> None:
+        await self.repository.update_last_login_at(account_id, logged_in_at)
