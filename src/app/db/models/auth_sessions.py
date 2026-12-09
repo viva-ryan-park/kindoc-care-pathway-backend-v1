@@ -3,7 +3,7 @@ from tortoise.models import Model
 
 from app.db.base import BaseMixin
 from app.db.models.accounts import Account
-from app.enums.auth_sessions import SessionRevokeReason
+from app.enums.auth_sessions import LoginLockScope, SessionRevokeReason
 
 
 class AuthSession(Model, BaseMixin):
@@ -33,3 +33,42 @@ class AuthSession(Model, BaseMixin):
 
     class Meta:
         table = "auth_sessions"
+
+
+class LoginFailure(Model, BaseMixin):
+    """로그인 실패 한 번 (보안 준수 기준 LG-02). 잠글지 셀 때 쓴다.
+
+    계정이 아니라 입력한 아이디로 센다. 없는 아이디도 똑같이 세야 잠금 응답으로 계정이 있는지
+    알 수 없다 (LG-01). 그 아이디로 로그인에 성공하면 지운다.
+    """
+
+    email = fields.CharField(max_length=255, description="입력한 아이디 (소문자로 바꾼 이메일)")
+    account: fields.ForeignKeyNullableRelation[Account] = fields.ForeignKeyField(
+        "models.Account",
+        related_name="login_failures",
+        null=True,
+        on_delete=fields.RESTRICT,
+        description="아이디에 해당하는 계정. 없는 아이디면 비어 있다",
+    )
+    account_id: int | None
+    ip_address = fields.CharField(max_length=45, null=True, description="로그인을 시도한 IP")
+    failed_at = fields.DatetimeField(description="실패한 시각")
+
+    class Meta:
+        table = "login_failures"
+        indexes = (("email", "failed_at"),)
+
+
+class LoginLock(Model, BaseMixin):
+    """로그인 잠금 한 번 (보안 준수 기준 LG-02). 풀리는 시각까지 맞는 비밀번호도 거절한다."""
+
+    email = fields.CharField(max_length=255, description="잠근 아이디 (소문자로 바꾼 이메일)")
+    scope = fields.CharEnumField(LoginLockScope, max_length=20, description="잠금 범위")
+    ip_address = fields.CharField(
+        max_length=45, null=True, description="잠근 IP. 범위가 EMAIL 이면 비어 있다"
+    )
+    locked_until = fields.DatetimeField(description="잠금이 풀리는 시각")
+
+    class Meta:
+        table = "login_locks"
+        indexes = (("email", "locked_until"),)

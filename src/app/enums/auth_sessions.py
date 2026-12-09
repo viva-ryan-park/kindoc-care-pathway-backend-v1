@@ -9,3 +9,12 @@ class SessionRevokeReason(StrEnum):
     REUSE_DETECTED = "REUSE_DETECTED"
     # 같은 계정이 다른 곳에서 새로 로그인했다 (한 계정은 한 세션만, 보안 준수 기준 SS-02).
     NEW_LOGIN = "NEW_LOGIN"
+
+
+class LoginLockScope(StrEnum):
+    """로그인 잠금 범위 (보안 준수 기준 LG-02)."""
+
+    # 같은 아이디를 같은 IP 에서만 막는다.
+    EMAIL_AND_IP = "EMAIL_AND_IP"
+    # IP 와 관계없이 같은 아이디를 막는다.
+    EMAIL = "EMAIL"

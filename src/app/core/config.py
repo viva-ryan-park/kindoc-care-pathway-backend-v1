@@ -32,6 +32,14 @@ class Settings(BaseSettings):
     # 아래 시간은 보안 운영기준 잠정값이다 (보안 준수 기준 §3). 승인되면 값만 바꾼다.
     access_token_minutes: int = Field(default=60, ge=1)
     session_hours: int = Field(default=3, ge=1)
+    # 로그인 실패 잠금 (LG-02). 같은 아이디·같은 IP: window 분 안에 count 번 틀리면 minutes 분 잠금.
+    login_lock_ip_failure_count: int = Field(default=5, ge=1)
+    login_lock_ip_window_minutes: int = Field(default=10, ge=1)
+    login_lock_ip_minutes: int = Field(default=10, ge=1)
+    # 같은 아이디 (IP 무관)
+    login_lock_email_failure_count: int = Field(default=10, ge=1)
+    login_lock_email_window_minutes: int = Field(default=30, ge=1)
+    login_lock_email_minutes: int = Field(default=30, ge=1)
     # 리프레시 토큰 쿠키의 Secure 속성. http 인 로컬 개발에서만 false 로 둔다.
     refresh_cookie_secure: bool = True
 
