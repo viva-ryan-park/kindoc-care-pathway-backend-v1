@@ -94,7 +94,7 @@ src/app/
   enums/               # DB 에 저장되거나 여러 레이어가 쓰는 enum — 도메인당 파일 하나 (§1.4)
   lib/                 # 앱을 모르는 순수 함수 (§1.3)
   integrations/        # 외부 서비스 클라이언트 (§1.3)
-  health/              # GET /health — ALB·ECS 헬스 체크. 운영용 API 라 router.py, schemas.py 만
+  health/              # GET /health — 로드밸런서·컨테이너 헬스 체크. 운영용 API 라 router.py, schemas.py 만
   <domain>/            # 도메인 하나 = 폴더 하나, 파일 세트 고정
     router.py
     schemas.py
@@ -368,7 +368,7 @@ class OrderResponse(Schema):
 }
 ```
 
-- envelope 키(`requestId`, `trackingId`)만 camelCase, **`data` 안은 snake_case** 다.
+- envelope 키(`requestId`)만 camelCase, **`data` 안은 snake_case** 다.
   이유: 팀의 앱·웹·어드민이 모든 서비스의 응답을 이 모양 하나로 파싱한다. 서비스마다 모양이 다르면
   클라이언트가 서비스별 처리 코드를 따로 가져야 한다.
 - `version` 은 `<서비스 이름>Api/<메이저 버전>` 이다. 서비스마다 `Settings.api_version` 으로 정한다.
@@ -398,7 +398,6 @@ class OrderResponse(Schema):
   "error": {
     "code": "ITEM_NOT_FOUND",
     "message": "상품을 찾을 수 없어요.",
-    "trackingId": null,
     "details": null
   }
 }
@@ -409,7 +408,9 @@ class OrderResponse(Schema):
   뜻을 알려면 별도 표를 찾아야 한다. 뜻이 드러나는 문자열 코드로 분기하게 한다.
 - `message` 는 **최종 사용자에게 그대로 보여 줄 수 있는 한국어 문장**으로 쓴다. 내부 정보(쿼리, 스택, ID 규칙)를 넣지 않는다.
 - `details` 는 필드 단위 검증 오류 같은 구조화된 정보만 담는다.
-- `trackingId` 는 5xx 응답에만 채운다. 값은 Sentry event ID — 고객 문의를 Sentry 이벤트로 바로 찾기 위해서다.
+- 에러를 추적할 때는 `meta.requestId` 를 쓴다. 서버 로그의 모든 줄에 같은 값이 `request_id` 로 남는다.
+  외부 에러 추적 서비스(Sentry 등)는 쓰지 않는다. 이유: 외부로 데이터를 보내는 경로와 SOUP 가 늘고,
+  로그를 `requestId` 로 찾는 것으로 충분하다.
 
 ### 5.2 예외 계층
 
@@ -444,7 +445,7 @@ class OrderResponse(Schema):
   ```
 
 - 예외 이름은 `<대상><상황>Error`, 코드는 같은 뜻의 `UPPER_SNAKE_CASE`.
-- 처리되지 않은 예외는 500 으로 바꾸고, 로그와 Sentry 에 남기고, 응답에는 일반 문구만 보낸다.
+- 처리되지 않은 예외는 500 으로 바꾸고, ERROR 로그로 남기고, 응답에는 일반 문구만 보낸다.
 - 라우터 미매칭 404, 405 도 같은 형식으로 바꾼다.
 - 쓰지 않는 것: `HTTPException`(라우터 포함), 숫자 에러 코드, `errors.json` 같은 외부 코드 표.
   이유: 예외 계층이 여러 개 섞이면 같은 상황("없음")이 엔드포인트마다 다른 상태 코드와 다른 응답 모양으로 나간다.

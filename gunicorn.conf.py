@@ -15,8 +15,8 @@ worker_class = "uvicorn_worker.UvicornWorker"
 workers = int(os.environ.get("GUNICORN_WORKERS", "2"))
 # 요청 하나가 이 시간(초)을 넘기면 워커를 교체한다.
 timeout = int(os.environ.get("GUNICORN_TIMEOUT", "300"))
-# ALB 유휴 타임아웃(60초)보다 길어야 한다.
-# 짧으면 ALB 가 재사용하려던 연결을 서버가 먼저 끊어 502 가 난다.
+# 앞단 로드밸런서의 유휴 타임아웃(흔히 60초)보다 길어야 한다.
+# 짧으면 로드밸런서가 재사용하려던 연결을 서버가 먼저 끊어 502 가 난다.
 keepalive = 65
 backlog = 2048
 worker_connections = 1000
@@ -34,6 +34,7 @@ errorlog = "-"
 loglevel = os.environ.get("LOG_LEVEL", "INFO").lower()
 proc_name = "kindoc-care-pathway-backend"
 
-# gunicorn 25.1 부터 생긴 원격 관리 소켓(gunicornc)은 쓰지 않는다. ECS 가 컨테이너를 관리한다.
+# gunicorn 25.1 부터 생긴 원격 관리 소켓(gunicornc)은 쓰지 않는다.
+# 컨테이너 실행 환경이 컨테이너를 관리한다.
 # 켜 두면 홈 폴더가 없는 실행 사용자에서 소켓을 만들지 못해 에러 로그가 남는다.
 control_socket_disable = True

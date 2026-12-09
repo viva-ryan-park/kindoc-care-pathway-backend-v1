@@ -3,7 +3,7 @@
 # 빌드 컨텍스트는 저장소 루트다. 들어가는 파일은 .dockerignore 가 정한다.
 
 # 1단계: uv 로 의존성과 앱을 가상환경(/app/.venv)에 설치한다.
-FROM ghcr.io/astral-sh/uv:0.13.6 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
 
 FROM python:3.14.10-slim AS builder
 COPY --from=uv /uv /usr/local/bin/uv

@@ -1,6 +1,6 @@
 """팀 공통 응답 envelope `ApiResponse` (규약 §4, `[팀 계약]`).
 
-envelope 의 키 중 `requestId`, `trackingId` 만 camelCase 이고, `data` 안은 snake_case 다.
+envelope 의 키 중 `requestId` 만 camelCase 이고, `data` 안은 snake_case 다.
 """
 
 from typing import Any
@@ -30,11 +30,6 @@ class ErrorBody(BaseModel):
 
     code: str = Field(description="에러 코드 (UPPER_SNAKE_CASE). 클라이언트는 이 값으로 분기한다")
     message: str = Field(description="사용자에게 그대로 보여 줄 수 있는 문장")
-    tracking_id: str | None = Field(
-        default=None,
-        alias="trackingId",
-        description="500 일 때 Sentry 이벤트 ID",
-    )
     details: list[dict[str, Any]] | None = Field(default=None, description="필드별 검증 오류 등")
 
 

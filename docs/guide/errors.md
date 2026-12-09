@@ -21,7 +21,6 @@
   "error": {
     "code": "PRODUCT_CATEGORY_INACTIVE",
     "message": "사용하지 않는 카테고리에는 상품을 등록할 수 없습니다.",
-    "trackingId": null,
     "details": null
   }
 }
@@ -31,7 +30,6 @@
 |---|---|
 | `code` | 에러를 구분하는 문자열 (`UPPER_SNAKE_CASE`). 클라이언트는 이 값으로 분기한다 — 문구로 분기하면 문구를 고칠 때마다 앱이 깨진다 |
 | `message` | 사용자에게 그대로 보여 줄 수 있는 한국어 문장. 내부 정보(쿼리, 스택)는 넣지 않는다 |
-| `trackingId` | 5xx 일 때 Sentry 이벤트 ID. 고객 문의를 Sentry 이벤트로 바로 찾는다 |
 | `details` | 검증 오류의 필드 위치 등 구조화된 정보 |
 
 ## 예외 계층 — `core/exceptions.py`
@@ -46,7 +44,7 @@ ApiError
 │   ├── MethodNotAllowedError 405
 │   ├── ConflictError 409         중복, 사용 중이라 삭제 불가
 │   └── BusinessRuleError 422     입력은 맞지만 규칙상 안 됨
-└── ServerError (5xx)             서버가 고쳐야 하는 오류 — 로그와 Sentry 에 남는다
+└── ServerError (5xx)             서버가 고쳐야 하는 오류 — ERROR 로그에 남는다
     ├── InternalServerError 500
     ├── BadGatewayError 502       외부 연동이 잘못된 응답을 줌
     └── GatewayTimeoutError 504   외부 연동 시간 초과
@@ -117,16 +115,16 @@ router 에 `try/except` 를 쓰지 않는다. 예외는 그대로 올라가 핸�
 
 ## 핸들러가 자동으로 하는 일
 
-| 예외 | 응답 | 로그·Sentry |
+| 예외 | 응답 | 로그 |
 |---|---|---|
 | `RequestError` 하위 (4xx) | 그 상태 코드와 `code`·`message` | 남기지 않는다 (예상한 실패) |
 | 요청 검증 실패 | 400 `VALIDATION_ERROR`, `details` 에 위치·메시지·종류. **요청 값은 되돌려 보내지 않는다** | 남기지 않는다 |
 | 없는 경로·메서드 | 404 `NOT_FOUND`, 405 `METHOD_NOT_ALLOWED` | 남기지 않는다 |
-| `ServerError` 하위 (5xx) | 그 상태 코드, 일반 문구, `trackingId` | ERROR 로그와 Sentry 이벤트 하나 |
-| 그 밖의 모든 예외 (버그) | 500 `INTERNAL_SERVER_ERROR`, 일반 문구, `trackingId`. 예외 메시지는 응답에 넣지 않는다 | ERROR 로그와 Sentry 이벤트 하나 |
+| `ServerError` 하위 (5xx) | 그 상태 코드, 일반 문구 | ERROR 로그 하나 (`code` 포함) |
+| 그 밖의 모든 예외 (버그) | 500 `INTERNAL_SERVER_ERROR`, 일반 문구. 예외 메시지는 응답에 넣지 않는다 | ERROR 로그 하나 |
 
-5xx 는 Sentry 에 먼저 보내고 그 이벤트 ID 를 응답의 `trackingId` 와 로그에 함께 남긴다. 고객이 문의할 때
-`requestId` 나 `trackingId` 를 알려 주면 로그와 Sentry 에서 바로 찾을 수 있다.
+5xx 의 ERROR 로그에는 예외 내용(스택)과 `request_id` 가 함께 남는다. 고객이 문의할 때 응답의 `requestId` 를
+알려 주면 로그에서 바로 찾을 수 있다.
 
 ## 하지 않는 것
 

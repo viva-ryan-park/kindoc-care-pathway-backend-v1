@@ -1,7 +1,7 @@
 """테스트 공통 설정 (ADR 0018).
 
 - DB 가 필요한 테스트(app, client fixture 를 쓰는 테스트)가 처음 실행될 때 testcontainers 로
-  MySQL 8.4 를 띄우고 실제 마이그레이션 파일을 적용한다. 세션이 끝나면 컨테이너를 지운다.
+  MySQL 9.7 을 띄우고 실제 마이그레이션 파일을 적용한다. 세션이 끝나면 컨테이너를 지운다.
 - 앱은 세션에 하나만 띄운다 (lifespan 으로 DB 연결 풀까지 연다).
 - 단위 테스트는 이 fixture 를 쓰지 않으므로 컨테이너 없이 돈다.
 """
@@ -19,7 +19,7 @@ from tortoise.migrations.api.migrate import migrate
 from app.core.config import get_settings
 from app.db.config import build_tortoise_config
 
-_MYSQL_IMAGE = "mysql:8.4"
+_MYSQL_IMAGE = "mysql:9.7.4"
 _MYSQL_PORT = 3306
 
 

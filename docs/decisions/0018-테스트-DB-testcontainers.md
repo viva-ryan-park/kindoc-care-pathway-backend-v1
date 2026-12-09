@@ -23,7 +23,7 @@ CI 는 러너에 설치된 MySQL 을 켜서 DB 를 만든다. 동작은 하지�
 
 ## 결정
 
-- `tests/conftest.py` 의 세션 fixture 가 `testcontainers[mysql]` 로 MySQL 8.4 컨테이너를 띄우고, 마이그레이션을 적용한다.
+- `tests/conftest.py` 의 세션 fixture 가 `testcontainers[mysql]` 로 MySQL 9.7 컨테이너를 띄우고, 마이그레이션을 적용한다.
 - 테스트마다 데이터를 격리한다 (트랜잭션 롤백 또는 테이블 비우기 — 구현 단계에서 Tortoise 1.x 에 맞는 방식으로 정한다).
 - 로컬과 CI 모두 `make test` 하나로 실행한다.
 

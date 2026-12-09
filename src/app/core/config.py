@@ -24,7 +24,6 @@ class Settings(BaseSettings):
     log_json: bool = False
 
     cors_origins: list[str] = []
-    sentry_dsn: str | None = None
 
     @property
     def docs_enabled(self) -> bool:

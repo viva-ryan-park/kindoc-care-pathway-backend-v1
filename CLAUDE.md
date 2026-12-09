@@ -1,6 +1,6 @@
 # kindoc-care-pathway-backend
 
-Kindoc Care Pathway 백엔드 API. 팀 템플릿 `fastapi-template` 기준. Python 3.14, FastAPI, Tortoise ORM(MySQL 8.4), uv.
+Kindoc Care Pathway 백엔드 API. 팀 템플릿 `fastapi-template` 기준. Python 3.14, FastAPI, Tortoise ORM(MySQL 9.7), uv.
 
 ## 기준 문서
 

@@ -78,7 +78,7 @@ class _InterceptHandler(logging.Handler):
             level = record.levelno
 
         # logger 이름은 원래 표준 logging 이름(uvicorn.error, tortoise 등)을 그대로 쓴다.
-        # 호출 프레임을 거슬러 올라가 계산하는 방식은 Sentry 가 logging 을 감싸면 어긋난다.
+        # 호출 프레임을 거슬러 올라가 계산하는 방식은 다른 라이브러리가 logging 을 감싸면 어긋난다.
         def use_stdlib_name(log: Record) -> None:
             log["name"] = record.name
 

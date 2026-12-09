@@ -35,7 +35,6 @@
 def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging(settings)
-    _init_sentry(settings)
     app = FastAPI(..., lifespan=_lifespan)
     ...
     app.add_middleware(RequestContextMiddleware)
@@ -160,7 +159,7 @@ async def create_product(self, data: ProductCreateData) -> Product:
 | service 가 던진 도메인 예외 | 사용하지 않는 카테고리 | 422 `PRODUCT_CATEGORY_INACTIVE` |
 | 다른 도메인 service 가 던진 예외 | 없는 카테고리 | 404 `PRODUCT_CATEGORY_NOT_FOUND` |
 | 없는 경로, 지원하지 않는 메서드 | `DELETE /health` | 404 `NOT_FOUND`, 405 `METHOD_NOT_ALLOWED` |
-| 처리하지 못한 예외 | 코드 버그 | 500 `INTERNAL_SERVER_ERROR`, 일반 문구만. 로그와 Sentry 에 남기고 `trackingId` 로 이벤트를 찾는다 |
+| 처리하지 못한 예외 | 코드 버그 | 500 `INTERNAL_SERVER_ERROR`, 일반 문구만. ERROR 로그에 남기고 `requestId` 로 찾는다 |
 
 모든 에러가 같은 `ApiResponse` 모양이다. 자세한 내용은 [에러 처리](errors.md).
 

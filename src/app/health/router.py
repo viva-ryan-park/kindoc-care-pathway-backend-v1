@@ -13,7 +13,7 @@ router = APIRouter(tags=["health"])
     summary="헬스 체크",
 )
 async def get_health() -> ApiResponse[HealthResponse]:
-    """ALB·ECS 가 컨테이너가 요청을 받을 수 있는지 확인한다. /api/v1 밖에 연다.
+    """로드밸런서·컨테이너 실행 환경이 컨테이너가 요청을 받을 수 있는지 확인한다. /api/v1 밖에 연다.
 
     DB 는 확인하지 않는다 — DB 가 잠깐 끊겨도 모든 컨테이너가 비정상으로 빠지는 일을 막는다.
     """

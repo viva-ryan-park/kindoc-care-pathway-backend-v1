@@ -1,14 +1,11 @@
-"""요청 ID, 에러 응답 모양, 처리하지 못한 예외(500), Sentry trackingId (규약 §4, §5)."""
+"""요청 ID, 에러 응답 모양, 처리하지 못한 예외(500), 서버 에러 로그 (규약 §4, §5)."""
 
-from collections.abc import Callable, Iterator
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import pytest
-import sentry_sdk
 from fastapi import FastAPI
 from httpx import AsyncClient
-from sentry_sdk.envelope import Envelope
-from sentry_sdk.transport import Transport
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.exceptions import BadGatewayError
@@ -48,36 +45,6 @@ def _add_test_routes(app: FastAPI) -> FastAPI:
 @pytest.fixture
 def client(make_app: MakeApp, make_client: Callable[[FastAPI], AsyncClient]) -> AsyncClient:
     return make_client(_add_test_routes(make_app()))
-
-
-class _MemoryTransport(Transport):
-    """Sentry 로 보내지 않고 이벤트를 모은다."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.events: list[dict[str, Any]] = []
-
-    def capture_envelope(self, envelope: Envelope) -> None:
-        event = envelope.get_event()
-        if event is not None:
-            self.events.append(dict(event))
-
-
-@pytest.fixture
-def start_sentry() -> Iterator[Callable[[], _MemoryTransport]]:
-    """앱을 만든 뒤 호출해서 Sentry 를 켠다.
-
-    운영(main.create_app)과 같은 순서 — 로깅 설정 다음에 Sentry — 여야 Sentry 의 loguru 연동이
-    살아 있어, "로그가 먼저 이벤트로 나가 trackingId 가 비는" 문제를 이 테스트가 잡는다.
-    """
-
-    def _start() -> _MemoryTransport:
-        transport = _MemoryTransport()
-        sentry_sdk.init(dsn="http://public@sentry.invalid/1", transport=transport)
-        return transport
-
-    yield _start
-    sentry_sdk.init()  # DSN 없이 다시 초기화해 끈다
 
 
 async def test_response_has_generated_request_id_when_header_missing(client: AsyncClient) -> None:
@@ -124,10 +91,9 @@ async def test_other_http_error_keeps_status_and_detail(client: AsyncClient) -> 
     response = await client.get("/test/teapot")
 
     assert response.status_code == 418
-    assert response.json()["error"] | {"trackingId": None} == {
+    assert response.json()["error"] == {
         "code": "HTTP_418",
         "message": "teapot",
-        "trackingId": None,
         "details": None,
     }
 
@@ -190,22 +156,19 @@ async def test_health_success_is_not_access_logged(
     assert access_paths == ["/nope"]
 
 
-async def test_server_error_tracking_id_matches_single_sentry_event(
+async def test_server_error_is_logged_with_code_and_request_id(
     make_app: MakeApp,
     make_client: Callable[[FastAPI], AsyncClient],
-    start_sentry: Callable[[], _MemoryTransport],
+    capture_logs: Callable[[], list[Record]],
 ) -> None:
     client = make_client(_add_test_routes(make_app()))
-    transport = start_sentry()
+    records = capture_logs()
 
-    tracking_ids = []
-    for path, status_code in (("/test/unhandled", 500), ("/test/bad-gateway", 502)):
-        response = await client.get(path)
-        assert response.status_code == status_code
-        tracking_ids.append(response.json()["error"]["trackingId"])
-    sentry_sdk.flush()
+    response = await client.get("/test/bad-gateway")
 
-    # 같은 예외가 로그·Starlette 연동·핸들러에서 여러 번 보고돼도 예외마다 이벤트는 하나이고,
-    # 응답의 trackingId 가 그 이벤트 ID 다.
-    assert None not in tracking_ids
-    assert [event["event_id"] for event in transport.events] == tracking_ids
+    assert response.status_code == 502
+    errors = [record for record in records if record["level"].name == "ERROR"]
+    assert [record["message"] for record in errors] == ["server_error"]
+    assert errors[0]["extra"]["code"] == response.json()["error"]["code"]
+    assert errors[0]["extra"]["request_id"] == response.headers["X-Request-ID"]
+    assert errors[0]["exception"] is not None

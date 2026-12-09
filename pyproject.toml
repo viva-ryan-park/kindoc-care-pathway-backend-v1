@@ -5,33 +5,32 @@ description = "Kindoc Care Pathway 백엔드 API"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
-  "fastapi>=0.162",
-  "uvicorn[standard]>=0.54",
-  "gunicorn>=26.2",
-  "uvicorn-worker>=0.4",
-  "pydantic>=2.14",
-  "pydantic-settings>=2.16",
-  "tortoise-orm[asyncmy]>=1.1,<2",
-  "fastapi-pagination[tortoise]>=0.16",
-  "loguru>=0.7.3",
-  "sentry-sdk[fastapi]>=2.73",
+  "fastapi>=0.166.0",
+  "uvicorn[standard]>=0.56.0",
+  "gunicorn>=27.0.1",
+  "uvicorn-worker>=0.4.0",
+  "pydantic>=2.14.4",
+  "pydantic-settings>=2.16.4",
+  "tortoise-orm[asyncmy]>=1.1.9,<2",
+  "fastapi-pagination[tortoise]>=0.16.4",
+  "loguru>=0.8.0",
 ]
 
 [dependency-groups]
 dev = [
-  "ruff>=0.17",
-  "mypy>=2.4",
-  "pytest>=9.2",
-  "pytest-asyncio>=1.4",
-  "pytest-cov>=7.1",
-  "pytest-mock>=3.17",
-  "httpx>=0.28",
-  "testcontainers[mysql]>=4.15",
-  "import-linter>=2.15",
-  "pip-audit>=2.10",
-  "pre-commit>=4.7",
-  "detect-secrets>=1.5",
-  "codespell>=2.4",
+  "ruff>=0.17.6",
+  "mypy>=2.4.1",
+  "pytest>=9.2.0",
+  "pytest-asyncio>=1.5.0",
+  "pytest-cov>=7.1.0",
+  "pytest-mock>=3.17.0",
+  "httpx>=0.29.0",
+  "testcontainers[mysql]>=4.15.0",
+  "import-linter>=2.17",
+  "pip-audit>=2.10.1",
+  "pre-commit>=4.7.0",
+  "detect-secrets>=1.5.0",
+  "codespell>=2.4.3",
 ]
 
 [build-system]

@@ -10,7 +10,7 @@ Kindoc Care Pathway 백엔드 API 다. 팀 템플릿 `fastapi-template` 의 구�
 
 | 도구 | 설치 | 쓰는 곳 |
 |---|---|---|
-| [uv](https://docs.astral.sh/uv/) 0.13 | `brew install uv` | 파이썬 설치, 의존성 관리, 명령 실행. 파이썬 3.14 는 uv 가 알아서 설치한다 |
+| [uv](https://docs.astral.sh/uv/) 0.13.13 | `brew install uv` | 파이썬 설치, 의존성 관리, 명령 실행. 파이썬 3.14 는 uv 가 알아서 설치한다 |
 | Docker | Docker Desktop | 로컬 MySQL, 테스트 DB(testcontainers), 운영 이미지 빌드 |
 | make | macOS 기본 포함 | 모든 개발 명령의 입구 |
 
@@ -26,7 +26,7 @@ make setup
 make up
 ```
 
-로컬 MySQL 8.4 를 띄운다 (Docker). 준비될 때까지 기다린다.
+로컬 MySQL 9.7 을 띄운다 (Docker). 준비될 때까지 기다린다.
 
 ```bash
 make migrate

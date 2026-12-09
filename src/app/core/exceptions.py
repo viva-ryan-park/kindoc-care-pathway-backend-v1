@@ -8,7 +8,6 @@ from collections.abc import Mapping
 from http import HTTPStatus
 from typing import Any, ClassVar
 
-import sentry_sdk
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -130,20 +129,15 @@ def register_exception_handlers(app: FastAPI) -> None:
 
 def unexpected_error_response(error: Exception) -> JSONResponse:
     """처리하지 못한 예외의 500 응답. 응답에는 일반 문구만 보낸다."""
-    tracking_id = _report_server_error(error, "unhandled_exception")
-    body = ErrorBody(
-        code=InternalServerError.code, message=InternalServerError.message, tracking_id=tracking_id
-    )
+    _report_server_error(error, "unhandled_exception")
+    body = ErrorBody(code=InternalServerError.code, message=InternalServerError.message)
     return _error_response(HTTPStatus.INTERNAL_SERVER_ERROR, body)
 
 
 async def _handle_api_error(_request: Request, error: ApiError) -> JSONResponse:
-    tracking_id = None
     if isinstance(error, ServerError):
-        tracking_id = _report_server_error(error, "server_error", code=error.code)
-    body = ErrorBody(
-        code=error.code, message=error.message, tracking_id=tracking_id, details=error.details
-    )
+        _report_server_error(error, "server_error", code=error.code)
+    body = ErrorBody(code=error.code, message=error.message, details=error.details)
     return _error_response(error.status_code, body)
 
 
@@ -168,19 +162,9 @@ async def _handle_http_exception(_request: Request, error: StarletteHTTPExceptio
     return _error_response(error.status_code, body, headers=error.headers)
 
 
-def _report_server_error(error: Exception, event: str, **fields: Any) -> str | None:
-    """5xx 예외를 Sentry 와 로그에 남기고 Sentry 이벤트 ID(trackingId)를 돌려준다.
-
-    sentry-sdk 는 같은 예외를 한 번만 보낸다 (두 번째부터는 중복으로 버리고 None 을 준다).
-    - loguru 의 ERROR 로그도 이벤트로 보내므로(LoguruIntegration) Sentry 를 로그보다 먼저 부른다.
-    - status_code 가 5xx 인 예외(ServerError)는 Starlette 연동이 핸들러보다 먼저 보낸다.
-      그때는 이 요청에서 마지막으로 보낸 이벤트 ID 를 쓴다.
-    """
-    tracking_id = None
-    if sentry_sdk.is_initialized():
-        tracking_id = sentry_sdk.capture_exception(error) or sentry_sdk.last_event_id()
-    logger.opt(exception=error).error(event, tracking_id=tracking_id, **fields)
-    return tracking_id
+def _report_server_error(error: Exception, event: str, **fields: Any) -> None:
+    """5xx 예외를 ERROR 로그로 남긴다. 로그에는 요청 ID 가 붙으므로 응답의 requestId 로 찾는다."""
+    logger.opt(exception=error).error(event, **fields)
 
 
 def _error_response(

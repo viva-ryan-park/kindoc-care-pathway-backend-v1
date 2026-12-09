@@ -25,7 +25,6 @@ _BASE_ENV = {
     "LOG_JSON": "false",
     "LOG_LEVEL": "INFO",
     "CORS_ORIGINS": "[]",
-    "SENTRY_DSN": "",
 }
 
 

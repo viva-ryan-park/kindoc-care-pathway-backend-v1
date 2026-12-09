@@ -3,13 +3,12 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-import sentry_sdk
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from tortoise.contrib.fastapi import RegisterTortoise
 
 from app.api import api_router
-from app.core.config import Settings, get_settings
+from app.core.config import get_settings
 from app.core.exceptions import REQUEST_ID_HEADER, register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
@@ -23,7 +22,6 @@ def create_app() -> FastAPI:
     # get_settings.cache_clear() 를 호출한다.
     settings = get_settings()
     configure_logging(settings)
-    _init_sentry(settings)
 
     app = FastAPI(
         title=settings.app_name,
@@ -63,18 +61,6 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     config = build_tortoise_config(get_settings().database_url)
     async with RegisterTortoise(app, config=config):
         yield
-
-
-def _init_sentry(settings: Settings) -> None:
-    if not settings.sentry_dsn:
-        return
-    sentry_sdk.init(
-        dsn=settings.sentry_dsn,
-        environment=settings.environment,
-        # 개인정보·건강정보가 담길 수 있는 요청 본문, 헤더, 지역 변수는 보내지 않는다.
-        send_default_pii=False,
-        include_local_variables=False,
-    )
 
 
 app = create_app()

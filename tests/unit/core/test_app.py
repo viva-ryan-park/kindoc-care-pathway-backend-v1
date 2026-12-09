@@ -1,11 +1,10 @@
-"""앱 조립 (main.create_app) — 환경별 API 문서, CORS, Sentry, 헬스 체크."""
+"""앱 조립 (main.create_app) — 환경별 API 문서, CORS, 헬스 체크."""
 
 from collections.abc import Callable
 
 import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
-from pytest_mock import MockerFixture
 
 from tests.unit.core.conftest import MakeApp
 
@@ -60,26 +59,3 @@ async def test_cors_preflight_response_also_has_request_id(
 
     assert response.status_code == 200
     assert "X-Request-ID" in response.headers
-
-
-def test_sentry_is_initialized_without_personal_data(
-    make_app: MakeApp, mocker: MockerFixture
-) -> None:
-    init = mocker.patch("app.main.sentry_sdk.init")
-
-    make_app(SENTRY_DSN="http://public@sentry.invalid/1", ENVIRONMENT="qa")
-
-    init.assert_called_once()
-    options = init.call_args.kwargs
-    assert options["environment"] == "qa"
-    # 개인정보·건강정보가 담길 수 있는 요청 본문, 헤더, 지역 변수는 보내지 않는다.
-    assert options["send_default_pii"] is False
-    assert options["include_local_variables"] is False
-
-
-def test_sentry_is_not_initialized_without_dsn(make_app: MakeApp, mocker: MockerFixture) -> None:
-    init = mocker.patch("app.main.sentry_sdk.init")
-
-    make_app()
-
-    init.assert_not_called()
