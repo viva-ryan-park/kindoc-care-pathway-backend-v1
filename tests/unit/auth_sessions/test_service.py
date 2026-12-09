@@ -1,5 +1,7 @@
 """AuthSessionService 단위 테스트 — repository 와 계정 service 를 mock 으로 바꿔 규칙만 본다."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
@@ -11,8 +13,10 @@ from app.accounts.schemas import AccountResponse
 from app.accounts.service import AccountService
 from app.auth_sessions.exceptions import (
     AccountStoppedError,
+    DuplicateSessionError,
     LoginFailedError,
     SessionExpiredError,
+    SessionReplacedError,
     UnauthenticatedError,
 )
 from app.auth_sessions.repository import AuthSessionRepository
@@ -39,9 +43,18 @@ def settings() -> Settings:
     )
 
 
+@asynccontextmanager
+async def _no_transaction() -> AsyncIterator[None]:
+    yield
+
+
 @pytest.fixture
 def repository(mocker: MockerFixture) -> AsyncMock:
+    # 단위 테스트에는 DB 가 없으므로 트랜잭션을 아무 일도 하지 않는 것으로 바꾼다.
+    mocker.patch("app.auth_sessions.service.in_transaction", _no_transaction)
     mock: AsyncMock = mocker.create_autospec(AuthSessionRepository, instance=True)
+    # 기본은 이미 로그인된 곳이 없는 상태
+    mock.exists_active_auth_session.return_value = False
     return mock
 
 
@@ -79,7 +92,40 @@ async def test_login_valid_credentials_issues_tokens_and_records_login(
     claims = decode_access_token(tokens.response.access_token, _SECRET)
     assert (claims.account_id, claims.session_id, claims.center_id) == (7, 3, 11)
     assert claims.expires_at - claims.issued_at == timedelta(minutes=60)
+    account_service.lock_account.assert_awaited_once_with(7)
     account_service.record_login.assert_awaited_once()
+    repository.update_revoked_for_account.assert_not_awaited()
+
+
+async def test_login_existing_session_raises_duplicate_session(
+    service: AuthSessionService, repository: AsyncMock, account_service: AsyncMock
+) -> None:
+    account_service.verify_credentials.return_value = _account_response()
+    repository.exists_active_auth_session.return_value = True
+
+    with pytest.raises(DuplicateSessionError):
+        await service.login(LoginRequest(email="user@example.com", password=PASSWORD), _CLIENT)
+
+    repository.update_revoked_for_account.assert_not_awaited()
+    repository.create_auth_session.assert_not_awaited()
+
+
+async def test_login_existing_session_confirmed_ends_previous_and_issues_tokens(
+    service: AuthSessionService, repository: AsyncMock, account_service: AsyncMock
+) -> None:
+    account_service.verify_credentials.return_value = _account_response()
+    repository.exists_active_auth_session.return_value = True
+    repository.create_auth_session.return_value = build_auth_session(build_account(id=7), id=4)
+
+    await service.login(
+        LoginRequest(email="user@example.com", password=PASSWORD, end_previous_session=True),
+        _CLIENT,
+    )
+
+    repository.update_revoked_for_account.assert_awaited_once()
+    args = repository.update_revoked_for_account.await_args.args
+    assert (args[0], args[2]) == (7, SessionRevokeReason.NEW_LOGIN)
+    repository.create_auth_session.assert_awaited_once()
 
 
 async def test_login_wrong_credentials_raises_login_failed(
@@ -90,6 +136,8 @@ async def test_login_wrong_credentials_raises_login_failed(
     with pytest.raises(LoginFailedError):
         await service.login(LoginRequest(email="user@example.com", password="x"), _CLIENT)
 
+    # 비밀번호가 틀리면 로그인된 곳이 있는지 보지 않는다 (DUPLICATE_SESSION 으로 새지 않게)
+    repository.exists_active_auth_session.assert_not_awaited()
     repository.create_auth_session.assert_not_awaited()
 
 
@@ -160,6 +208,21 @@ async def test_refresh_ended_session_raises_session_expired(
     )
 
     with pytest.raises(SessionExpiredError):
+        await service.refresh("token")
+
+    repository.update_refresh_token_hash.assert_not_awaited()
+
+
+async def test_refresh_session_ended_by_new_login_raises_session_replaced(
+    service: AuthSessionService, repository: AsyncMock
+) -> None:
+    repository.get_auth_session_by_refresh_token_hash.return_value = build_auth_session(
+        build_account(id=7),
+        revoked_at=datetime.now(UTC),
+        revoked_reason=SessionRevokeReason.NEW_LOGIN,
+    )
+
+    with pytest.raises(SessionReplacedError):
         await service.refresh("token")
 
     repository.update_refresh_token_hash.assert_not_awaited()

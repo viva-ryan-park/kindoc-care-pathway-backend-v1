@@ -8,6 +8,13 @@ class AccountRepository:
     async def get_account(self, account_id: int) -> Account | None:
         return await Account.get_or_none(id=account_id)
 
+    async def get_account_for_update(self, account_id: int) -> Account | None:
+        """트랜잭션이 끝날 때까지 이 계정 행을 잠근다.
+
+        같은 계정의 동시 요청을 차례로 처리하려고 쓴다.
+        """
+        return await Account.select_for_update().get_or_none(id=account_id)
+
     async def get_account_by_email(self, email: str) -> Account | None:
         return await Account.get_or_none(email=email)
 

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import pytest
 from fastapi import FastAPI
 from tortoise.exceptions import IntegrityError
+from tortoise.transactions import in_transaction
 
 from app.accounts.repository import AccountRepository
 from app.accounts.schemas import AccountCreateData
@@ -64,3 +65,17 @@ async def test_create_password_history_saves_hash_for_account(
 
     histories = await PasswordHistory.filter(account_id=account.id)
     assert [history.password_hash for history in histories] == [PASSWORD_HASH]
+
+
+async def test_get_account_for_update_in_transaction_returns_account(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account(email="user@example.com")
+
+    async with in_transaction():
+        locked = await repository.get_account_for_update(account.id)
+        missing = await repository.get_account_for_update(account.id + 1000)
+
+    assert locked is not None
+    assert locked.id == account.id
+    assert missing is None

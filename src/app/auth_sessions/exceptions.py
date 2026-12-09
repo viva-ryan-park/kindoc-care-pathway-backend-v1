@@ -1,4 +1,4 @@
-from app.core.exceptions import ForbiddenError, UnauthorizedError
+from app.core.exceptions import ConflictError, ForbiddenError, UnauthorizedError
 
 
 class LoginFailedError(UnauthorizedError):
@@ -27,3 +27,22 @@ class SessionExpiredError(UnauthorizedError):
 
     code = "SESSION_EXPIRED"
     message = "로그인 시간이 끝났습니다. 다시 로그인해 주세요."
+
+
+class DuplicateSessionError(ConflictError):
+    """이미 끝나지 않은 세션이 있다 (SS-02).
+
+    사용자가 확인하면 화면이 end_previous_session=true 로 다시 로그인한다.
+
+    비밀번호가 맞을 때만 알린다. 누가 로그인해 있는지 새지 않게 한다.
+    """
+
+    code = "DUPLICATE_SESSION"
+    message = "이미 다른 곳에서 로그인되어 있습니다. 계속하면 이전 로그인이 끝납니다."
+
+
+class SessionReplacedError(UnauthorizedError):
+    """같은 계정이 다른 곳에서 새로 로그인해 이 세션이 끝났다. 다시 로그인해야 한다."""
+
+    code = "SESSION_REPLACED"
+    message = "다른 곳에서 로그인되어 이 로그인은 끝났습니다. 다시 로그인해 주세요."

@@ -1,6 +1,6 @@
 """AuthSessionRepository 통합 테스트 — 조건부 갱신과 폐기가 실제 MySQL 에서 동작하는지 본다."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -72,3 +72,40 @@ async def test_get_auth_session_with_account_joins_account(
 
     assert found is not None
     assert found.account.email == "user@example.com"
+
+
+async def test_exists_active_auth_session_ignores_ended_sessions(
+    repository: AuthSessionRepository,
+) -> None:
+    account = await create_account()
+    now = datetime.now(UTC)
+    await create_auth_session(account, revoked_at=now)
+    await create_auth_session(account, expires_at=now - timedelta(seconds=1))
+
+    assert not await repository.exists_active_auth_session(account.id, now)
+    await create_auth_session(account)
+    assert await repository.exists_active_auth_session(account.id, now)
+
+
+async def test_update_revoked_for_account_ends_only_that_account_sessions(
+    repository: AuthSessionRepository,
+) -> None:
+    account = await create_account(email="user@example.com")
+    other = await create_account(email="other@example.com")
+    first = await create_auth_session(account)
+    second = await create_auth_session(account)
+    others = await create_auth_session(other)
+
+    await repository.update_revoked_for_account(
+        account.id, datetime.now(UTC), SessionRevokeReason.NEW_LOGIN
+    )
+
+    reasons = {
+        session.id: session.revoked_reason
+        for session in await AuthSession.filter(id__in=[first.id, second.id, others.id])
+    }
+    assert reasons == {
+        first.id: SessionRevokeReason.NEW_LOGIN,
+        second.id: SessionRevokeReason.NEW_LOGIN,
+        others.id: None,
+    }

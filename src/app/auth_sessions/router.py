@@ -39,6 +39,9 @@ async def login(
 ) -> ApiResponse[TokenResponse]:
     """아이디나 비밀번호가 틀리면 401 LOGIN_FAILED, 중지된 계정이면 403 ACCOUNT_STOPPED.
 
+    이미 로그인된 곳이 있으면 409 DUPLICATE_SESSION. 사용자가 확인하면 end_previous_session=true 로
+    다시 보낸다. 그러면 이전 로그인을 끝내고 로그인한다.
+
     리프레시 토큰은 Set-Cookie 로 준다.
     """
     tokens = await service.login(request, _client_info(http_request))
@@ -61,6 +64,7 @@ async def refresh(
     """리프레시 토큰 쿠키로 새 액세스 토큰을 준다. 리프레시 토큰도 새로 바꾼다.
 
     세션이 끝났거나 쿠키가 없으면 401 SESSION_EXPIRED — 다시 로그인한다.
+    다른 곳에서 로그인해 이 세션이 끝났으면 401 SESSION_REPLACED — 그 사실을 알리고 다시 로그인한다.
     """
     tokens = await service.refresh(refresh_token)
     _set_refresh_cookie(response, tokens, settings)

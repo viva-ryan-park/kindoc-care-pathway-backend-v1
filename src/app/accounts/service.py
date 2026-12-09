@@ -80,5 +80,11 @@ class AccountService:
             return None
         return AccountResponse.model_validate(account)
 
+    async def lock_account(self, account_id: int) -> None:
+        """트랜잭션 안에서 부른다. 끝날 때까지 같은 계정의 다른 잠금 요청은 기다린다."""
+        account = await self.repository.get_account_for_update(account_id)
+        if account is None:
+            raise AccountNotFoundError()
+
     async def record_login(self, account_id: int, logged_in_at: datetime) -> None:
         await self.repository.update_last_login_at(account_id, logged_in_at)

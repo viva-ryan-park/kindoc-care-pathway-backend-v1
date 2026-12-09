@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 from app.db.models import Account, AuthSession
+from app.enums.auth_sessions import SessionRevokeReason
 from app.lib.tokens import generate_refresh_token, hash_token
 
 
@@ -29,6 +30,7 @@ def build_auth_session(
     refresh_token: str | None = None,
     expires_at: datetime | None = None,
     revoked_at: datetime | None = None,
+    revoked_reason: SessionRevokeReason | None = None,
 ) -> AuthSession:
     """DB 에 저장하지 않은 모델 객체 (단위 테스트용)."""
     now = datetime.now(UTC)
@@ -37,6 +39,7 @@ def build_auth_session(
         refresh_token_hash=hash_token(refresh_token or generate_refresh_token()),
         expires_at=expires_at or now + timedelta(hours=3),
         revoked_at=revoked_at,
+        revoked_reason=revoked_reason,
         created_at=now,
         updated_at=now,
     )

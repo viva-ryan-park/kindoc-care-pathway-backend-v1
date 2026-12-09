@@ -1,5 +1,6 @@
 """로그인 API 통합 테스트 — 실제 MySQL(testcontainers)에 HTTP 로 호출한다 (TER-005)."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -192,3 +193,82 @@ async def test_stopped_after_login_rejects_access_token_and_refresh(client: Asyn
 
     assert _error_code(me) == "UNAUTHENTICATED"
     assert _error_code(refresh) == "ACCOUNT_STOPPED"
+
+
+async def test_login_while_logged_in_returns_duplicate_session_and_keeps_first(
+    client: AsyncClient,
+) -> None:
+    await create_account(email="user@example.com")
+    first = await _login(client, "user@example.com")
+
+    second = await _login(client, "user@example.com")
+
+    assert second.status_code == 409
+    assert _error_code(second) == "DUPLICATE_SESSION"
+    assert "set-cookie" not in second.headers
+    me = await client.get(_ME_URL, headers=_bearer(first))
+    assert me.status_code == 200
+
+
+async def test_login_wrong_password_while_logged_in_returns_login_failed(
+    client: AsyncClient,
+) -> None:
+    await create_account(email="user@example.com")
+    await _login(client, "user@example.com")
+
+    response = await client.post(
+        _LOGIN_URL,
+        json={"email": "user@example.com", "password": WEAK_PASSWORD, "end_previous_session": True},
+    )
+
+    assert _error_code(response) == "LOGIN_FAILED"
+
+
+async def test_login_confirmed_ends_previous_session(client: AsyncClient) -> None:
+    account = await create_account(email="user@example.com")
+    first = await _login(client, "user@example.com")
+    first_cookie = client.cookies[_COOKIE]
+
+    second = await client.post(
+        _LOGIN_URL,
+        json={"email": "user@example.com", "password": PASSWORD, "end_previous_session": True},
+    )
+
+    assert second.status_code == 200
+    me_first = await client.get(_ME_URL, headers=_bearer(first))
+    assert _error_code(me_first) == "UNAUTHENTICATED"
+    me_second = await client.get(_ME_URL, headers=_bearer(second))
+    assert me_second.status_code == 200
+    second_cookie = client.cookies[_COOKIE]
+    client.cookies.set(_COOKIE, first_cookie)
+    refresh_first = await client.post(_REFRESH_URL)
+    assert _error_code(refresh_first) == "SESSION_REPLACED"
+    client.cookies.set(_COOKIE, second_cookie)
+    refresh_second = await client.post(_REFRESH_URL)
+    assert refresh_second.status_code == 200
+    sessions = await AuthSession.filter(account_id=account.id).order_by("id")
+    assert [session.revoked_reason for session in sessions] == [
+        SessionRevokeReason.NEW_LOGIN,
+        None,
+    ]
+
+
+async def test_login_after_logout_needs_no_confirmation(client: AsyncClient) -> None:
+    await create_account(email="user@example.com")
+    first = await _login(client, "user@example.com")
+    await client.post(_LOGOUT_URL, headers=_bearer(first))
+
+    second = await _login(client, "user@example.com")
+
+    assert second.status_code == 200
+
+
+async def test_login_twice_at_same_time_creates_one_session(client: AsyncClient) -> None:
+    account = await create_account(email="user@example.com")
+
+    responses = await asyncio.gather(
+        _login(client, "user@example.com"), _login(client, "user@example.com")
+    )
+
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    assert await AuthSession.filter(account_id=account.id).count() == 1

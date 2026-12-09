@@ -20,6 +20,11 @@ class AuthSessionRepository:
     ) -> AuthSession | None:
         return await AuthSession.get_or_none(previous_refresh_token_hash=refresh_token_hash)
 
+    async def exists_active_auth_session(self, account_id: int, now: datetime) -> bool:
+        return await AuthSession.filter(
+            account_id=account_id, revoked_at__isnull=True, expires_at__gt=now
+        ).exists()
+
     async def create_auth_session(self, data: AuthSessionCreateData) -> AuthSession:
         return await AuthSession.create(
             account_id=data.account_id,
@@ -42,5 +47,13 @@ class AuthSessionRepository:
         self, session_id: int, revoked_at: datetime, reason: SessionRevokeReason
     ) -> None:
         await AuthSession.filter(id=session_id, revoked_at__isnull=True).update(
+            revoked_at=revoked_at, revoked_reason=reason
+        )
+
+    async def update_revoked_for_account(
+        self, account_id: int, revoked_at: datetime, reason: SessionRevokeReason
+    ) -> None:
+        """그 계정의 끝나지 않은 세션을 모두 끝낸다."""
+        await AuthSession.filter(account_id=account_id, revoked_at__isnull=True).update(
             revoked_at=revoked_at, revoked_reason=reason
         )

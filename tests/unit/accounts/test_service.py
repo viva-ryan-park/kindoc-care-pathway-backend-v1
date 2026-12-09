@@ -133,3 +133,12 @@ async def test_verify_credentials_wrong_password_or_missing_account_returns_none
     assert await service.verify_credentials("user@example.com", WEAK_PASSWORD) is None
     # 없는 계정에도 비밀번호 확인을 한 번 한다 — 응답 시간으로 계정이 있는지 알 수 없게
     assert spy.call_count == 1
+
+
+async def test_lock_account_missing_raises_not_found(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_for_update.return_value = None
+
+    with pytest.raises(AccountNotFoundError):
+        await service.lock_account(1)

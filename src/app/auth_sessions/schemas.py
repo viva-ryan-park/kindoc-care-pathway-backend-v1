@@ -10,6 +10,12 @@ from app.enums.accounts import AccountType
 class LoginRequest(RequestSchema):
     email: str = Field(min_length=1, max_length=255, description="로그인 아이디 (이메일)")
     password: str = Field(min_length=1, max_length=200, description="비밀번호")
+    end_previous_session: bool = Field(
+        default=False,
+        description="이미 로그인된 곳이 있으면 그 로그인을 끝내고 로그인한다. "
+        "처음에는 false 로 보내고, DUPLICATE_SESSION 을 받은 뒤 "
+        "사용자가 확인하면 true 로 다시 보낸다",
+    )
 
     @field_validator("email", mode="before")
     @classmethod

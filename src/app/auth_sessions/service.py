@@ -2,12 +2,16 @@
 
 from datetime import UTC, datetime, timedelta
 
+from tortoise.transactions import in_transaction
+
 from app.accounts.schemas import AccountResponse
 from app.accounts.service import AccountService
 from app.auth_sessions.exceptions import (
     AccountStoppedError,
+    DuplicateSessionError,
     LoginFailedError,
     SessionExpiredError,
+    SessionReplacedError,
     UnauthenticatedError,
 )
 from app.auth_sessions.repository import AuthSessionRepository
@@ -53,16 +57,26 @@ class AuthSessionService:
 
         now = datetime.now(UTC)
         refresh_token = generate_refresh_token()
-        session = await self.repository.create_auth_session(
-            AuthSessionCreateData(
-                account_id=account.id,
-                refresh_token_hash=hash_token(refresh_token),
-                expires_at=now + timedelta(hours=self.settings.session_hours),
-                ip_address=client.ip_address,
-                user_agent=client.user_agent,
+        async with in_transaction():
+            # 같은 계정의 로그인을 차례로 처리한다. 잠그지 않으면 동시에 들어온 두 로그인이
+            # 모두 "세션 없음"으로 보고 세션을 두 개 만든다.
+            await self.account_service.lock_account(account.id)
+            if await self.repository.exists_active_auth_session(account.id, now):
+                if not request.end_previous_session:
+                    raise DuplicateSessionError()
+                await self.repository.update_revoked_for_account(
+                    account.id, now, SessionRevokeReason.NEW_LOGIN
+                )
+            session = await self.repository.create_auth_session(
+                AuthSessionCreateData(
+                    account_id=account.id,
+                    refresh_token_hash=hash_token(refresh_token),
+                    expires_at=now + timedelta(hours=self.settings.session_hours),
+                    ip_address=client.ip_address,
+                    user_agent=client.user_agent,
+                )
             )
-        )
-        await self.account_service.record_login(account.id, now)
+            await self.account_service.record_login(account.id, now)
         return self._issue_tokens(session, account, refresh_token, now)
 
     async def refresh(self, refresh_token: str | None) -> IssuedTokens:
@@ -75,6 +89,8 @@ class AuthSessionService:
         if session is None:
             await self._revoke_if_reused(current_hash, now)
             raise SessionExpiredError()
+        if session.revoked_reason == SessionRevokeReason.NEW_LOGIN:
+            raise SessionReplacedError()
         if not _is_active_session(session, now):
             raise SessionExpiredError()
 
