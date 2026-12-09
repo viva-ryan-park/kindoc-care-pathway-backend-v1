@@ -95,6 +95,7 @@ src/app/
   lib/                 # 앱을 모르는 순수 함수 (§1.3)
   integrations/        # 외부 서비스 클라이언트 (§1.3)
   health/              # GET /health — 로드밸런서·컨테이너 헬스 체크. 운영용 API 라 router.py, schemas.py 만
+  commands/            # 서버에서 사람이 직접 실행하는 관리 명령 (python -m app.commands.<이름>). API 로 열지 않는 일만
   <domain>/            # 도메인 하나 = 폴더 하나, 파일 세트 고정
     router.py
     schemas.py

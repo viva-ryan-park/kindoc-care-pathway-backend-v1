@@ -1,0 +1,63 @@
+"""첫 관리자 계정을 만든다 (SFR-002, 보안 준수 기준 AC-02).
+
+공개 가입 경로가 없으므로 첫 관리자는 서버에서 이 명령으로만 만든다. 그 뒤의 계정은 관리자가 만든다.
+비밀번호는 명령 인자로 받지 않는다. 셸 기록과 프로세스 목록에 남기 때문이다.
+
+    make create-admin email=admin@example.com name=홍길동
+"""
+
+import argparse
+import asyncio
+import sys
+from collections.abc import Callable
+from getpass import getpass
+
+from pydantic import ValidationError
+from tortoise import Tortoise
+
+from app.accounts.repository import AccountRepository
+from app.accounts.schemas import AccountCreateRequest
+from app.accounts.service import AccountService
+from app.core.config import get_settings
+from app.core.exceptions import ApiError
+from app.db.config import build_tortoise_config
+from app.enums.accounts import AccountType
+
+type PasswordReader = Callable[[str], str]
+
+
+async def create_admin(email: str, name: str, read_password: PasswordReader = getpass) -> int:
+    """관리자 계정을 만들고 종료 코드를 돌려준다 (0 성공, 1 실패). DB 연결은 열려 있어야 한다."""
+    password = read_password("비밀번호: ")
+    if read_password("비밀번호 확인: ") != password:
+        print("비밀번호가 서로 다릅니다.", file=sys.stderr)
+        return 1
+    try:
+        request = AccountCreateRequest(
+            email=email, name=name, account_type=AccountType.ADMIN, password=password
+        )
+        account = await AccountService(AccountRepository()).create_account(request)
+    except ValidationError:
+        print("아이디(이메일) 또는 이름의 형식이 맞지 않습니다.", file=sys.stderr)
+        return 1
+    except ApiError as error:
+        print(error.message, file=sys.stderr)
+        return 1
+    print(f"관리자 계정을 만들었습니다. 계정 번호: {account.id}")
+    return 0
+
+
+async def _main(email: str, name: str) -> int:
+    await Tortoise.init(config=build_tortoise_config(get_settings().database_url))
+    try:
+        return await create_admin(email, name)
+    finally:
+        await Tortoise.close_connections()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="첫 관리자 계정을 만든다.")
+    parser.add_argument("--email", required=True, help="로그인 아이디 (이메일)")
+    parser.add_argument("--name", required=True, help="이름")
+    arguments = parser.parse_args()
+    sys.exit(asyncio.run(_main(arguments.email, arguments.name)))

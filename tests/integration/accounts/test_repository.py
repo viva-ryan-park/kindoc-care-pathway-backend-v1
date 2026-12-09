@@ -1,0 +1,66 @@
+"""AccountRepository 통합 테스트 — 쿼리와 제약이 실제 MySQL 에서 기대대로 동작하는지 본다."""
+
+from datetime import UTC, datetime
+
+import pytest
+from fastapi import FastAPI
+from tortoise.exceptions import IntegrityError
+
+from app.accounts.repository import AccountRepository
+from app.accounts.schemas import AccountCreateData
+from app.db.models import PasswordHistory
+from app.enums.accounts import AccountStatus, AccountType
+from tests.factories.accounts import PASSWORD_HASH, create_account
+
+
+@pytest.fixture
+def repository(app: FastAPI) -> AccountRepository:
+    # app fixture 가 DB 연결 풀을 열어 둔다.
+    return AccountRepository()
+
+
+def _data(email: str) -> AccountCreateData:
+    return AccountCreateData(
+        email=email,
+        name="홍길동",
+        account_type=AccountType.ADMIN,
+        center_id=None,
+        password_hash=PASSWORD_HASH,
+        password_change_required=False,
+        password_changed_at=datetime.now(UTC),
+    )
+
+
+async def test_create_account_new_email_saves_active_account(
+    repository: AccountRepository,
+) -> None:
+    account = await repository.create_account(_data("admin@example.com"))
+
+    saved = await repository.get_account(account.id)
+    assert saved is not None
+    assert saved.status == AccountStatus.ACTIVE
+    assert saved.account_type == AccountType.ADMIN
+
+
+async def test_create_account_duplicated_email_raises_integrity_error(
+    repository: AccountRepository,
+) -> None:
+    await create_account(email="admin@example.com")
+
+    with pytest.raises(IntegrityError):
+        await repository.create_account(_data("admin@example.com"))
+
+
+async def test_get_account_by_email_missing_returns_none(repository: AccountRepository) -> None:
+    assert await repository.get_account_by_email("missing@example.com") is None
+
+
+async def test_create_password_history_saves_hash_for_account(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account()
+
+    await repository.create_password_history(account, PASSWORD_HASH)
+
+    histories = await PasswordHistory.filter(account_id=account.id)
+    assert [history.password_hash for history in histories] == [PASSWORD_HASH]

@@ -51,6 +51,7 @@ API 문서: <http://localhost:8000/docs>, 헬스 체크: <http://localhost:8000/
 | `make up` / `make down` | 로컬 MySQL 시작 / 중지. 데이터까지 지우려면 `docker compose down -v` |
 | `make makemigrations name=add_orders` | 모델을 바꾼 뒤 마이그레이션 파일 만들기 |
 | `make migrate` | 마이그레이션 적용 |
+| `make create-admin email=admin@example.com name=홍길동` | 첫 관리자 계정 만들기. 비밀번호는 입력 창에서 받는다 (공개 가입이 없으므로 첫 관리자는 이 명령으로만 만든다) |
 | `make fmt` | 코드 서식 자동 수정 (Ruff) |
 | `make check` | 커밋·PR 전 전체 검사: lint → 타입 → 테스트 → 취약점. CI 와 같다 |
 | `make test` | 전체 테스트와 커버리지 (80% 미만이면 실패) |

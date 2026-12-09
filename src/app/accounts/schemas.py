@@ -1,0 +1,54 @@
+from dataclasses import dataclass
+from datetime import datetime
+
+from pydantic import Field, field_validator
+
+from app.core.schemas import KstDatetime, RequestSchema, Schema
+from app.enums.accounts import AccountStatus, AccountType
+
+# 이메일 형식은 "아이디@도메인.최상위" 만 본다. 실제 주소인지는 확인하지 않는다.
+_EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+
+
+class AccountCreateRequest(RequestSchema):
+    """계정 만들기. 비밀번호 작성 규칙은 service 가 확인한다 (PASSWORD_POLICY_VIOLATION)."""
+
+    email: str = Field(max_length=255, pattern=_EMAIL_PATTERN, description="로그인 아이디 (이메일)")
+    name: str = Field(min_length=1, max_length=50, description="이름")
+    account_type: AccountType = Field(description="계정 유형")
+    center_id: int | None = Field(
+        default=None, ge=1, description="소속 센터 번호. 병원 담당자는 필수, 관리자는 넣지 않는다"
+    )
+    password: str = Field(min_length=1, max_length=200, description="비밀번호")
+    password_change_required: bool = Field(
+        default=False, description="다음 로그인에서 비밀번호를 바꿔야 하는지"
+    )
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _normalize_email(cls, value: object) -> object:
+        """형식 검사 전에 앞뒤 공백을 지우고 소문자로 바꾼다."""
+        return value.strip().lower() if isinstance(value, str) else value
+
+
+class AccountResponse(Schema):
+    id: int = Field(description="계정 번호")
+    email: str = Field(description="로그인 아이디 (이메일)")
+    name: str = Field(description="이름")
+    account_type: AccountType = Field(description="계정 유형")
+    center_id: int | None = Field(description="소속 센터 번호 (병원 담당자만)")
+    status: AccountStatus = Field(description="계정 상태")
+    created_at: KstDatetime = Field(description="만든 시각")
+
+
+@dataclass(frozen=True)
+class AccountCreateData:
+    """service → repository 전달용."""
+
+    email: str
+    name: str
+    account_type: AccountType
+    center_id: int | None
+    password_hash: str
+    password_change_required: bool
+    password_changed_at: datetime

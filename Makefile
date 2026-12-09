@@ -2,7 +2,7 @@
 # 사용 가능한 타깃: make help
 
 .DEFAULT_GOAL := help
-.PHONY: help setup up up-app down run makemigrations migrate image fmt lint typecheck test audit check
+.PHONY: help setup up up-app down run makemigrations migrate create-admin image fmt lint typecheck test audit check
 
 help: ## 타깃 목록
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "} {printf "  %-16s %s\n", $$1, $$2}'
@@ -28,6 +28,9 @@ makemigrations: ## 모델 변경으로 마이그레이션 파일 생성 (예: ma
 
 migrate: ## 아직 적용하지 않은 마이그레이션을 DB 에 적용
 	uv run tortoise migrate
+
+create-admin: ## 첫 관리자 계정 만들기. 비밀번호는 입력 창에서 받는다 (예: make create-admin email=admin@example.com name=홍길동)
+	uv run python -m app.commands.create_admin --email "$(email)" --name "$(name)"
 
 run: ## 로컬 개발 서버 (코드 변경 시 자동 재시작)
 	uv run uvicorn app.main:app --reload

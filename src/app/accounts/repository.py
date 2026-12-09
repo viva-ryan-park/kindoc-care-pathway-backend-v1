@@ -1,0 +1,24 @@
+from app.accounts.schemas import AccountCreateData
+from app.db.models import Account, PasswordHistory
+
+
+class AccountRepository:
+    async def get_account(self, account_id: int) -> Account | None:
+        return await Account.get_or_none(id=account_id)
+
+    async def get_account_by_email(self, email: str) -> Account | None:
+        return await Account.get_or_none(email=email)
+
+    async def create_account(self, data: AccountCreateData) -> Account:
+        return await Account.create(
+            email=data.email,
+            name=data.name,
+            account_type=data.account_type,
+            center_id=data.center_id,
+            password_hash=data.password_hash,
+            password_change_required=data.password_change_required,
+            password_changed_at=data.password_changed_at,
+        )
+
+    async def create_password_history(self, account: Account, password_hash: str) -> None:
+        await PasswordHistory.create(account=account, password_hash=password_hash)
