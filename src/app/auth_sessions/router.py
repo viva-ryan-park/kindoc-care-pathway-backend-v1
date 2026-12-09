@@ -39,6 +39,8 @@ async def login(
 ) -> ApiResponse[TokenResponse]:
     """아이디나 비밀번호가 틀리면 401 LOGIN_FAILED, 중지된 계정이면 403 ACCOUNT_STOPPED.
 
+    실패가 반복되어 잠기면 403 LOGIN_LOCKED. details 의 locked_until 에 풀리는 시각이 있다.
+
     이미 로그인된 곳이 있으면 409 DUPLICATE_SESSION. 사용자가 확인하면 end_previous_session=true 로
     다시 보낸다. 그러면 이전 로그인을 끝내고 로그인한다.
 

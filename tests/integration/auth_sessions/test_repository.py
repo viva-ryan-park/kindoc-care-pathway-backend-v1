@@ -6,8 +6,8 @@ import pytest
 from fastapi import FastAPI
 
 from app.auth_sessions.repository import AuthSessionRepository
-from app.db.models import AuthSession
-from app.enums.auth_sessions import SessionRevokeReason
+from app.db.models import AuthSession, LoginFailure, LoginLock
+from app.enums.auth_sessions import LoginLockScope, SessionRevokeReason
 from app.lib.tokens import hash_token
 from tests.factories.accounts import create_account
 from tests.factories.auth_sessions import create_auth_session
@@ -123,3 +123,51 @@ async def test_update_refresh_token_hash_saves_new_session_end(
 
     saved = await AuthSession.get(id=session.id)
     assert saved.expires_at == new_expires_at
+
+
+async def test_get_active_login_lock_matches_scope_ip_and_time(
+    repository: AuthSessionRepository,
+) -> None:
+    now = datetime.now(UTC)
+    ip_lock = await LoginLock.create(
+        email="user@example.com",
+        scope=LoginLockScope.EMAIL_AND_IP,
+        ip_address="10.0.0.1",
+        locked_until=now + timedelta(minutes=10),
+    )
+    await LoginLock.create(
+        email="user@example.com",
+        scope=LoginLockScope.EMAIL,
+        ip_address=None,
+        locked_until=now - timedelta(seconds=1),
+    )
+
+    same_ip = await repository.get_active_login_lock("user@example.com", "10.0.0.1", now)
+    other_ip = await repository.get_active_login_lock("user@example.com", "10.0.0.2", now)
+    other_email = await repository.get_active_login_lock("other@example.com", "10.0.0.1", now)
+
+    assert same_ip is not None
+    assert same_ip.id == ip_lock.id
+    assert other_ip is None
+    assert other_email is None
+
+
+async def test_count_login_failures_counts_after_since_and_by_ip(
+    repository: AuthSessionRepository,
+) -> None:
+    now = datetime.now(UTC)
+    for ip_address, failed_at in [
+        ("10.0.0.1", now),
+        ("10.0.0.1", now - timedelta(minutes=5)),
+        ("10.0.0.2", now - timedelta(minutes=5)),
+        ("10.0.0.1", now - timedelta(minutes=20)),
+    ]:
+        await LoginFailure.create(
+            email="user@example.com", ip_address=ip_address, failed_at=failed_at
+        )
+
+    since = now - timedelta(minutes=10)
+    assert await repository.count_login_failures("user@example.com", since) == 3
+    assert await repository.count_login_failures("user@example.com", since, "10.0.0.1") == 2
+    # since 와 같은 시각은 세지 않는다
+    assert await repository.count_login_failures("user@example.com", now) == 0

@@ -80,6 +80,11 @@ class AccountService:
             return None
         return AccountResponse.model_validate(account)
 
+    async def get_account_id_by_email(self, email: str) -> int | None:
+        """없으면 None. 로그인 실패 기록에 계정을 이어 붙일 때 쓴다."""
+        account = await self.repository.get_account_by_email(email.strip().lower())
+        return account.id if account else None
+
     async def lock_account(self, account_id: int) -> None:
         """트랜잭션 안에서 부른다. 끝날 때까지 같은 계정의 다른 잠금 요청은 기다린다."""
         account = await self.repository.get_account_for_update(account_id)

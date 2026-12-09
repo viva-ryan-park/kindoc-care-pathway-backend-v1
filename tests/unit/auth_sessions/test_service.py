@@ -15,6 +15,7 @@ from app.auth_sessions.exceptions import (
     AccountStoppedError,
     DuplicateSessionError,
     LoginFailedError,
+    LoginLockedError,
     SessionExpiredError,
     SessionReplacedError,
     UnauthenticatedError,
@@ -23,8 +24,9 @@ from app.auth_sessions.repository import AuthSessionRepository
 from app.auth_sessions.schemas import ClientInfo, CurrentAccount, LoginRequest
 from app.auth_sessions.service import AuthSessionService
 from app.core.config import Settings
+from app.db.models import LoginLock
 from app.enums.accounts import AccountStatus, AccountType
-from app.enums.auth_sessions import SessionRevokeReason
+from app.enums.auth_sessions import LoginLockScope, SessionRevokeReason
 from app.lib.tokens import decode_access_token, hash_token
 from tests.factories.accounts import PASSWORD, build_account
 from tests.factories.auth_sessions import build_auth_session
@@ -53,7 +55,9 @@ def repository(mocker: MockerFixture) -> AsyncMock:
     # 단위 테스트에는 DB 가 없으므로 트랜잭션을 아무 일도 하지 않는 것으로 바꾼다.
     mocker.patch("app.auth_sessions.service.in_transaction", _no_transaction)
     mock: AsyncMock = mocker.create_autospec(AuthSessionRepository, instance=True)
-    # 기본은 이미 로그인된 곳이 없는 상태
+    # 기본은 잠금·지난 실패·로그인된 곳이 모두 없는 상태
+    mock.get_active_login_lock.return_value = None
+    mock.count_login_failures.return_value = 0
     mock.exists_active_auth_session.return_value = False
     return mock
 
@@ -61,6 +65,7 @@ def repository(mocker: MockerFixture) -> AsyncMock:
 @pytest.fixture
 def account_service(mocker: MockerFixture) -> AsyncMock:
     mock: AsyncMock = mocker.create_autospec(AccountService, instance=True)
+    mock.get_account_id_by_email.return_value = None
     return mock
 
 
@@ -139,6 +144,78 @@ async def test_login_wrong_credentials_raises_login_failed(
     # 비밀번호가 틀리면 로그인된 곳이 있는지 보지 않는다 (DUPLICATE_SESSION 으로 새지 않게)
     repository.exists_active_auth_session.assert_not_awaited()
     repository.create_auth_session.assert_not_awaited()
+
+
+async def test_login_locked_raises_login_locked_without_checking_password(
+    service: AuthSessionService, repository: AsyncMock, account_service: AsyncMock
+) -> None:
+    locked_until = datetime(2026, 12, 10, 1, 0, tzinfo=UTC)
+    repository.get_active_login_lock.return_value = _login_lock(locked_until)
+
+    with pytest.raises(LoginLockedError) as error:
+        await service.login(LoginRequest(email="user@example.com", password=PASSWORD), _CLIENT)
+
+    assert error.value.details == [{"locked_until": "2026-12-10T10:00:00+09:00"}]
+    account_service.verify_credentials.assert_not_awaited()
+    repository.create_login_failure.assert_not_awaited()
+
+
+async def test_login_wrong_password_below_limit_records_failure_only(
+    service: AuthSessionService, repository: AsyncMock, account_service: AsyncMock
+) -> None:
+    account_service.verify_credentials.return_value = None
+    account_service.get_account_id_by_email.return_value = 7
+    repository.count_login_failures.return_value = 4
+
+    with pytest.raises(LoginFailedError):
+        await service.login(LoginRequest(email="user@example.com", password="x"), _CLIENT)
+
+    data = repository.create_login_failure.await_args.args[0]
+    assert (data.email, data.account_id, data.ip_address) == ("user@example.com", 7, "10.0.0.1")
+    repository.create_login_lock.assert_not_awaited()
+    repository.delete_login_failures.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("email_failure_count", "ip_failure_count", "scope", "ip_address", "lock_minutes"),
+    [
+        (5, 5, LoginLockScope.EMAIL_AND_IP, "10.0.0.1", 10),
+        (10, 5, LoginLockScope.EMAIL, None, 30),
+    ],
+)
+async def test_login_failure_reaching_limit_locks_and_raises_login_locked(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    email_failure_count: int,
+    ip_failure_count: int,
+    scope: LoginLockScope,
+    ip_address: str | None,
+    lock_minutes: int,
+) -> None:
+    account_service.verify_credentials.return_value = None
+    repository.count_login_failures.side_effect = [email_failure_count, ip_failure_count]
+
+    with pytest.raises(LoginLockedError):
+        await service.login(LoginRequest(email="user@example.com", password="x"), _CLIENT)
+
+    lock = repository.create_login_lock.await_args.args[0]
+    failed_at = repository.create_login_failure.await_args.args[0].failed_at
+    assert (lock.scope, lock.ip_address) == (scope, ip_address)
+    assert lock.locked_until == failed_at + timedelta(minutes=lock_minutes)
+
+
+async def test_login_correct_password_clears_failures(
+    service: AuthSessionService, repository: AsyncMock, account_service: AsyncMock
+) -> None:
+    account_service.verify_credentials.return_value = _account_response(AccountStatus.STOPPED)
+
+    with pytest.raises(AccountStoppedError):
+        await service.login(LoginRequest(email="user@example.com", password=PASSWORD), _CLIENT)
+
+    # 중지된 계정이어도 비밀번호는 맞았으므로 실패로 세지 않는다
+    repository.create_login_failure.assert_not_awaited()
+    repository.delete_login_failures.assert_awaited_once_with("user@example.com")
 
 
 async def test_login_stopped_account_raises_account_stopped(
@@ -344,3 +421,12 @@ async def test_logout_revokes_current_session(
     repository.update_revoked.assert_awaited_once()
     assert repository.update_revoked.await_args.args[0] == 3
     assert repository.update_revoked.await_args.args[2] == SessionRevokeReason.LOGOUT
+
+
+def _login_lock(locked_until: datetime) -> LoginLock:
+    return LoginLock(
+        email="user@example.com",
+        scope=LoginLockScope.EMAIL,
+        ip_address=None,
+        locked_until=locked_until,
+    )

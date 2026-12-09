@@ -142,3 +142,15 @@ async def test_lock_account_missing_raises_not_found(
 
     with pytest.raises(AccountNotFoundError):
         await service.lock_account(1)
+
+
+async def test_get_account_id_by_email_normalizes_and_returns_id_or_none(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_by_email.side_effect = [build_account(id=7), None]
+
+    found = await service.get_account_id_by_email(" User@Example.com ")
+    missing = await service.get_account_id_by_email("missing@example.com")
+
+    assert (found, missing) == (7, None)
+    assert repository.get_account_by_email.await_args_list[0].args == ("user@example.com",)

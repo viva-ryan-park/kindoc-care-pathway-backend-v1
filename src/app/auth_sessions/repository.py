@@ -1,8 +1,14 @@
 from datetime import datetime
 
-from app.auth_sessions.schemas import AuthSessionCreateData
-from app.db.models import AuthSession
-from app.enums.auth_sessions import SessionRevokeReason
+from tortoise.expressions import Q
+
+from app.auth_sessions.schemas import (
+    AuthSessionCreateData,
+    LoginFailureCreateData,
+    LoginLockCreateData,
+)
+from app.db.models import AuthSession, LoginFailure, LoginLock
+from app.enums.auth_sessions import LoginLockScope, SessionRevokeReason
 
 
 class AuthSessionRepository:
@@ -64,3 +70,44 @@ class AuthSessionRepository:
         await AuthSession.filter(account_id=account_id, revoked_at__isnull=True).update(
             revoked_at=revoked_at, revoked_reason=reason
         )
+
+    async def get_active_login_lock(
+        self, email: str, ip_address: str | None, now: datetime
+    ) -> LoginLock | None:
+        """이 아이디·IP 에 걸린 잠금 중 가장 늦게 풀리는 것. 없으면 None."""
+        scope_filter = Q(scope=LoginLockScope.EMAIL)
+        if ip_address is not None:
+            scope_filter |= Q(scope=LoginLockScope.EMAIL_AND_IP, ip_address=ip_address)
+        return (
+            await LoginLock.filter(scope_filter, email=email, locked_until__gt=now)
+            .order_by("-locked_until")
+            .first()
+        )
+
+    async def create_login_lock(self, data: LoginLockCreateData) -> LoginLock:
+        return await LoginLock.create(
+            email=data.email,
+            scope=data.scope,
+            ip_address=data.ip_address,
+            locked_until=data.locked_until,
+        )
+
+    async def create_login_failure(self, data: LoginFailureCreateData) -> None:
+        await LoginFailure.create(
+            email=data.email,
+            account_id=data.account_id,
+            ip_address=data.ip_address,
+            failed_at=data.failed_at,
+        )
+
+    async def count_login_failures(
+        self, email: str, since: datetime, ip_address: str | None = None
+    ) -> int:
+        """since 보다 뒤의 실패 수. ip_address 를 주면 그 IP 의 실패만 센다."""
+        query = LoginFailure.filter(email=email, failed_at__gt=since)
+        if ip_address is not None:
+            query = query.filter(ip_address=ip_address)
+        return await query.count()
+
+    async def delete_login_failures(self, email: str) -> None:
+        await LoginFailure.filter(email=email).delete()

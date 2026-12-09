@@ -891,5 +891,8 @@ async def list_checkups(
   갱신 실패는 401 `SESSION_EXPIRED`(다시 로그인), 로그인 실패는 401 `LOGIN_FAILED`, 중지된 계정은 403 `ACCOUNT_STOPPED`.
   이미 로그인된 곳이 있으면 409 `DUPLICATE_SESSION`(사용자가 확인하면 `end_previous_session=true` 로 다시 로그인),
   다른 곳의 새 로그인으로 세션이 끝났으면 갱신 때 401 `SESSION_REPLACED`(그 사실을 알리고 다시 로그인).
+  로그인 실패가 반복되어 잠겼으면 403 `LOGIN_LOCKED`(`details[0].locked_until` 에 풀리는 시각).
+- 로그인 잠금은 계정이 아니라 입력한 아이디(이메일)로 센다. 이유: 있는 계정만 잠기면 잠금 응답으로
+  계정이 있는지 알 수 있다 (LG-01). 횟수·시간은 `LOGIN_LOCK_*` 설정이다 (보안 준수 기준 §3).
 - 갱신(`/auth/refresh`)은 세션이 끝나는 시각을 늘리지 않는다. 늘리는 것은 사용자가 연장 안내에서 확인할 때 부르는
   연장(`/auth/extend`)뿐이다. 이유: 화면이 열려 있기만 해도 로그인이 끝없이 이어지지 않게 한다 (SS-01).

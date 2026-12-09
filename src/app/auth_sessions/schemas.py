@@ -5,6 +5,7 @@ from pydantic import Field, field_validator
 
 from app.core.schemas import KstDatetime, RequestSchema, Schema
 from app.enums.accounts import AccountType
+from app.enums.auth_sessions import LoginLockScope
 
 
 class LoginRequest(RequestSchema):
@@ -68,3 +69,23 @@ class AuthSessionCreateData:
     expires_at: datetime
     ip_address: str | None
     user_agent: str | None
+
+
+@dataclass(frozen=True)
+class LoginFailureCreateData:
+    """service → repository 전달용."""
+
+    email: str
+    account_id: int | None
+    ip_address: str | None
+    failed_at: datetime
+
+
+@dataclass(frozen=True)
+class LoginLockCreateData:
+    """service → repository 전달용."""
+
+    email: str
+    scope: LoginLockScope
+    ip_address: str | None
+    locked_until: datetime

@@ -1,4 +1,7 @@
+from datetime import datetime
+
 from app.core.exceptions import ConflictError, ForbiddenError, UnauthorizedError
+from app.lib.timezones import to_kst
 
 
 class LoginFailedError(UnauthorizedError):
@@ -46,3 +49,19 @@ class SessionReplacedError(UnauthorizedError):
 
     code = "SESSION_REPLACED"
     message = "다른 곳에서 로그인되어 이 로그인은 끝났습니다. 다시 로그인해 주세요."
+
+
+class LoginLockedError(ForbiddenError):
+    """로그인 실패가 반복되어 잠겼다. 풀리는 시각까지 맞는 비밀번호도 거절한다 (LG-02).
+
+    입력한 아이디 기준으로 잠그므로 없는 아이디도 똑같이 잠긴다. 계정이 있는지 새지 않는다.
+    """
+
+    code = "LOGIN_LOCKED"
+    message = "로그인에 여러 번 실패해 잠시 로그인할 수 없습니다. 잠시 뒤 다시 시도해 주세요."
+
+    def __init__(self, locked_until: datetime) -> None:
+        # 화면이 "○시 ○분 이후 다시 시도" 로 안내할 수 있게 풀리는 시각을 준다.
+        super().__init__(
+            details=[{"locked_until": to_kst(locked_until).isoformat(timespec="seconds")}]
+        )

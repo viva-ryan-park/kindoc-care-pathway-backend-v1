@@ -4,9 +4,10 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from httpx import AsyncClient, Response
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient, Response
 
-from app.db.models import Account, AuthSession
+from app.db.models import Account, AuthSession, LoginFailure, LoginLock
 from app.enums.accounts import AccountStatus
 from app.enums.auth_sessions import SessionRevokeReason
 from tests.factories.accounts import PASSWORD, WEAK_PASSWORD, create_account
@@ -328,3 +329,100 @@ async def test_extend_without_cookie_returns_session_expired(client: AsyncClient
     response = await client.post(_EXTEND_URL)
 
     assert _error_code(response) == "SESSION_EXPIRED"
+
+
+async def _fail(client: AsyncClient, email: str, times: int) -> list[str]:
+    codes = []
+    for _ in range(times):
+        response = await client.post(_LOGIN_URL, json={"email": email, "password": WEAK_PASSWORD})
+        codes.append(_error_code(response))
+    return codes
+
+
+async def test_login_five_failures_from_same_ip_locks_even_correct_password(
+    client: AsyncClient,
+) -> None:
+    account = await create_account(email="user@example.com")
+
+    codes = await _fail(client, "user@example.com", 5)
+    correct = await _login(client, "user@example.com")
+
+    assert codes == ["LOGIN_FAILED"] * 4 + ["LOGIN_LOCKED"]
+    assert correct.status_code == 403
+    assert _error_code(correct) == "LOGIN_LOCKED"
+    locked_until = correct.json()["error"]["details"][0]["locked_until"]
+    assert locked_until.endswith("+09:00")
+    failure = await LoginFailure.filter(email="user@example.com").first()
+    assert failure is not None
+    assert failure.account_id == account.id
+
+
+async def test_login_ip_lock_does_not_block_other_ip(client: AsyncClient, app: FastAPI) -> None:
+    await create_account(email="user@example.com")
+    await _fail(client, "user@example.com", 5)
+
+    transport = ASGITransport(app=app, client=("10.0.0.2", 123))
+    async with AsyncClient(transport=transport, base_url="http://test") as other_ip_client:
+        response = await _login(other_ip_client, "user@example.com")
+
+    assert response.status_code == 200
+
+
+async def test_login_ten_failures_from_any_ip_locks_email_everywhere(
+    client: AsyncClient, app: FastAPI
+) -> None:
+    await create_account(email="user@example.com")
+    now = datetime.now(UTC)
+    for index in range(9):
+        await LoginFailure.create(
+            email="user@example.com", ip_address=f"10.0.1.{index}", failed_at=now
+        )
+
+    tenth = await _fail(client, "user@example.com", 1)
+    transport = ASGITransport(app=app, client=("10.0.0.2", 123))
+    async with AsyncClient(transport=transport, base_url="http://test") as other_ip_client:
+        other_ip = await _login(other_ip_client, "user@example.com")
+
+    assert tenth == ["LOGIN_LOCKED"]
+    assert _error_code(other_ip) == "LOGIN_LOCKED"
+
+
+async def test_login_missing_email_locks_same_as_existing(client: AsyncClient) -> None:
+    codes = await _fail(client, "missing@example.com", 5)
+
+    assert codes == ["LOGIN_FAILED"] * 4 + ["LOGIN_LOCKED"]
+
+
+async def test_login_after_lock_ends_succeeds(client: AsyncClient) -> None:
+    await create_account(email="user@example.com")
+    await _fail(client, "user@example.com", 5)
+    await LoginLock.filter(email="user@example.com").update(
+        locked_until=datetime.now(UTC) - timedelta(seconds=1)
+    )
+
+    response = await _login(client, "user@example.com")
+
+    assert response.status_code == 200
+    assert await LoginFailure.filter(email="user@example.com").count() == 0
+
+
+async def test_login_success_resets_failure_count(client: AsyncClient) -> None:
+    await create_account(email="user@example.com")
+    await _fail(client, "user@example.com", 4)
+    login = await _login(client, "user@example.com")
+    await client.post(_LOGOUT_URL, headers=_bearer(login))
+
+    codes = await _fail(client, "user@example.com", 4)
+
+    assert codes == ["LOGIN_FAILED"] * 4
+
+
+async def test_login_stopped_account_correct_password_is_not_failure(
+    client: AsyncClient,
+) -> None:
+    await create_account(email="user@example.com", status=AccountStatus.STOPPED)
+
+    responses = [await _login(client, "user@example.com") for _ in range(5)]
+
+    assert {_error_code(response) for response in responses} == {"ACCOUNT_STOPPED"}
+    assert await LoginFailure.filter(email="user@example.com").count() == 0
