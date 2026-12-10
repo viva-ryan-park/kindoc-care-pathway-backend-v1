@@ -34,6 +34,7 @@ from tests.factories.accounts import PASSWORD, build_account
 from tests.factories.auth_sessions import build_auth_session
 
 _SECRET = "unit-test-only-jwt-secret-0123456789abcdef"  # pragma: allowlist secret
+_TOTP_KEY = "NOrn7lELhmlpO_dt3jvaWPoR4aG1RxdGjnc9LdaZTAs="  # pragma: allowlist secret
 _CLIENT = ClientInfo(ip_address="10.0.0.1", user_agent="test-agent")
 
 
@@ -42,6 +43,7 @@ def settings() -> Settings:
     return Settings(
         database_url="mysql://unit:unit@127.0.0.1:1/unit",  # pragma: allowlist secret
         jwt_secret=SecretStr(_SECRET),
+        totp_encryption_key=SecretStr(_TOTP_KEY),
         access_token_minutes=60,
         session_hours=3,
     )

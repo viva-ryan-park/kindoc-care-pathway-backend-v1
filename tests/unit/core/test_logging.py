@@ -13,6 +13,7 @@ from app.core.config import Settings
 from app.core.logging import configure_logging
 
 _JWT_SECRET = "unit-test-only-jwt-secret-0123456789abcdef"  # pragma: allowlist secret
+_TOTP_KEY = "NOrn7lELhmlpO_dt3jvaWPoR4aG1RxdGjnc9LdaZTAs="  # pragma: allowlist secret
 _DATABASE_URL = "mysql://unit:unit@127.0.0.1:1/unit"
 
 
@@ -22,6 +23,7 @@ def _settings(*, log_json: bool) -> Settings:
         _env_file=None,
         database_url=_DATABASE_URL,
         jwt_secret=SecretStr(_JWT_SECRET),
+        totp_encryption_key=SecretStr(_TOTP_KEY),
         log_json=log_json,
         log_level="INFO",
     )

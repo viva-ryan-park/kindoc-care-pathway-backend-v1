@@ -66,3 +66,12 @@ def test_create_app_short_jwt_secret_fails_at_startup(make_app: MakeApp) -> None
     # 서명 키가 짧거나 없으면 앱이 뜨지 않는다 (보안 준수 기준 SS-07)
     with pytest.raises(ValidationError):
         make_app(JWT_SECRET="too-short")  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize("key", ["", "not-a-fernet-key"])
+def test_create_app_invalid_totp_encryption_key_fails_at_startup(
+    make_app: MakeApp, key: str
+) -> None:
+    # 2차 인증 암호화 키가 없거나 모양이 틀리면 앱이 뜨지 않는다 (보안 준수 기준 LG-04)
+    with pytest.raises(ValidationError):
+        make_app(TOTP_ENCRYPTION_KEY=key)  # pragma: allowlist secret

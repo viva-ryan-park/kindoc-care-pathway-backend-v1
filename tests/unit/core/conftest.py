@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 MakeApp = Callable[..., FastAPI]
 
+_TOTP_ENCRYPTION_KEY = "NOrn7lELhmlpO_dt3jvaWPoR4aG1RxdGjnc9LdaZTAs="  # pragma: allowlist secret
 _BASE_ENV = {
     "DATABASE_URL": "mysql://unit:unit@127.0.0.1:1/unit",  # 연결하지 않는다
     "ENVIRONMENT": "test",
@@ -26,6 +27,7 @@ _BASE_ENV = {
     "LOG_LEVEL": "INFO",
     "CORS_ORIGINS": "[]",
     "JWT_SECRET": "unit-test-only-jwt-secret-0123456789abcdef",  # pragma: allowlist secret
+    "TOTP_ENCRYPTION_KEY": _TOTP_ENCRYPTION_KEY,
 }
 
 

@@ -22,6 +22,9 @@ from app.db.config import build_tortoise_config
 _MYSQL_IMAGE = "mysql:9.7.4"
 _MYSQL_PORT = 3306
 TEST_JWT_SECRET = "integration-test-only-jwt-secret-0123456789"  # pragma: allowlist secret
+TEST_TOTP_ENCRYPTION_KEY = (
+    "HyxbuNzGuGNLjVHxaR-nG_AQ6AVKxw8cuUBgMtzXriQ="  # pragma: allowlist secret
+)
 
 
 @pytest.fixture(scope="session")
@@ -39,6 +42,7 @@ async def app(database_url: str) -> AsyncIterator[FastAPI]:
     os.environ["DATABASE_URL"] = database_url
     os.environ["ENVIRONMENT"] = "test"
     os.environ["JWT_SECRET"] = TEST_JWT_SECRET
+    os.environ["TOTP_ENCRYPTION_KEY"] = TEST_TOTP_ENCRYPTION_KEY
     # 테스트 클라이언트는 http 로 호출하므로 Secure 쿠키를 받지 못한다.
     os.environ["REFRESH_COOKIE_SECURE"] = "false"
     get_settings.cache_clear()

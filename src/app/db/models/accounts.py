@@ -25,6 +25,17 @@ class Account(Model, BaseMixin):
     )
     password_changed_at = fields.DatetimeField(description="비밀번호를 마지막으로 정한 시각")
     last_login_at = fields.DatetimeField(null=True, description="마지막 로그인 시각")
+    # 2차 인증 (보안 준수 기준 LG-03·LG-04). 비밀값은 암호화해 넣고 응답·로그에 내보내지 않는다.
+    totp_secret_encrypted = fields.CharField(
+        max_length=255,
+        null=True,
+        description="2차 인증 비밀값 (암호화). 등록하지 않았으면 비어 있다",
+    )
+    totp_registered_at = fields.DatetimeField(null=True, description="2차 인증을 등록한 시각")
+    totp_last_used_step = fields.BigIntField(
+        null=True,
+        description="마지막으로 쓴 2차 인증 번호의 시간 구간. 같은 번호를 다시 쓰지 못하게 한다",
+    )
 
     class Meta:
         table = "accounts"

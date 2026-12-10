@@ -3,8 +3,10 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.lib.encryption import is_valid_encryption_key
 
 type Environment = Literal["local", "dev", "qa", "prod", "test"]
 type LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
@@ -29,6 +31,11 @@ class Settings(BaseSettings):
     # 액세스 토큰 서명 키 (HMAC-SHA256, 32자 이상). 기본값을 두지 않는다.
     # 값이 빠지면 앱이 시작할 때 실패한다 (보안 준수 기준 SS-07).
     jwt_secret: SecretStr = Field(min_length=32)
+    # 2차 인증 비밀값을 DB 에 암호화해 넣는 키 (LG-04). 기본값이 없어 빠지면 앱이 뜨지 않는다.
+    # 키를 잃으면 모든 2차 인증을 다시 등록해야 한다. 운영 키는 시크릿 저장소에 둔다.
+    totp_encryption_key: SecretStr
+    # OTP 앱에 보이는 서비스 이름
+    totp_issuer: str = "Kindoc Care Pathway"
     # 아래 시간은 보안 운영기준 잠정값이다 (보안 준수 기준 §3). 승인되면 값만 바꾼다.
     access_token_minutes: int = Field(default=60, ge=1)
     session_hours: int = Field(default=3, ge=1)
@@ -42,6 +49,15 @@ class Settings(BaseSettings):
     login_lock_email_minutes: int = Field(default=30, ge=1)
     # 리프레시 토큰 쿠키의 Secure 속성. http 인 로컬 개발에서만 false 로 둔다.
     refresh_cookie_secure: bool = True
+
+    @field_validator("totp_encryption_key")
+    @classmethod
+    def _check_totp_encryption_key(cls, value: SecretStr) -> SecretStr:
+        # 모양이 틀린 키로 뜨면 첫 2차 인증 등록 때에야 실패한다. 시작할 때 막는다.
+        if not is_valid_encryption_key(value.get_secret_value()):
+            msg = "TOTP_ENCRYPTION_KEY 는 Fernet 키여야 한다 (.env.example 의 키 만들기 명령 참고)"
+            raise ValueError(msg)
+        return value
 
     @property
     def docs_enabled(self) -> bool:
