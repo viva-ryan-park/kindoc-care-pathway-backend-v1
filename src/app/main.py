@@ -8,6 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from tortoise.contrib.fastapi import RegisterTortoise
 
 from app.api import api_router
+from app.auth_sessions.exceptions import RefreshSessionEndedError
+from app.auth_sessions.router import handle_refresh_session_ended
 from app.core.config import get_settings
 from app.core.exceptions import REQUEST_ID_HEADER, register_exception_handlers
 from app.core.logging import configure_logging
@@ -46,6 +48,8 @@ def create_app() -> FastAPI:
     app.add_middleware(RequestContextMiddleware)
 
     register_exception_handlers(app)
+    # 갱신·연장 실패는 공통 에러 응답에 리프레시 토큰 쿠키 지우기를 더한다 (규약 §5.2).
+    app.add_exception_handler(RefreshSessionEndedError, handle_refresh_session_ended)
 
     app.include_router(health_router)
     app.include_router(api_router)

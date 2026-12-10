@@ -21,6 +21,9 @@ from app.auth_sessions.exceptions import (
     LoginFailedError,
     LoginLockedError,
     PasswordChangeRequiredError,
+    RefreshAccountStoppedError,
+    RefreshSessionEndedError,
+    RefreshSessionExpiredError,
     SessionExpiredError,
     SessionReplacedError,
     TotpAlreadyRegisteredError,
@@ -334,7 +337,7 @@ async def test_extend_ended_session_raises_session_expired(
         build_account(id=7), expires_at=datetime.now(UTC) - timedelta(seconds=1)
     )
 
-    with pytest.raises(SessionExpiredError):
+    with pytest.raises(RefreshSessionExpiredError):
         await service.extend("token", _CLIENT)
 
     repository.update_refresh_token_hash.assert_not_awaited()
@@ -353,7 +356,7 @@ async def test_refresh_previous_token_reused_revokes_session(
         build_account(id=7), id=3
     )
 
-    with pytest.raises(SessionExpiredError):
+    with pytest.raises(RefreshSessionExpiredError):
         await service.refresh("stolen", _CLIENT)
 
     repository.update_revoked.assert_awaited_once()
@@ -377,7 +380,7 @@ async def test_refresh_ended_session_raises_session_expired(
         build_account(id=7), expires_at=expires_at, revoked_at=revoked_at
     )
 
-    with pytest.raises(SessionExpiredError):
+    with pytest.raises(RefreshSessionExpiredError):
         await service.refresh("token", _CLIENT)
 
     repository.update_refresh_token_hash.assert_not_awaited()
@@ -392,9 +395,10 @@ async def test_refresh_session_ended_by_new_login_raises_session_replaced(
         revoked_reason=SessionRevokeReason.NEW_LOGIN,
     )
 
-    with pytest.raises(SessionReplacedError):
+    with pytest.raises(SessionReplacedError) as error_info:
         await service.refresh("token", _CLIENT)
 
+    assert isinstance(error_info.value, RefreshSessionEndedError)
     repository.update_refresh_token_hash.assert_not_awaited()
 
 
@@ -406,11 +410,11 @@ async def test_refresh_stopped_account_raises_account_stopped(
     )
     account_service.get_account.return_value = _account_response(AccountStatus.STOPPED)
 
-    with pytest.raises(AccountStoppedError):
+    with pytest.raises(RefreshAccountStoppedError):
         await service.refresh("token", _CLIENT)
 
 
-async def test_refresh_concurrent_update_lost_raises_session_expired(
+async def test_refresh_concurrent_update_lost_raises_session_expired_keeping_cookie(
     service: AuthSessionService, repository: AsyncMock, account_service: AsyncMock
 ) -> None:
     repository.get_auth_session_by_refresh_token_hash.return_value = build_auth_session(
@@ -419,8 +423,11 @@ async def test_refresh_concurrent_update_lost_raises_session_expired(
     account_service.get_account.return_value = _account_response()
     repository.update_refresh_token_hash.return_value = False
 
-    with pytest.raises(SessionExpiredError):
+    with pytest.raises(SessionExpiredError) as error_info:
         await service.refresh("token", _CLIENT)
+
+    # 먼저 성공한 요청이 준 새 쿠키를 지우지 않는다
+    assert not isinstance(error_info.value, RefreshSessionEndedError)
 
 
 async def test_authenticate_valid_token_returns_account_from_db(

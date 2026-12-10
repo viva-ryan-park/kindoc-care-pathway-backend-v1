@@ -450,6 +450,10 @@ class OrderResponse(Schema):
 - 쓰지 않는 것: `HTTPException`(라우터 포함), 숫자 에러 코드, `errors.json` 같은 외부 코드 표.
   이유: 예외 계층이 여러 개 섞이면 같은 상황("없음")이 엔드포인트마다 다른 상태 코드와 다른 응답 모양으로 나간다.
   계층이 하나면 예외 핸들러 한 곳이 모든 에러를 같은 모양으로 바꾼다.
+- 에러 응답에 본문 말고 더할 것이 있는 도메인 예외만 그 도메인의 핸들러를 `main.py` 에서 따로 등록한다.
+  본문은 `core/exceptions.py` 의 `api_error_response()` 로 만들어 모양을 같게 하고, 그 위에 더할 것만 더한다.
+  지금은 로그인의 `RefreshSessionEndedError`(리프레시 토큰 쿠키 지우기, §15) 하나다.
+  이유: 예외가 라우터를 빠져나가면 라우터의 `response` 는 버려지고, router 에서 `try/except` 하지 않기 때문이다.
 
 ### 5.3 레이어별 책임
 
@@ -898,6 +902,10 @@ async def list_checkups(
   오래 로그인하지 않아 막힌 계정은 403 `ACCOUNT_INACTIVE`(관리자가 차단을 풀어야 한다).
   이미 로그인된 곳이 있으면 409 `DUPLICATE_SESSION`(사용자가 확인하면 `end_previous_session=true` 로 다시 로그인),
   다른 곳의 새 로그인으로 세션이 끝났으면 갱신 때 401 `SESSION_REPLACED`(그 사실을 알리고 다시 로그인).
+- 갱신·연장이 실패하면 응답이 리프레시 토큰 쿠키를 지운다 (`RefreshSessionEndedError`, §5.2).
+  같은 쿠키로 동시에 갱신하다 진 요청만은 지우지 않는다(`SessionExpiredError`).
+  이유: 화면 스크립트는 HttpOnly 쿠키를 지울 수 없어, 남겨 두면 새로고침할 때마다 같은 쿠키로 갱신해 같은 오류를 받는다.
+  끝난 세션의 토큰을 브라우저에 남기지도 않는다. 동시 갱신에서 진 응답이 늦게 오면 먼저 받은 새 쿠키를 지우게 되므로 예외로 둔다.
   로그인 실패가 반복되어 잠겼으면 403 `LOGIN_LOCKED`(`details[0].locked_until` 에 풀리는 시각).
   2차 인증: 등록한 계정이 번호 없이 로그인하면 401 `TOTP_REQUIRED`(같은 아이디·비밀번호에 `totp_code` 를 붙여 다시 로그인),
   번호가 틀렸거나 이미 쓴 번호면 401 `TOTP_INVALID`, 등록하지 않은 관리자의 요청은 403 `TOTP_SETUP_REQUIRED`

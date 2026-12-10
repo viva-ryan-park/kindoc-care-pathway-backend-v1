@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, cast
 
 from fastapi import APIRouter, Cookie, Depends, Request, Response, status
 
@@ -7,6 +7,7 @@ from app.auth_sessions.dependencies import (
     get_current_account_before_password_change,
     get_current_account_before_totp_setup,
 )
+from app.auth_sessions.exceptions import RefreshSessionEndedError
 from app.auth_sessions.schemas import (
     ClientInfo,
     CurrentAccount,
@@ -19,6 +20,7 @@ from app.auth_sessions.schemas import (
 )
 from app.auth_sessions.service import AuthSessionService
 from app.core.config import Settings, get_settings
+from app.core.exceptions import api_error_response
 from app.core.responses import ApiResponse, ok
 
 router = APIRouter(prefix="/auth", tags=["로그인"])
@@ -75,6 +77,10 @@ async def refresh(
 
     세션이 끝났거나 쿠키가 없으면 401 SESSION_EXPIRED — 다시 로그인한다.
     다른 곳에서 로그인해 이 세션이 끝났으면 401 SESSION_REPLACED — 그 사실을 알리고 다시 로그인한다.
+    사용이 중지된 계정이면 403 ACCOUNT_STOPPED.
+
+    실패하면 리프레시 토큰 쿠키를 지운다. 다음 새로고침에는 같은 오류 없이 로그인 화면으로 간다.
+    같은 쿠키로 동시에 갱신하다 진 요청만은 지우지 않는다 (먼저 받은 새 쿠키를 지키려고).
     """
     tokens = await service.refresh(refresh_token, _client_info(http_request))
     _set_refresh_cookie(response, tokens, settings)
@@ -98,7 +104,7 @@ async def extend(
 
     사용자가 연장 안내에서 확인할 때만 부른다. 리프레시 토큰도 새로 바꾼다.
 
-    오류는 토큰 갱신과 같다 (SESSION_EXPIRED, SESSION_REPLACED, ACCOUNT_STOPPED).
+    오류와 쿠키 지우기는 토큰 갱신과 같다 (SESSION_EXPIRED, SESSION_REPLACED, ACCOUNT_STOPPED).
     """
     tokens = await service.extend(refresh_token, _client_info(http_request))
     _set_refresh_cookie(response, tokens, settings)
@@ -197,6 +203,17 @@ async def confirm_totp(
     """
     await service.confirm_totp(current_account, request, _client_info(http_request))
     return ok(None)
+
+
+async def handle_refresh_session_ended(_request: Request, error: Exception) -> Response:
+    """갱신·연장이 다시 해도 되지 않게 실패하면 리프레시 토큰 쿠키를 지운다 (SS-05).
+
+    예외가 라우터를 빠져나가면 라우터의 response 는 버려지므로 예외 핸들러에서 지운다.
+    main.py 에서 RefreshSessionEndedError 에만 등록한다.
+    """
+    response = api_error_response(cast(RefreshSessionEndedError, error))
+    _delete_refresh_cookie(response, get_settings())
+    return response
 
 
 def _client_info(http_request: Request) -> ClientInfo:

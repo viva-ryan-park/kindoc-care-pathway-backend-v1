@@ -52,6 +52,16 @@ async def _login(client: AsyncClient, email: str) -> Response:
     return await client.post(_LOGIN_URL, json={"email": email, "password": PASSWORD})
 
 
+def _deletes_refresh_cookie(response: Response) -> bool:
+    """응답이 리프레시 토큰 쿠키를 지우는지 (빈 값, Max-Age=0, 로그인 API 경로)."""
+    header = response.headers.get("set-cookie", "")
+    return (
+        header.startswith(f'{_COOKIE}=""')
+        and "Max-Age=0" in header
+        and "Path=/api/v1/auth" in header
+    )
+
+
 def _bearer(response: Response) -> dict[str, str]:
     return {"Authorization": f"Bearer {_data(response.json())['access_token']}"}
 
@@ -156,8 +166,10 @@ async def test_refresh_reused_old_cookie_ends_session(client: AsyncClient) -> No
     after_reuse = await client.post(_REFRESH_URL)
 
     assert _error_code(reused) == "SESSION_EXPIRED"
+    assert _deletes_refresh_cookie(reused)
     # 이전 토큰이 다시 쓰였으므로 새 토큰까지 막힌다
     assert _error_code(after_reuse) == "SESSION_EXPIRED"
+    assert _deletes_refresh_cookie(after_reuse)
     session = await AuthSession.get(account_id=account.id)
     assert session.revoked_reason == SessionRevokeReason.REUSE_DETECTED
 
@@ -167,6 +179,8 @@ async def test_refresh_without_cookie_returns_session_expired(client: AsyncClien
 
     assert response.status_code == 401
     assert _error_code(response) == "SESSION_EXPIRED"
+    # 지울 쿠키가 없다
+    assert "set-cookie" not in response.headers
 
 
 async def test_refresh_after_session_end_time_returns_session_expired(client: AsyncClient) -> None:
@@ -179,6 +193,7 @@ async def test_refresh_after_session_end_time_returns_session_expired(client: As
     response = await client.post(_REFRESH_URL)
 
     assert _error_code(response) == "SESSION_EXPIRED"
+    assert _deletes_refresh_cookie(response)
 
 
 async def test_logout_rejects_same_access_token_and_refresh(client: AsyncClient) -> None:
@@ -210,6 +225,7 @@ async def test_stopped_after_login_rejects_access_token_and_refresh(client: Asyn
 
     assert _error_code(me) == "UNAUTHENTICATED"
     assert _error_code(refresh) == "ACCOUNT_STOPPED"
+    assert _deletes_refresh_cookie(refresh)
 
 
 async def test_login_while_logged_in_returns_duplicate_session_and_keeps_first(
@@ -260,14 +276,38 @@ async def test_login_confirmed_ends_previous_session(client: AsyncClient) -> Non
     client.cookies.set(_COOKIE, first_cookie)
     refresh_first = await client.post(_REFRESH_URL)
     assert _error_code(refresh_first) == "SESSION_REPLACED"
+    assert _deletes_refresh_cookie(refresh_first)
     client.cookies.set(_COOKIE, second_cookie)
     refresh_second = await client.post(_REFRESH_URL)
     assert refresh_second.status_code == 200
+    assert not _deletes_refresh_cookie(refresh_second)
     sessions = await AuthSession.filter(account_id=account.id).order_by("id")
     assert [session.revoked_reason for session in sessions] == [
         SessionRevokeReason.NEW_LOGIN,
         None,
     ]
+
+
+async def test_refresh_after_session_replaced_shows_replaced_only_once(client: AsyncClient) -> None:
+    await create_account(email="user@example.com")
+    await _login(client, "user@example.com")
+    first_cookie = client.cookies[_COOKIE]
+    await client.post(
+        _LOGIN_URL,
+        json={"email": "user@example.com", "password": PASSWORD, "end_previous_session": True},
+    )
+    # 이전 로그인의 브라우저: 첫 로그인 쿠키만 가졌다
+    client.cookies.clear()
+    # 서버가 준 쿠키와 같은 도메인·경로로 넣어야 서버의 쿠키 지우기가 이 쿠키에 걸린다
+    client.cookies.set(_COOKIE, first_cookie, domain="test.local", path="/api/v1/auth")
+
+    first_reload = await client.post(_REFRESH_URL)
+    second_reload = await client.post(_REFRESH_URL)
+
+    assert _error_code(first_reload) == "SESSION_REPLACED"
+    # 쿠키가 지워져 다음 새로고침에는 안내 없이 로그인 화면으로 간다
+    assert _COOKIE not in client.cookies
+    assert _error_code(second_reload) == "SESSION_EXPIRED"
 
 
 async def test_login_after_logout_needs_no_confirmation(client: AsyncClient) -> None:
@@ -323,6 +363,7 @@ async def test_extend_then_old_cookie_reused_ends_session(client: AsyncClient) -
     reused = await client.post(_EXTEND_URL)
 
     assert _error_code(reused) == "SESSION_EXPIRED"
+    assert _deletes_refresh_cookie(reused)
     session = await AuthSession.get(account_id=account.id)
     assert session.revoked_reason == SessionRevokeReason.REUSE_DETECTED
 
@@ -338,6 +379,7 @@ async def test_extend_after_session_end_returns_session_expired(client: AsyncCli
 
     assert response.status_code == 401
     assert _error_code(response) == "SESSION_EXPIRED"
+    assert _deletes_refresh_cookie(response)
 
 
 async def test_extend_without_cookie_returns_session_expired(client: AsyncClient) -> None:

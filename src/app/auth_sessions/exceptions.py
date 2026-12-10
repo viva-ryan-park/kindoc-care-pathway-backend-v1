@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from app.core.exceptions import (
+    ApiError,
     BusinessRuleError,
     ConflictError,
     ForbiddenError,
@@ -65,11 +66,34 @@ class DuplicateSessionError(ConflictError):
     message = "이미 다른 곳에서 로그인되어 있습니다. 계속하면 이전 로그인이 끝납니다."
 
 
-class SessionReplacedError(UnauthorizedError):
+class RefreshSessionEndedError(ApiError):
+    """토큰 갱신·연장이 실패했고, 이 리프레시 토큰으로는 다시 해도 되지 않는다 (SS-05).
+
+    이 예외의 응답은 리프레시 토큰 쿠키를 지운다 (router.py 의 핸들러).
+    화면 스크립트는 HttpOnly 쿠키를 지울 수 없어서, 서버가 지우지 않으면
+    새로고침할 때마다 같은 쿠키로 갱신해 같은 오류를 받는다.
+
+    직접 raise 하지 않는다. 코드·문구는 함께 상속한 예외의 것을 쓴다.
+    """
+
+
+class SessionReplacedError(RefreshSessionEndedError, UnauthorizedError):
     """같은 계정이 다른 곳에서 새로 로그인해 이 세션이 끝났다. 다시 로그인해야 한다."""
 
     code = "SESSION_REPLACED"
     message = "다른 곳에서 로그인되어 이 로그인은 끝났습니다. 다시 로그인해 주세요."
+
+
+class RefreshSessionExpiredError(RefreshSessionEndedError, SessionExpiredError):
+    """갱신·연장할 세션이 없거나 끝났다. 쿠키를 지운다.
+
+    같은 토큰으로 동시에 갱신하다 진 요청은 이 예외가 아니라 SessionExpiredError 를 쓴다.
+    먼저 성공한 요청이 준 새 쿠키를 지우지 않게 한다.
+    """
+
+
+class RefreshAccountStoppedError(RefreshSessionEndedError, AccountStoppedError):
+    """갱신·연장하려는 계정이 사용 중지되었다. 쿠키를 지운다."""
 
 
 class LoginLockedError(ForbiddenError):

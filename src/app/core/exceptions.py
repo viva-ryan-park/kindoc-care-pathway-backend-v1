@@ -134,11 +134,16 @@ def unexpected_error_response(error: Exception) -> JSONResponse:
     return _error_response(HTTPStatus.INTERNAL_SERVER_ERROR, body)
 
 
-async def _handle_api_error(_request: Request, error: ApiError) -> JSONResponse:
+def api_error_response(error: ApiError) -> JSONResponse:
+    """앱 예외의 에러 응답. 도메인이 응답에 무엇을 더해야 하는 예외 핸들러도 이 함수로 만든다."""
     if isinstance(error, ServerError):
         _report_server_error(error, "server_error", code=error.code)
     body = ErrorBody(code=error.code, message=error.message, details=error.details)
     return _error_response(error.status_code, body)
+
+
+async def _handle_api_error(_request: Request, error: ApiError) -> JSONResponse:
+    return api_error_response(error)
 
 
 async def _handle_validation_error(

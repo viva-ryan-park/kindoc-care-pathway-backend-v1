@@ -17,6 +17,8 @@ from app.auth_sessions.exceptions import (
     LoginFailedError,
     LoginLockedError,
     PasswordChangeRequiredError,
+    RefreshAccountStoppedError,
+    RefreshSessionExpiredError,
     SessionExpiredError,
     SessionReplacedError,
     TotpAlreadyRegisteredError,
@@ -240,8 +242,15 @@ class AuthSessionService:
                     AuditEvent.SESSION_EXTENDED, client, account_id=account.id, is_self_action=True
                 )
         if not is_updated:
-            # 같은 토큰으로 다른 요청이 먼저 갱신했다.
-            await self._fail_refresh(AuditReason.SESSION_EXPIRED, account.id, client)
+            # 같은 토큰으로 다른 요청이 먼저 갱신했다. 쿠키를 지우지 않는 예외로 알린다.
+            # 지우면 이 응답이 늦게 도착할 때 먼저 성공한 요청이 준 새 쿠키까지 지워진다.
+            await self._record(
+                AuditEvent.REFRESH_FAILED,
+                client,
+                reason=AuditReason.SESSION_EXPIRED,
+                account_id=account.id,
+            )
+            raise SessionExpiredError()
         session.expires_at = expires_at
         return self._issue_tokens(session, account, new_refresh_token, now)
 
@@ -534,13 +543,16 @@ class AuthSessionService:
     async def _fail_refresh(
         self, reason: AuditReason, account_id: int | None, client: ClientInfo
     ) -> NoReturn:
-        """갱신·연장 실패를 남기고 그 이유에 맞는 예외를 던진다."""
+        """갱신·연장 실패를 남기고 그 이유에 맞는 예외를 던진다.
+
+        모두 이 리프레시 토큰으로는 다시 해도 되지 않는 실패라 응답이 쿠키를 지운다 (SS-05).
+        """
         await self._record(AuditEvent.REFRESH_FAILED, client, reason=reason, account_id=account_id)
         if reason == AuditReason.SESSION_REPLACED:
             raise SessionReplacedError()
         if reason == AuditReason.ACCOUNT_STOPPED:
-            raise AccountStoppedError()
-        raise SessionExpiredError()
+            raise RefreshAccountStoppedError()
+        raise RefreshSessionExpiredError()
 
     async def _record(
         self,
