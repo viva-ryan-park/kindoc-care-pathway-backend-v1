@@ -896,3 +896,28 @@ async def list_checkups(
   계정이 있는지 알 수 있다 (LG-01). 횟수·시간은 `LOGIN_LOCK_*` 설정이다 (보안 준수 기준 §3).
 - 갱신(`/auth/refresh`)은 세션이 끝나는 시각을 늘리지 않는다. 늘리는 것은 사용자가 연장 안내에서 확인할 때 부르는
   연장(`/auth/extend`)뿐이다. 이유: 화면이 열려 있기만 해도 로그인이 끝없이 이어지지 않게 한다 (SS-01).
+
+## 16. 감사 기록
+
+방식과 이유는 ADR 0022, 남길 사건은 [보안 준수 기준](guide/security-baseline.md) AU-01.
+
+- **누가 무엇을 했는지 남겨야 하는 행동은 `AuditLogService.record()` 로 `audit_logs` 에 남긴다.** 사건은
+  `enums/audit_logs.py` 의 `AuditEvent`, 이유는 `AuditReason` 에 추가한다. 애플리케이션 로그(§11)는 감사 기록이 아니다.
+  이유: 애플리케이션 로그는 운영용이라 보관·조회를 보장하지 않는다. 심사와 사고 조사에 쓸 기록은 DB 에 남긴다 (UC-04).
+- **성공한 행동은 그 행동과 같은 트랜잭션 안에서 남긴다.** 기록이 실패하면 행동도 되돌려진다.
+  **거절·실패는 예외를 던지기 직전, 트랜잭션 밖에서 남긴다.** 트랜잭션 안에서 남기면 예외로 되돌려질 때 함께 사라진다.
+- 기록 저장이 실패하면 요청도 실패한다(500). 기록 없이 끝난 행동이 생기지 않게 한다 (UC-05).
+- 비밀번호·토큰·쿠키 값·2차 인증 번호를 넘기지 않는다. 계정은 번호로 남긴다 (AU-02).
+  예외: 로그인 사건은 입력한 아이디(이메일)를 남긴다. 없는 아이디로 시도하면 남길 계정 번호가 없기 때문이다.
+- 감사 기록은 추가만 한다. 고치거나 지우는 코드(repository 메서드, API)를 만들지 않는다 (AU-03).
+  `tests/integration/audit_logs/test_repository.py` 가 repository 에 추가 메서드만 있는지 확인한다.
+
+```python
+await self.audit_service.record(
+    AuditEntry(
+        event=AuditEvent.ACCOUNT_CREATED,
+        actor_account_id=current_account.account_id,  # 한 사람
+        target_account_id=account.id,                 # 대상
+    )
+)
+```

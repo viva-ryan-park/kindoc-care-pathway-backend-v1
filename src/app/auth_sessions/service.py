@@ -7,6 +7,8 @@ from tortoise.transactions import in_transaction
 
 from app.accounts.schemas import AccountResponse
 from app.accounts.service import AccountService
+from app.audit_logs.schemas import AuditEntry
+from app.audit_logs.service import AuditLogService
 from app.auth_sessions.exceptions import (
     AccountStoppedError,
     DuplicateSessionError,
@@ -30,6 +32,7 @@ from app.auth_sessions.schemas import (
 from app.core.config import Settings
 from app.db.models import AuthSession
 from app.enums.accounts import AccountStatus
+from app.enums.audit_logs import AuditEvent, AuditReason
 from app.enums.auth_sessions import LoginLockScope, SessionRevokeReason
 from app.lib.tokens import (
     AccessTokenClaims,
@@ -46,10 +49,12 @@ class AuthSessionService:
         self,
         repository: AuthSessionRepository,
         account_service: AccountService,
+        audit_service: AuditLogService,
         settings: Settings,
     ) -> None:
         self.repository = repository
         self.account_service = account_service
+        self.audit_service = audit_service
         self.settings = settings
 
     async def login(self, request: LoginRequest, client: ClientInfo) -> IssuedTokens:
@@ -57,6 +62,13 @@ class AuthSessionService:
         # 잠긴 동안은 비밀번호를 확인하지 않고 거절한다. 맞는 비밀번호도 거절한다 (LG-02).
         lock = await self.repository.get_active_login_lock(request.email, client.ip_address, now)
         if lock is not None:
+            await self._record(
+                AuditEvent.LOGIN_REJECTED,
+                client,
+                reason=AuditReason.LOCKED,
+                account_id=await self.account_service.get_account_id_by_email(request.email),
+                login_email=request.email,
+            )
             raise LoginLockedError(lock.locked_until)
 
         account = await self.account_service.verify_credentials(request.email, request.password)
@@ -65,59 +77,96 @@ class AuthSessionService:
         # 비밀번호가 맞았으므로 지난 실패는 더 세지 않는다.
         await self.repository.delete_login_failures(request.email)
         if account.status != AccountStatus.ACTIVE:
+            await self._record(
+                AuditEvent.LOGIN_REJECTED,
+                client,
+                reason=AuditReason.ACCOUNT_STOPPED,
+                account_id=account.id,
+                login_email=request.email,
+            )
             raise AccountStoppedError()
 
         refresh_token = generate_refresh_token()
-        async with in_transaction():
-            # 같은 계정의 로그인을 차례로 처리한다. 잠그지 않으면 동시에 들어온 두 로그인이
-            # 모두 "세션 없음"으로 보고 세션을 두 개 만든다.
-            await self.account_service.lock_account(account.id)
-            if await self.repository.exists_active_auth_session(account.id, now):
-                if not request.end_previous_session:
-                    raise DuplicateSessionError()
-                await self.repository.update_revoked_for_account(
-                    account.id, now, SessionRevokeReason.NEW_LOGIN
+        try:
+            async with in_transaction():
+                # 같은 계정의 로그인을 차례로 처리한다. 잠그지 않으면 동시에 들어온 두 로그인이
+                # 모두 "세션 없음"으로 보고 세션을 두 개 만든다.
+                await self.account_service.lock_account(account.id)
+                has_previous_session = await self.repository.exists_active_auth_session(
+                    account.id, now
                 )
-            session = await self.repository.create_auth_session(
-                AuthSessionCreateData(
+                if has_previous_session:
+                    if not request.end_previous_session:
+                        raise DuplicateSessionError()
+                    await self.repository.update_revoked_for_account(
+                        account.id, now, SessionRevokeReason.NEW_LOGIN
+                    )
+                session = await self.repository.create_auth_session(
+                    AuthSessionCreateData(
+                        account_id=account.id,
+                        refresh_token_hash=hash_token(refresh_token),
+                        expires_at=now + timedelta(hours=self.settings.session_hours),
+                        ip_address=client.ip_address,
+                        user_agent=client.user_agent,
+                    )
+                )
+                await self.account_service.record_login(account.id, now)
+                # 세션과 같은 트랜잭션에 남긴다. 기록이 실패하면 로그인도 되지 않는다.
+                await self._record(
+                    AuditEvent.LOGIN_SUCCEEDED,
+                    client,
+                    reason=AuditReason.NEW_LOGIN if has_previous_session else None,
                     account_id=account.id,
-                    refresh_token_hash=hash_token(refresh_token),
-                    expires_at=now + timedelta(hours=self.settings.session_hours),
-                    ip_address=client.ip_address,
-                    user_agent=client.user_agent,
+                    login_email=request.email,
+                    is_self_action=True,
                 )
+        except DuplicateSessionError:
+            # 트랜잭션이 되돌려진 뒤에 남긴다. 안에서 남기면 함께 사라진다.
+            await self._record(
+                AuditEvent.LOGIN_REJECTED,
+                client,
+                reason=AuditReason.DUPLICATE_SESSION,
+                account_id=account.id,
+                login_email=request.email,
             )
-            await self.account_service.record_login(account.id, now)
+            raise
         return self._issue_tokens(session, account, refresh_token, now)
 
-    async def refresh(self, refresh_token: str | None) -> IssuedTokens:
+    async def refresh(self, refresh_token: str | None, client: ClientInfo) -> IssuedTokens:
         """새 액세스 토큰을 주고 리프레시 토큰을 바꾼다. 세션이 끝나는 시각은 늘리지 않는다."""
-        return await self._rotate(refresh_token, is_extending=False)
+        return await self._rotate(refresh_token, client, is_extending=False)
 
-    async def extend(self, refresh_token: str | None) -> IssuedTokens:
+    async def extend(self, refresh_token: str | None, client: ClientInfo) -> IssuedTokens:
         """로그인을 연장한다. 세션이 끝나는 시각을 지금부터 세션 시간만큼 뒤로 늘린다 (SS-01).
 
         사용자가 연장 안내에서 직접 확인할 때만 부른다. 리프레시 토큰도 새로 바꾼다.
         """
-        return await self._rotate(refresh_token, is_extending=True)
+        return await self._rotate(refresh_token, client, is_extending=True)
 
-    async def _rotate(self, refresh_token: str | None, *, is_extending: bool) -> IssuedTokens:
+    async def _rotate(
+        self, refresh_token: str | None, client: ClientInfo, *, is_extending: bool
+    ) -> IssuedTokens:
         if not refresh_token:
+            # 쿠키 없이 온 요청은 남기지 않는다. 시도한 토큰이 없다 (로그인 전 화면 등).
             raise SessionExpiredError()
         now = datetime.now(UTC)
         current_hash = hash_token(refresh_token)
         session = await self.repository.get_auth_session_by_refresh_token_hash(current_hash)
         if session is None:
-            await self._revoke_if_reused(current_hash, now)
-            raise SessionExpiredError()
+            reused_session = await self._revoke_if_reused(current_hash, now)
+            if reused_session is not None:
+                await self._fail_refresh(
+                    AuditReason.REUSE_DETECTED, reused_session.account_id, client
+                )
+            await self._fail_refresh(AuditReason.SESSION_EXPIRED, None, client)
         if session.revoked_reason == SessionRevokeReason.NEW_LOGIN:
-            raise SessionReplacedError()
+            await self._fail_refresh(AuditReason.SESSION_REPLACED, session.account_id, client)
         if not _is_active_session(session, now):
-            raise SessionExpiredError()
+            await self._fail_refresh(AuditReason.SESSION_EXPIRED, session.account_id, client)
 
         account = await self.account_service.get_account(session.account_id)
         if account.status != AccountStatus.ACTIVE:
-            raise AccountStoppedError()
+            await self._fail_refresh(AuditReason.ACCOUNT_STOPPED, account.id, client)
 
         new_refresh_token = generate_refresh_token()
         expires_at = (
@@ -125,19 +174,32 @@ class AuthSessionService:
             if is_extending
             else session.expires_at
         )
-        is_updated = await self.repository.update_refresh_token_hash(
-            session.id, current_hash, hash_token(new_refresh_token), expires_at
-        )
+        async with in_transaction():
+            is_updated = await self.repository.update_refresh_token_hash(
+                session.id, current_hash, hash_token(new_refresh_token), expires_at
+            )
+            # 연장만 남긴다. 갱신은 1시간마다 저절로 일어나므로 실패만 남긴다.
+            if is_updated and is_extending:
+                await self._record(
+                    AuditEvent.SESSION_EXTENDED, client, account_id=account.id, is_self_action=True
+                )
         if not is_updated:
             # 같은 토큰으로 다른 요청이 먼저 갱신했다.
-            raise SessionExpiredError()
+            await self._fail_refresh(AuditReason.SESSION_EXPIRED, account.id, client)
         session.expires_at = expires_at
         return self._issue_tokens(session, account, new_refresh_token, now)
 
-    async def logout(self, current_account: CurrentAccount) -> None:
-        await self.repository.update_revoked(
-            current_account.session_id, datetime.now(UTC), SessionRevokeReason.LOGOUT
-        )
+    async def logout(self, current_account: CurrentAccount, client: ClientInfo) -> None:
+        async with in_transaction():
+            await self.repository.update_revoked(
+                current_account.session_id, datetime.now(UTC), SessionRevokeReason.LOGOUT
+            )
+            await self._record(
+                AuditEvent.LOGOUT,
+                client,
+                account_id=current_account.account_id,
+                is_self_action=True,
+            )
 
     async def authenticate(self, access_token: str | None) -> CurrentAccount:
         """요청마다 부른다. 토큰 서명·만료를 보고, 세션과 계정 상태를 DB 에서 다시 확인한다.
@@ -175,13 +237,20 @@ class AuthSessionService:
         풀리자마자 같은 실패로 다시 잠기지 않게 한다.
         """
         settings = self.settings
+        account_id = await self.account_service.get_account_id_by_email(email)
         await self.repository.create_login_failure(
             LoginFailureCreateData(
-                email=email,
-                account_id=await self.account_service.get_account_id_by_email(email),
-                ip_address=client.ip_address,
-                failed_at=now,
+                email=email, account_id=account_id, ip_address=client.ip_address, failed_at=now
             )
+        )
+        await self._record(
+            AuditEvent.LOGIN_FAILED,
+            client,
+            reason=AuditReason.UNKNOWN_EMAIL
+            if account_id is None
+            else AuditReason.WRONG_CREDENTIAL,
+            account_id=account_id,
+            login_email=email,
         )
         lock: LoginLockCreateData | None = None
         email_failure_count = await self.repository.count_login_failures(
@@ -210,10 +279,20 @@ class AuthSessionService:
         if lock is None:
             raise LoginFailedError()
         await self.repository.create_login_lock(lock)
+        await self._record(
+            AuditEvent.LOGIN_LOCKED,
+            client,
+            reason=AuditReason(lock.scope.value),
+            account_id=account_id,
+            login_email=email,
+        )
         raise LoginLockedError(lock.locked_until)
 
-    async def _revoke_if_reused(self, refresh_token_hash: str, now: datetime) -> None:
-        """이미 바꾼 이전 토큰이 다시 들어오면 토큰이 새어 나간 것으로 보고 세션을 끝낸다."""
+    async def _revoke_if_reused(self, refresh_token_hash: str, now: datetime) -> AuthSession | None:
+        """이미 바꾼 이전 토큰이 다시 들어오면 토큰이 새어 나간 것으로 보고 세션을 끝낸다.
+
+        끝낸 세션을 돌려준다. 이전 토큰이 아니면 None.
+        """
         session = await self.repository.get_auth_session_by_previous_refresh_token_hash(
             refresh_token_hash
         )
@@ -221,6 +300,44 @@ class AuthSessionService:
             await self.repository.update_revoked(
                 session.id, now, SessionRevokeReason.REUSE_DETECTED
             )
+        return session
+
+    async def _fail_refresh(
+        self, reason: AuditReason, account_id: int | None, client: ClientInfo
+    ) -> NoReturn:
+        """갱신·연장 실패를 남기고 그 이유에 맞는 예외를 던진다."""
+        await self._record(AuditEvent.REFRESH_FAILED, client, reason=reason, account_id=account_id)
+        if reason == AuditReason.SESSION_REPLACED:
+            raise SessionReplacedError()
+        if reason == AuditReason.ACCOUNT_STOPPED:
+            raise AccountStoppedError()
+        raise SessionExpiredError()
+
+    async def _record(
+        self,
+        event: AuditEvent,
+        client: ClientInfo,
+        *,
+        reason: AuditReason | None = None,
+        account_id: int | None = None,
+        login_email: str | None = None,
+        is_self_action: bool = False,
+    ) -> None:
+        """인증 사건을 감사 기록으로 남긴다 (AU-01). 비밀번호·토큰은 넘기지 않는다 (AU-02).
+
+        is_self_action: 로그인·로그아웃·연장처럼 그 계정 본인이 한 행동이면 행위자도 그 계정이다.
+        """
+        await self.audit_service.record(
+            AuditEntry(
+                event=event,
+                reason=reason,
+                actor_account_id=account_id if is_self_action else None,
+                target_account_id=account_id,
+                login_email=login_email,
+                ip_address=client.ip_address,
+                user_agent=client.user_agent,
+            )
+        )
 
     def _issue_tokens(
         self, session: AuthSession, account: AccountResponse, refresh_token: str, now: datetime

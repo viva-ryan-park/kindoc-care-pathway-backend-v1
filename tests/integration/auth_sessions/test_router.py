@@ -7,8 +7,9 @@ from typing import Any
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
 
-from app.db.models import Account, AuthSession, LoginFailure, LoginLock
+from app.db.models import Account, AuditLog, AuthSession, LoginFailure, LoginLock
 from app.enums.accounts import AccountStatus
+from app.enums.audit_logs import AuditEvent, AuditReason
 from app.enums.auth_sessions import SessionRevokeReason
 from tests.factories.accounts import PASSWORD, WEAK_PASSWORD, create_account
 
@@ -426,3 +427,45 @@ async def test_login_stopped_account_correct_password_is_not_failure(
 
     assert {_error_code(response) for response in responses} == {"ACCOUNT_STOPPED"}
     assert await LoginFailure.filter(email="user@example.com").count() == 0
+
+
+async def test_login_flow_records_audit_logs_without_secrets(client: AsyncClient) -> None:
+    account = await create_account(email="user@example.com")
+    await _fail(client, "user@example.com", 1)
+    login = await _login(client, "user@example.com")
+    refresh_cookie = client.cookies[_COOKIE]
+    access_token = _data(login.json())["access_token"]
+    await client.post(_EXTEND_URL)
+    extended_cookie = client.cookies[_COOKIE]
+    await client.post(_LOGOUT_URL, headers=_bearer(login))
+
+    audit_logs = await AuditLog.all().order_by("id")
+
+    assert [(log.event, log.reason) for log in audit_logs] == [
+        (AuditEvent.LOGIN_FAILED, AuditReason.WRONG_CREDENTIAL),
+        (AuditEvent.LOGIN_SUCCEEDED, None),
+        (AuditEvent.SESSION_EXTENDED, None),
+        (AuditEvent.LOGOUT, None),
+    ]
+    assert all(log.target_account_id == account.id for log in audit_logs)
+    assert all(log.ip_address == "127.0.0.1" and log.request_id for log in audit_logs)
+    # 비밀번호·토큰·쿠키 값은 어느 칸에도 없다 (AU-02)
+    stored = " ".join(
+        str(getattr(log, field))
+        for log in audit_logs
+        for field in AuditLog._meta.db_fields
+        if getattr(log, field) is not None
+    )
+    for secret in [PASSWORD, WEAK_PASSWORD, access_token, refresh_cookie, extended_cookie]:
+        assert secret not in stored
+
+
+async def test_login_duplicate_session_rejection_is_recorded(client: AsyncClient) -> None:
+    await create_account(email="user@example.com")
+    await _login(client, "user@example.com")
+
+    await _login(client, "user@example.com")
+
+    last = await AuditLog.all().order_by("-id").first()
+    assert last is not None
+    assert (last.event, last.reason) == (AuditEvent.LOGIN_REJECTED, AuditReason.DUPLICATE_SESSION)

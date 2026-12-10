@@ -58,6 +58,7 @@ async def login(
     summary="액세스 토큰 갱신",
 )
 async def refresh(
+    http_request: Request,
     response: Response,
     service: Annotated[AuthSessionService, Depends(get_auth_session_service)],
     settings: Annotated[Settings, Depends(get_settings)],
@@ -68,7 +69,7 @@ async def refresh(
     세션이 끝났거나 쿠키가 없으면 401 SESSION_EXPIRED — 다시 로그인한다.
     다른 곳에서 로그인해 이 세션이 끝났으면 401 SESSION_REPLACED — 그 사실을 알리고 다시 로그인한다.
     """
-    tokens = await service.refresh(refresh_token)
+    tokens = await service.refresh(refresh_token, _client_info(http_request))
     _set_refresh_cookie(response, tokens, settings)
     return ok(tokens.response)
 
@@ -80,6 +81,7 @@ async def refresh(
     summary="로그인 연장",
 )
 async def extend(
+    http_request: Request,
     response: Response,
     service: Annotated[AuthSessionService, Depends(get_auth_session_service)],
     settings: Annotated[Settings, Depends(get_settings)],
@@ -91,7 +93,7 @@ async def extend(
 
     오류는 토큰 갱신과 같다 (SESSION_EXPIRED, SESSION_REPLACED, ACCOUNT_STOPPED).
     """
-    tokens = await service.extend(refresh_token)
+    tokens = await service.extend(refresh_token, _client_info(http_request))
     _set_refresh_cookie(response, tokens, settings)
     return ok(tokens.response)
 
@@ -103,13 +105,14 @@ async def extend(
     summary="로그아웃",
 )
 async def logout(
+    http_request: Request,
     response: Response,
     current_account: Annotated[CurrentAccount, Depends(get_current_account)],
     service: Annotated[AuthSessionService, Depends(get_auth_session_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ApiResponse[None]:
     """세션을 끝내고 리프레시 토큰 쿠키를 지운다. 이 세션의 액세스 토큰은 바로 거절된다."""
-    await service.logout(current_account)
+    await service.logout(current_account, _client_info(http_request))
     response.delete_cookie(
         REFRESH_COOKIE_NAME,
         path=_REFRESH_COOKIE_PATH,

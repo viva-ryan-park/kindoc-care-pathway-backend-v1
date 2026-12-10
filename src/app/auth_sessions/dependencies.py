@@ -5,6 +5,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.accounts.dependencies import get_account_service
 from app.accounts.service import AccountService
+from app.audit_logs.dependencies import get_audit_log_service
+from app.audit_logs.service import AuditLogService
 from app.auth_sessions.repository import AuthSessionRepository
 from app.auth_sessions.schemas import CurrentAccount
 from app.auth_sessions.service import AuthSessionService
@@ -21,9 +23,10 @@ def get_auth_session_repository() -> AuthSessionRepository:
 def get_auth_session_service(
     repository: Annotated[AuthSessionRepository, Depends(get_auth_session_repository)],
     account_service: Annotated[AccountService, Depends(get_account_service)],
+    audit_service: Annotated[AuditLogService, Depends(get_audit_log_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AuthSessionService:
-    return AuthSessionService(repository, account_service, settings)
+    return AuthSessionService(repository, account_service, audit_service, settings)
 
 
 async def get_current_account(

@@ -18,7 +18,9 @@ from app.accounts.exceptions import (
 from app.accounts.repository import AccountRepository
 from app.accounts.schemas import AccountCreateRequest
 from app.accounts.service import AccountService
+from app.audit_logs.service import AuditLogService
 from app.enums.accounts import AccountType
+from app.enums.audit_logs import AuditEvent, AuditReason
 from app.lib.passwords import verify_password
 from tests.factories.accounts import PASSWORD, WEAK_PASSWORD, build_account
 
@@ -37,8 +39,14 @@ def repository(mocker: MockerFixture) -> AsyncMock:
 
 
 @pytest.fixture
-def service(repository: AsyncMock) -> AccountService:
-    return AccountService(repository)
+def audit_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(AuditLogService, instance=True)
+    return mock
+
+
+@pytest.fixture
+def service(repository: AsyncMock, audit_service: AsyncMock) -> AccountService:
+    return AccountService(repository, audit_service)
 
 
 def _request(**overrides: object) -> AccountCreateRequest:
@@ -59,7 +67,7 @@ async def test_create_account_valid_request_saves_hash_and_history(
         id=7, email="admin@example.com", account_type=AccountType.ADMIN, center_id=None
     )
 
-    response = await service.create_account(_request())
+    response = await service.create_account(_request(), actor_account_id=None)
 
     data = repository.create_account.await_args.args[0]
     assert data.email == "admin@example.com"
@@ -75,7 +83,7 @@ async def test_create_account_weak_password_raises_policy_violation(
     service: AccountService, repository: AsyncMock
 ) -> None:
     with pytest.raises(PasswordPolicyViolationError):
-        await service.create_account(_request(password=WEAK_PASSWORD))
+        await service.create_account(_request(password=WEAK_PASSWORD), actor_account_id=None)
 
     repository.create_account.assert_not_awaited()
 
@@ -88,7 +96,9 @@ async def test_create_account_center_mismatch_raises_center_invalid(
     service: AccountService, repository: AsyncMock, account_type: AccountType, center_id: int | None
 ) -> None:
     with pytest.raises(AccountCenterInvalidError):
-        await service.create_account(_request(account_type=account_type, center_id=center_id))
+        await service.create_account(
+            _request(account_type=account_type, center_id=center_id), actor_account_id=None
+        )
 
     repository.create_account.assert_not_awaited()
 
@@ -99,7 +109,7 @@ async def test_create_account_duplicated_email_raises_email_duplicated(
     repository.create_account.side_effect = IntegrityError("Duplicate entry")
 
     with pytest.raises(AccountEmailDuplicatedError):
-        await service.create_account(_request())
+        await service.create_account(_request(), actor_account_id=None)
 
 
 async def test_get_account_missing_raises_not_found(
@@ -154,3 +164,22 @@ async def test_get_account_id_by_email_normalizes_and_returns_id_or_none(
 
     assert (found, missing) == (7, None)
     assert repository.get_account_by_email.await_args_list[0].args == ("user@example.com",)
+
+
+@pytest.mark.parametrize(
+    ("actor_account_id", "reason"), [(None, AuditReason.SERVER_COMMAND), (3, None)]
+)
+async def test_create_account_records_account_created(
+    service: AccountService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    actor_account_id: int | None,
+    reason: AuditReason | None,
+) -> None:
+    repository.create_account.return_value = build_account(id=7)
+
+    await service.create_account(_request(), actor_account_id=actor_account_id)
+
+    entry = audit_service.record.await_args.args[0]
+    assert (entry.event, entry.reason) == (AuditEvent.ACCOUNT_CREATED, reason)
+    assert (entry.actor_account_id, entry.target_account_id) == (actor_account_id, 7)

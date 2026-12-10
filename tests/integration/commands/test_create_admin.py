@@ -6,8 +6,9 @@ import pytest
 from fastapi import FastAPI
 
 from app.commands.create_admin import create_admin
-from app.db.models import Account, PasswordHistory
+from app.db.models import Account, AuditLog, PasswordHistory
 from app.enums.accounts import AccountType
+from app.enums.audit_logs import AuditEvent, AuditReason
 from app.lib.passwords import verify_password
 
 
@@ -27,6 +28,12 @@ async def test_create_admin_valid_input_saves_admin_account(app: FastAPI) -> Non
     assert account.center_id is None
     assert verify_password("Password1!", account.password_hash)
     assert await PasswordHistory.filter(account_id=account.id).count() == 1
+    audit_log = await AuditLog.get(target_account_id=account.id)
+    assert (audit_log.event, audit_log.reason) == (
+        AuditEvent.ACCOUNT_CREATED,
+        AuditReason.SERVER_COMMAND,
+    )
+    assert audit_log.actor_account_id is None
 
 
 @pytest.mark.parametrize(

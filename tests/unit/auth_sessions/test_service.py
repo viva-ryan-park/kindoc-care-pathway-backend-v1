@@ -11,6 +11,7 @@ from pytest_mock import MockerFixture
 
 from app.accounts.schemas import AccountResponse
 from app.accounts.service import AccountService
+from app.audit_logs.service import AuditLogService
 from app.auth_sessions.exceptions import (
     AccountStoppedError,
     DuplicateSessionError,
@@ -26,6 +27,7 @@ from app.auth_sessions.service import AuthSessionService
 from app.core.config import Settings
 from app.db.models import LoginLock
 from app.enums.accounts import AccountStatus, AccountType
+from app.enums.audit_logs import AuditEvent, AuditReason
 from app.enums.auth_sessions import LoginLockScope, SessionRevokeReason
 from app.lib.tokens import decode_access_token, hash_token
 from tests.factories.accounts import PASSWORD, build_account
@@ -70,10 +72,22 @@ def account_service(mocker: MockerFixture) -> AsyncMock:
 
 
 @pytest.fixture
+def audit_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(AuditLogService, instance=True)
+    return mock
+
+
+@pytest.fixture
 def service(
-    repository: AsyncMock, account_service: AsyncMock, settings: Settings
+    repository: AsyncMock, account_service: AsyncMock, audit_service: AsyncMock, settings: Settings
 ) -> AuthSessionService:
-    return AuthSessionService(repository, account_service, settings)
+    return AuthSessionService(repository, account_service, audit_service, settings)
+
+
+def _recorded(audit_service: AsyncMock) -> list[tuple[AuditEvent, AuditReason | None]]:
+    return [
+        (call.args[0].event, call.args[0].reason) for call in audit_service.record.await_args_list
+    ]
 
 
 def _account_response(status: AccountStatus = AccountStatus.ACTIVE) -> AccountResponse:
@@ -237,7 +251,7 @@ async def test_refresh_valid_token_rotates_and_keeps_session_expiry(
     repository.update_refresh_token_hash.return_value = True
     account_service.get_account.return_value = _account_response()
 
-    tokens = await service.refresh("old")
+    tokens = await service.refresh("old", _CLIENT)
 
     repository.update_refresh_token_hash.assert_awaited_once_with(
         3, hash_token("old"), hash_token(tokens.refresh_token), session.expires_at
@@ -261,7 +275,7 @@ async def test_extend_valid_token_moves_session_end_and_rotates(
     account_service.get_account.return_value = _account_response()
     before = datetime.now(UTC)
 
-    tokens = await service.extend("old")
+    tokens = await service.extend("old", _CLIENT)
 
     expires_at = repository.update_refresh_token_hash.await_args.args[3]
     assert before + timedelta(hours=3) <= expires_at <= datetime.now(UTC) + timedelta(hours=3)
@@ -278,14 +292,14 @@ async def test_extend_ended_session_raises_session_expired(
     )
 
     with pytest.raises(SessionExpiredError):
-        await service.extend("token")
+        await service.extend("token", _CLIENT)
 
     repository.update_refresh_token_hash.assert_not_awaited()
 
 
 async def test_refresh_without_cookie_raises_session_expired(service: AuthSessionService) -> None:
     with pytest.raises(SessionExpiredError):
-        await service.refresh(None)
+        await service.refresh(None, _CLIENT)
 
 
 async def test_refresh_previous_token_reused_revokes_session(
@@ -297,7 +311,7 @@ async def test_refresh_previous_token_reused_revokes_session(
     )
 
     with pytest.raises(SessionExpiredError):
-        await service.refresh("stolen")
+        await service.refresh("stolen", _CLIENT)
 
     repository.update_revoked.assert_awaited_once()
     assert repository.update_revoked.await_args.args[2] == SessionRevokeReason.REUSE_DETECTED
@@ -321,7 +335,7 @@ async def test_refresh_ended_session_raises_session_expired(
     )
 
     with pytest.raises(SessionExpiredError):
-        await service.refresh("token")
+        await service.refresh("token", _CLIENT)
 
     repository.update_refresh_token_hash.assert_not_awaited()
 
@@ -336,7 +350,7 @@ async def test_refresh_session_ended_by_new_login_raises_session_replaced(
     )
 
     with pytest.raises(SessionReplacedError):
-        await service.refresh("token")
+        await service.refresh("token", _CLIENT)
 
     repository.update_refresh_token_hash.assert_not_awaited()
 
@@ -350,7 +364,7 @@ async def test_refresh_stopped_account_raises_account_stopped(
     account_service.get_account.return_value = _account_response(AccountStatus.STOPPED)
 
     with pytest.raises(AccountStoppedError):
-        await service.refresh("token")
+        await service.refresh("token", _CLIENT)
 
 
 async def test_refresh_concurrent_update_lost_raises_session_expired(
@@ -363,7 +377,7 @@ async def test_refresh_concurrent_update_lost_raises_session_expired(
     repository.update_refresh_token_hash.return_value = False
 
     with pytest.raises(SessionExpiredError):
-        await service.refresh("token")
+        await service.refresh("token", _CLIENT)
 
 
 async def test_authenticate_valid_token_returns_account_from_db(
@@ -416,7 +430,7 @@ async def test_logout_revokes_current_session(
 ) -> None:
     current = CurrentAccount(account_id=7, session_id=3, account_type=AccountType.USER, center_id=1)
 
-    await service.logout(current)
+    await service.logout(current, _CLIENT)
 
     repository.update_revoked.assert_awaited_once()
     assert repository.update_revoked.await_args.args[0] == 3
@@ -429,4 +443,155 @@ def _login_lock(locked_until: datetime) -> LoginLock:
         scope=LoginLockScope.EMAIL,
         ip_address=None,
         locked_until=locked_until,
+    )
+
+
+async def test_login_success_records_self_action(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+) -> None:
+    account_service.verify_credentials.return_value = _account_response()
+    repository.create_auth_session.return_value = build_auth_session(build_account(id=7), id=3)
+
+    await service.login(LoginRequest(email="user@example.com", password=PASSWORD), _CLIENT)
+
+    entry = audit_service.record.await_args.args[0]
+    assert (entry.event, entry.reason) == (AuditEvent.LOGIN_SUCCEEDED, None)
+    assert (entry.actor_account_id, entry.target_account_id) == (7, 7)
+    assert (entry.login_email, entry.ip_address) == ("user@example.com", "10.0.0.1")
+
+
+@pytest.mark.parametrize(
+    ("account_id", "reason"),
+    [(None, AuditReason.UNKNOWN_EMAIL), (7, AuditReason.WRONG_CREDENTIAL)],
+)
+async def test_login_failure_records_reason_without_actor(
+    service: AuthSessionService,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+    account_id: int | None,
+    reason: AuditReason,
+) -> None:
+    account_service.verify_credentials.return_value = None
+    account_service.get_account_id_by_email.return_value = account_id
+
+    with pytest.raises(LoginFailedError):
+        await service.login(LoginRequest(email="user@example.com", password="x"), _CLIENT)
+
+    entry = audit_service.record.await_args.args[0]
+    assert (entry.event, entry.reason) == (AuditEvent.LOGIN_FAILED, reason)
+    assert (entry.actor_account_id, entry.target_account_id) == (None, account_id)
+
+
+async def test_login_reaching_limit_records_failure_and_lock(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+) -> None:
+    account_service.verify_credentials.return_value = None
+    repository.count_login_failures.side_effect = [1, 5]
+
+    with pytest.raises(LoginLockedError):
+        await service.login(LoginRequest(email="user@example.com", password="x"), _CLIENT)
+
+    assert _recorded(audit_service) == [
+        (AuditEvent.LOGIN_FAILED, AuditReason.UNKNOWN_EMAIL),
+        (AuditEvent.LOGIN_LOCKED, AuditReason.EMAIL_AND_IP),
+    ]
+
+
+async def test_login_rejections_record_reason(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+) -> None:
+    repository.get_active_login_lock.return_value = _login_lock(datetime.now(UTC))
+    with pytest.raises(LoginLockedError):
+        await service.login(LoginRequest(email="user@example.com", password=PASSWORD), _CLIENT)
+    repository.get_active_login_lock.return_value = None
+    account_service.verify_credentials.return_value = _account_response(AccountStatus.STOPPED)
+    with pytest.raises(AccountStoppedError):
+        await service.login(LoginRequest(email="user@example.com", password=PASSWORD), _CLIENT)
+    account_service.verify_credentials.return_value = _account_response()
+    repository.exists_active_auth_session.return_value = True
+    with pytest.raises(DuplicateSessionError):
+        await service.login(LoginRequest(email="user@example.com", password=PASSWORD), _CLIENT)
+
+    assert _recorded(audit_service) == [
+        (AuditEvent.LOGIN_REJECTED, AuditReason.LOCKED),
+        (AuditEvent.LOGIN_REJECTED, AuditReason.ACCOUNT_STOPPED),
+        (AuditEvent.LOGIN_REJECTED, AuditReason.DUPLICATE_SESSION),
+    ]
+
+
+async def test_refresh_failures_record_reason(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+) -> None:
+    account = build_account(id=7)
+    repository.get_auth_session_by_refresh_token_hash.return_value = None
+    repository.get_auth_session_by_previous_refresh_token_hash.side_effect = [
+        build_auth_session(account),
+        None,
+    ]
+    for _ in range(2):
+        with pytest.raises(SessionExpiredError):
+            await service.refresh("token", _CLIENT)
+    repository.get_auth_session_by_refresh_token_hash.return_value = build_auth_session(
+        account, revoked_at=datetime.now(UTC), revoked_reason=SessionRevokeReason.NEW_LOGIN
+    )
+    with pytest.raises(SessionReplacedError):
+        await service.refresh("token", _CLIENT)
+    repository.get_auth_session_by_refresh_token_hash.return_value = build_auth_session(account)
+    account_service.get_account.return_value = _account_response(AccountStatus.STOPPED)
+    with pytest.raises(AccountStoppedError):
+        await service.refresh("token", _CLIENT)
+    # 쿠키 없이 온 요청은 남기지 않는다
+    with pytest.raises(SessionExpiredError):
+        await service.refresh(None, _CLIENT)
+
+    assert _recorded(audit_service) == [
+        (AuditEvent.REFRESH_FAILED, AuditReason.REUSE_DETECTED),
+        (AuditEvent.REFRESH_FAILED, AuditReason.SESSION_EXPIRED),
+        (AuditEvent.REFRESH_FAILED, AuditReason.SESSION_REPLACED),
+        (AuditEvent.REFRESH_FAILED, AuditReason.ACCOUNT_STOPPED),
+    ]
+
+
+async def test_extend_records_extension_but_refresh_does_not(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+) -> None:
+    repository.get_auth_session_by_refresh_token_hash.return_value = build_auth_session(
+        build_account(id=7)
+    )
+    repository.update_refresh_token_hash.return_value = True
+    account_service.get_account.return_value = _account_response()
+
+    await service.refresh("token", _CLIENT)
+    await service.extend("token", _CLIENT)
+
+    assert _recorded(audit_service) == [(AuditEvent.SESSION_EXTENDED, None)]
+
+
+async def test_logout_records_self_action(
+    service: AuthSessionService, audit_service: AsyncMock
+) -> None:
+    current = CurrentAccount(account_id=7, session_id=3, account_type=AccountType.USER, center_id=1)
+
+    await service.logout(current, _CLIENT)
+
+    entry = audit_service.record.await_args.args[0]
+    assert (entry.event, entry.actor_account_id, entry.target_account_id) == (
+        AuditEvent.LOGOUT,
+        7,
+        7,
     )

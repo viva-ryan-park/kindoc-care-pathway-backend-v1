@@ -13,7 +13,10 @@ from app.accounts.exceptions import (
 )
 from app.accounts.repository import AccountRepository
 from app.accounts.schemas import AccountCreateData, AccountCreateRequest, AccountResponse
+from app.audit_logs.schemas import AuditEntry
+from app.audit_logs.service import AuditLogService
 from app.enums.accounts import AccountType
+from app.enums.audit_logs import AuditEvent, AuditReason
 from app.lib.passwords import hash_password, is_valid_password, verify_password
 
 
@@ -27,11 +30,17 @@ def _dummy_password_hash() -> str:
 
 
 class AccountService:
-    def __init__(self, repository: AccountRepository) -> None:
+    def __init__(self, repository: AccountRepository, audit_service: AuditLogService) -> None:
         self.repository = repository
+        self.audit_service = audit_service
 
-    async def create_account(self, request: AccountCreateRequest) -> AccountResponse:
-        """계정을 만들고 첫 비밀번호를 비밀번호 이력에 남긴다 (PW-03)."""
+    async def create_account(
+        self, request: AccountCreateRequest, *, actor_account_id: int | None
+    ) -> AccountResponse:
+        """계정을 만들고 첫 비밀번호를 비밀번호 이력에 남긴다 (PW-03).
+
+        actor_account_id: 만든 관리자의 계정 번호. 서버 명령(첫 관리자)으로 만들면 None.
+        """
         has_center = request.center_id is not None
         if has_center != (request.account_type == AccountType.USER):
             raise AccountCenterInvalidError()
@@ -53,6 +62,14 @@ class AccountService:
             async with in_transaction():
                 account = await self.repository.create_account(data)
                 await self.repository.create_password_history(account, password_hash)
+                await self.audit_service.record(
+                    AuditEntry(
+                        event=AuditEvent.ACCOUNT_CREATED,
+                        reason=AuditReason.SERVER_COMMAND if actor_account_id is None else None,
+                        actor_account_id=actor_account_id,
+                        target_account_id=account.id,
+                    )
+                )
         except IntegrityError as error:
             # 아이디 중복은 DB unique 제약으로 막는다.
             # 먼저 조회해서 확인하면 동시에 들어온 두 요청이 모두 통과할 수 있다.
