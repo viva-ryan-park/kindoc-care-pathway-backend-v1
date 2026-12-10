@@ -11,6 +11,7 @@ from app.audit_logs.schemas import AuditEntry
 from app.audit_logs.service import AuditLogService
 from app.auth_sessions.exceptions import (
     AccountStoppedError,
+    CurrentPasswordMismatchError,
     DuplicateSessionError,
     LoginFailedError,
     LoginLockedError,
@@ -32,11 +33,13 @@ from app.auth_sessions.schemas import (
     LoginFailureCreateData,
     LoginLockCreateData,
     LoginRequest,
+    PasswordChangeRequest,
     TokenResponse,
     TotpConfirmRequest,
     TotpSetupResponse,
 )
 from app.core.config import Settings
+from app.core.exceptions import ApiError, BusinessRuleError
 from app.db.models import AuthSession
 from app.enums.accounts import AccountStatus, AccountType
 from app.enums.audit_logs import AuditEvent, AuditReason
@@ -51,6 +54,12 @@ from app.lib.tokens import (
     hash_token,
 )
 from app.lib.totp import build_totp_uri, generate_totp_secret, verify_totp_code
+
+# 계정 service 가 새 비밀번호를 거절한 오류 코드 → 감사 기록 이유
+_NEW_PASSWORD_REJECT_REASONS = {
+    "PASSWORD_POLICY_VIOLATION": AuditReason.POLICY_VIOLATED,
+    "PASSWORD_REUSED": AuditReason.RECENTLY_USED,
+}
 
 
 class _TotpReusedError(Exception):
@@ -147,7 +156,12 @@ class AuthSessionService:
                     )
         except _TotpReusedError:
             await self._record_login_failure(
-                request.email, client, now, totp_reason=AuditReason.TOTP_REUSED
+                request.email,
+                client,
+                now,
+                event=AuditEvent.TOTP_FAILED,
+                reason=AuditReason.TOTP_REUSED,
+                error=TotpInvalidError(),
             )
         except DuplicateSessionError:
             # 트랜잭션이 되돌려진 뒤에 남긴다. 안에서 남기면 함께 사라진다.
@@ -277,6 +291,67 @@ class AuthSessionService:
                 is_self_action=True,
             )
 
+    async def change_password(
+        self, current_account: CurrentAccount, request: PasswordChangeRequest, client: ClientInfo
+    ) -> None:
+        """현재 비밀번호를 확인하고 바꾼다.
+
+        바꾸면 이 세션을 포함해 그 계정의 세션을 모두 끝낸다 (PW-04).
+
+        현재 비밀번호 실패는 로그인 실패와 같은 횟수로 센다. 화면을 가로챈 사람이 현재 비밀번호를
+        끝없이 넣어 볼 수 없게 한다 (LG-02). 잠긴 동안은 맞는 비밀번호도 거절한다.
+        """
+        now = datetime.now(UTC)
+        account_id = current_account.account_id
+        email = (await self.account_service.get_account(account_id)).email
+        lock = await self.repository.get_active_login_lock(email, client.ip_address, now)
+        if lock is not None:
+            await self._record(
+                AuditEvent.CREDENTIAL_CHANGE_FAILED,
+                client,
+                reason=AuditReason.LOCKED,
+                account_id=account_id,
+                is_self_action=True,
+            )
+            raise LoginLockedError(lock.locked_until)
+        if await self.account_service.verify_credentials(email, request.current_password) is None:
+            await self._record_login_failure(
+                email,
+                client,
+                now,
+                event=AuditEvent.CREDENTIAL_CHANGE_FAILED,
+                reason=AuditReason.WRONG_CREDENTIAL,
+                error=CurrentPasswordMismatchError(),
+            )
+        try:
+            async with in_transaction():
+                await self.account_service.change_password(
+                    account_id,
+                    request.new_password,
+                    history_count=self.settings.password_history_count,
+                    changed_at=now,
+                )
+                await self.repository.update_revoked_for_account(
+                    account_id, now, SessionRevokeReason.CREDENTIAL_CHANGED
+                )
+                await self._record(
+                    AuditEvent.CREDENTIAL_CHANGED,
+                    client,
+                    account_id=account_id,
+                    is_self_action=True,
+                )
+        except BusinessRuleError as error:
+            # 새 비밀번호를 계정 service 가 거절했다. 트랜잭션이 되돌려진 뒤에 남긴다.
+            # 다른 도메인의 예외 클래스는 import 하지 않으므로 오류 코드로 이유를 고른다 (규약 §2).
+            await self._record(
+                AuditEvent.CREDENTIAL_CHANGE_FAILED,
+                client,
+                reason=_NEW_PASSWORD_REJECT_REASONS.get(error.code),
+                account_id=account_id,
+                is_self_action=True,
+            )
+            raise
+
     async def authenticate(
         self, access_token: str | None, *, is_totp_setup_allowed: bool = False
     ) -> CurrentAccount:
@@ -338,7 +413,12 @@ class AuthSessionService:
         step = verify_totp_code(secret, request.totp_code, now, credential.last_used_step)
         if step is None:
             await self._record_login_failure(
-                request.email, client, now, totp_reason=AuditReason.WRONG_TOTP_CODE
+                request.email,
+                client,
+                now,
+                event=AuditEvent.TOTP_FAILED,
+                reason=AuditReason.WRONG_TOTP_CODE,
+                error=TotpInvalidError(),
             )
         return step
 
@@ -348,13 +428,16 @@ class AuthSessionService:
         client: ClientInfo,
         now: datetime,
         *,
-        totp_reason: AuditReason | None = None,
+        event: AuditEvent = AuditEvent.LOGIN_FAILED,
+        reason: AuditReason | None = None,
+        error: ApiError | None = None,
     ) -> NoReturn:
-        """실패를 남기고, 정해진 횟수를 넘으면 잠근 뒤 LOGIN_LOCKED, 아니면 실패 예외를 던진다.
+        """실패를 남기고, 정해진 횟수를 넘으면 잠근 뒤 LOGIN_LOCKED, 아니면 error 를 던진다.
 
-        totp_reason 이 있으면 2차 인증 번호 실패다. TOTP_FAILED 로 남기고 TOTP_INVALID 를 던진다.
-        없으면 아이디·비밀번호 실패다. LOGIN_FAILED 로 남기고 LOGIN_FAILED 를 던진다.
-        두 실패는 같은 횟수로 센다 (LG-02).
+        로그인 비밀번호, 2차 인증 번호, 비밀번호 변경의 현재 비밀번호 실패를
+        같은 횟수로 센다 (LG-02).
+        event·reason·error 를 주지 않으면 로그인 아이디·비밀번호 실패다
+        (reason 은 없는 아이디인지 틀린 비밀번호인지, error 는 LOGIN_FAILED).
 
         잠금 시작 시각까지의 실패는 다음 계산에 넣지 않는다 (since 보다 뒤만 센다).
         풀리자마자 같은 실패로 다시 잠기지 않게 한다.
@@ -366,12 +449,10 @@ class AuthSessionService:
                 email=email, account_id=account_id, ip_address=client.ip_address, failed_at=now
             )
         )
-        if totp_reason is not None:
-            event, reason = AuditEvent.TOTP_FAILED, totp_reason
-        elif account_id is None:
-            event, reason = AuditEvent.LOGIN_FAILED, AuditReason.UNKNOWN_EMAIL
-        else:
-            event, reason = AuditEvent.LOGIN_FAILED, AuditReason.WRONG_CREDENTIAL
+        if reason is None:
+            reason = (
+                AuditReason.UNKNOWN_EMAIL if account_id is None else AuditReason.WRONG_CREDENTIAL
+            )
         await self._record(event, client, reason=reason, account_id=account_id, login_email=email)
         lock: LoginLockCreateData | None = None
         email_failure_count = await self.repository.count_login_failures(
@@ -398,9 +479,7 @@ class AuthSessionService:
                     locked_until=now + timedelta(minutes=settings.login_lock_ip_minutes),
                 )
         if lock is None:
-            if totp_reason is not None:
-                raise TotpInvalidError()
-            raise LoginFailedError()
+            raise error or LoginFailedError()
         await self.repository.create_login_lock(lock)
         await self._record(
             AuditEvent.LOGIN_LOCKED,

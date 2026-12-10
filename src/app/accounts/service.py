@@ -10,12 +10,14 @@ from app.accounts.exceptions import (
     AccountEmailDuplicatedError,
     AccountNotFoundError,
     PasswordPolicyViolationError,
+    PasswordReusedError,
 )
 from app.accounts.repository import AccountRepository
 from app.accounts.schemas import (
     AccountCreateData,
     AccountCreateRequest,
     AccountResponse,
+    PasswordUpdateData,
     TotpCredential,
     TotpRegistrationData,
 )
@@ -137,3 +139,29 @@ class AccountService:
     async def record_totp_use(self, account_id: int, step: int) -> bool:
         """쓴 번호의 시간 구간을 남긴다. 이미 그 구간이나 그 뒤의 번호를 썼으면 False (재사용)."""
         return await self.repository.update_totp_last_used_step(account_id, step)
+
+    async def change_password(
+        self, account_id: int, new_password: str, *, history_count: int, changed_at: datetime
+    ) -> None:
+        """새 비밀번호를 검사하고 바꾼다. 트랜잭션 안에서 부른다 (PW-02, PW-03).
+
+        작성 규칙에 맞지 않으면 PasswordPolicyViolationError,
+        최근 history_count 개(지금 비밀번호 포함)와
+        같으면 PasswordReusedError. 현재 비밀번호 확인은 부르는 쪽이 먼저 한다.
+        """
+        if not is_valid_password(new_password):
+            raise PasswordPolicyViolationError()
+        recent_hashes = await self.repository.find_recent_password_hashes(account_id, history_count)
+        for recent_hash in recent_hashes:
+            if await asyncio.to_thread(verify_password, new_password, recent_hash):
+                raise PasswordReusedError()
+        password_hash = await asyncio.to_thread(hash_password, new_password)
+        await self.repository.update_password(
+            PasswordUpdateData(
+                account_id=account_id, password_hash=password_hash, changed_at=changed_at
+            )
+        )
+        account = await self.repository.get_account(account_id)
+        if account is None:
+            raise AccountNotFoundError()
+        await self.repository.create_password_history(account, password_hash)

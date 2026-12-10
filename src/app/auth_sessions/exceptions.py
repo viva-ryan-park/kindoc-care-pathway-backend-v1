@@ -112,3 +112,13 @@ class TotpInvalidError(UnauthorizedError):
 
     code = "TOTP_INVALID"
     message = "2차 인증 번호가 맞지 않습니다. 앱에 표시된 새 번호를 입력해 주세요."
+
+
+class CurrentPasswordMismatchError(BusinessRuleError):
+    """비밀번호 변경에서 현재 비밀번호가 틀렸다 (PW-04). 로그인 실패와 같은 횟수로 센다 (LG-02).
+
+    로그인은 되어 있으므로 401 이 아니라 422 로 준다. 401 은 화면이 토큰 갱신으로 처리한다.
+    """
+
+    code = "CURRENT_PASSWORD_MISMATCH"
+    message = "현재 비밀번호가 맞지 않습니다."

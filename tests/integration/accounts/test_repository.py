@@ -8,7 +8,7 @@ from tortoise.exceptions import IntegrityError
 from tortoise.transactions import in_transaction
 
 from app.accounts.repository import AccountRepository
-from app.accounts.schemas import AccountCreateData, TotpRegistrationData
+from app.accounts.schemas import AccountCreateData, PasswordUpdateData, TotpRegistrationData
 from app.db.models import Account, PasswordHistory
 from app.enums.accounts import AccountStatus, AccountType
 from tests.factories.accounts import PASSWORD_HASH, create_account
@@ -117,3 +117,33 @@ async def test_update_totp_last_used_step_only_moves_forward(
     assert (first, same, earlier, later) == (True, False, False, True)
     saved = await Account.get(id=account.id)
     assert saved.totp_last_used_step == 101
+
+
+async def test_find_recent_password_hashes_returns_newest_first_up_to_limit(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account()
+    other = await create_account()
+    for password_hash in ["first", "second", "third"]:
+        await repository.create_password_history(account, password_hash)
+    await repository.create_password_history(other, "other")
+
+    hashes = await repository.find_recent_password_hashes(account.id, 2)
+
+    assert hashes == ["third", "second"]
+
+
+async def test_update_password_changes_hash_and_clears_required(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account()
+    await Account.filter(id=account.id).update(password_change_required=True)
+    changed_at = datetime.now(UTC).replace(microsecond=0)
+
+    await repository.update_password(
+        PasswordUpdateData(account_id=account.id, password_hash="new-hash", changed_at=changed_at)
+    )
+
+    saved = await Account.get(id=account.id)
+    assert (saved.password_hash, saved.password_changed_at) == ("new-hash", changed_at)
+    assert saved.password_change_required is False

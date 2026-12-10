@@ -15,6 +15,7 @@ from app.accounts.service import AccountService
 from app.audit_logs.service import AuditLogService
 from app.auth_sessions.exceptions import (
     AccountStoppedError,
+    CurrentPasswordMismatchError,
     DuplicateSessionError,
     LoginFailedError,
     LoginLockedError,
@@ -28,9 +29,16 @@ from app.auth_sessions.exceptions import (
     UnauthenticatedError,
 )
 from app.auth_sessions.repository import AuthSessionRepository
-from app.auth_sessions.schemas import ClientInfo, CurrentAccount, LoginRequest, TotpConfirmRequest
+from app.auth_sessions.schemas import (
+    ClientInfo,
+    CurrentAccount,
+    LoginRequest,
+    PasswordChangeRequest,
+    TotpConfirmRequest,
+)
 from app.auth_sessions.service import AuthSessionService
 from app.core.config import Settings
+from app.core.exceptions import BusinessRuleError
 from app.db.models import Account, LoginLock
 from app.enums.accounts import AccountStatus, AccountType
 from app.enums.audit_logs import AuditEvent, AuditReason
@@ -981,3 +989,117 @@ async def test_login_totp_reset_after_password_check_raises_login_failed(
 
     with pytest.raises(LoginFailedError):
         await service.login(_login_request(totp.now()), _CLIENT)
+
+
+def _password_change(current_password: str = PASSWORD) -> PasswordChangeRequest:
+    return PasswordChangeRequest(
+        current_password=current_password,
+        new_password="NewPassword2@",  # pragma: allowlist secret (테스트 전용 값)
+    )
+
+
+@pytest.fixture
+def password_owner(account_service: AsyncMock) -> AsyncMock:
+    """비밀번호를 바꾸려는 계정(7, user@example.com). 현재 비밀번호는 맞는 상태."""
+    account_service.get_account.return_value = _account_response()
+    account_service.verify_credentials.return_value = _account_response()
+    return account_service
+
+
+async def test_change_password_valid_changes_and_ends_all_sessions(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    password_owner: AsyncMock,
+    audit_service: AsyncMock,
+) -> None:
+    await service.change_password(_current(), _password_change(), _CLIENT)
+
+    password_owner.change_password.assert_awaited_once()
+    call = password_owner.change_password.await_args
+    assert call.args == (7, "NewPassword2@")
+    assert call.kwargs["history_count"] == 3
+    repository.update_revoked_for_account.assert_awaited_once()
+    revoke_args = repository.update_revoked_for_account.await_args.args
+    assert (revoke_args[0], revoke_args[2]) == (7, SessionRevokeReason.CREDENTIAL_CHANGED)
+    entry = audit_service.record.await_args.args[0]
+    assert (entry.event, entry.actor_account_id, entry.target_account_id) == (
+        AuditEvent.CREDENTIAL_CHANGED,
+        7,
+        7,
+    )
+
+
+async def test_change_password_wrong_current_counts_failure_and_changes_nothing(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    password_owner: AsyncMock,
+    audit_service: AsyncMock,
+) -> None:
+    password_owner.verify_credentials.return_value = None
+    password_owner.get_account_id_by_email.return_value = 7
+
+    with pytest.raises(CurrentPasswordMismatchError):
+        await service.change_password(_current(), _password_change("Wrong1!pw"), _CLIENT)
+
+    failure = repository.create_login_failure.await_args.args[0]
+    assert (failure.email, failure.account_id) == ("user@example.com", 7)
+    password_owner.change_password.assert_not_awaited()
+    repository.update_revoked_for_account.assert_not_awaited()
+    assert _recorded(audit_service) == [
+        (AuditEvent.CREDENTIAL_CHANGE_FAILED, AuditReason.WRONG_CREDENTIAL)
+    ]
+
+
+async def test_change_password_wrong_current_at_limit_locks(
+    service: AuthSessionService, repository: AsyncMock, password_owner: AsyncMock
+) -> None:
+    password_owner.verify_credentials.return_value = None
+    repository.count_login_failures.return_value = 10
+
+    with pytest.raises(LoginLockedError):
+        await service.change_password(_current(), _password_change("Wrong1!pw"), _CLIENT)
+
+    repository.create_login_lock.assert_awaited_once()
+
+
+async def test_change_password_while_locked_rejects_without_checking(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    password_owner: AsyncMock,
+    audit_service: AsyncMock,
+) -> None:
+    repository.get_active_login_lock.return_value = _login_lock(datetime.now(UTC))
+
+    with pytest.raises(LoginLockedError):
+        await service.change_password(_current(), _password_change(), _CLIENT)
+
+    password_owner.verify_credentials.assert_not_awaited()
+    password_owner.change_password.assert_not_awaited()
+    assert _recorded(audit_service) == [(AuditEvent.CREDENTIAL_CHANGE_FAILED, AuditReason.LOCKED)]
+
+
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [
+        ("PASSWORD_POLICY_VIOLATION", AuditReason.POLICY_VIOLATED),
+        ("PASSWORD_REUSED", AuditReason.RECENTLY_USED),
+    ],
+)
+async def test_change_password_rejected_new_password_records_reason_and_raises(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    password_owner: AsyncMock,
+    audit_service: AsyncMock,
+    code: str,
+    reason: AuditReason,
+) -> None:
+    # 계정 service 가 던지는 예외와 같은 오류 코드를 가진 예외
+    rejected_error = type("RejectedError", (BusinessRuleError,), {"code": code})
+    password_owner.change_password.side_effect = rejected_error()
+
+    with pytest.raises(BusinessRuleError):
+        await service.change_password(_current(), _password_change(), _CLIENT)
+
+    repository.update_revoked_for_account.assert_not_awaited()
+    repository.create_login_failure.assert_not_awaited()
+    assert _recorded(audit_service) == [(AuditEvent.CREDENTIAL_CHANGE_FAILED, reason)]

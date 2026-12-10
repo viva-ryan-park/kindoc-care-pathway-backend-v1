@@ -1,6 +1,7 @@
 """로그인 API 통합 테스트 — 실제 MySQL(testcontainers)에 HTTP 로 호출한다 (TER-005)."""
 
 import asyncio
+import itertools
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -9,7 +10,14 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
 
-from app.db.models import Account, AuditLog, AuthSession, LoginFailure, LoginLock
+from app.db.models import (
+    Account,
+    AuditLog,
+    AuthSession,
+    LoginFailure,
+    LoginLock,
+    PasswordHistory,
+)
 from app.enums.accounts import AccountStatus, AccountType
 from app.enums.audit_logs import AuditEvent, AuditReason
 from app.enums.auth_sessions import SessionRevokeReason
@@ -22,6 +30,8 @@ _EXTEND_URL = "/api/v1/auth/extend"
 _ME_URL = "/api/v1/me"
 _TOTP_SETUP_URL = "/api/v1/auth/totp/setup"
 _TOTP_CONFIRM_URL = "/api/v1/auth/totp/confirm"
+_PASSWORD_URL = "/api/v1/auth/password"
+_NEW_PASSWORD = "NewPassword2@"  # pragma: allowlist secret (테스트 전용 값)
 _COOKIE = "pathway_refresh_token"
 
 
@@ -726,3 +736,97 @@ async def test_login_totp_duplicate_session_retry_with_same_code_succeeds(
 
     assert (duplicate.status_code, _error_code(duplicate)) == (409, "DUPLICATE_SESSION")
     assert retry.status_code == 200
+
+
+async def _change_password(
+    client: AsyncClient, headers: dict[str, str], current: str, new: str
+) -> Response:
+    return await client.patch(
+        _PASSWORD_URL, headers=headers, json={"current_password": current, "new_password": new}
+    )
+
+
+async def test_change_password_ends_all_sessions_and_new_password_works(
+    client: AsyncClient,
+) -> None:
+    account = await create_account(email="user@example.com")
+    login = await _login(client, account.email)
+    headers = _bearer(login)
+
+    response = await _change_password(client, headers, PASSWORD, _NEW_PASSWORD)
+
+    assert response.status_code == 200
+    assert response.headers["set-cookie"].startswith(f'{_COOKIE}=""')
+    me = await client.get(_ME_URL, headers=headers)
+    assert (me.status_code, _error_code(me)) == (401, "UNAUTHENTICATED")
+    session = await AuthSession.get(account_id=account.id)
+    assert session.revoked_reason == SessionRevokeReason.CREDENTIAL_CHANGED
+    old = await _login(client, account.email)
+    new = await client.post(_LOGIN_URL, json={"email": account.email, "password": _NEW_PASSWORD})
+    assert _error_code(old) == "LOGIN_FAILED"
+    assert new.status_code == 200
+    events = [log.event for log in await AuditLog.filter(target_account_id=account.id)]
+    assert AuditEvent.CREDENTIAL_CHANGED in events
+
+
+async def test_change_password_wrong_current_returns_422_and_locks_after_five(
+    client: AsyncClient,
+) -> None:
+    account = await create_account(email="user@example.com")
+    headers = _bearer(await _login(client, account.email))
+
+    codes = [
+        _error_code(await _change_password(client, headers, "Wrong1!pw", _NEW_PASSWORD))
+        for _ in range(5)
+    ]
+    after = await _change_password(client, headers, PASSWORD, _NEW_PASSWORD)
+
+    assert codes == ["CURRENT_PASSWORD_MISMATCH"] * 4 + ["LOGIN_LOCKED"]
+    assert (after.status_code, _error_code(after)) == (403, "LOGIN_LOCKED")
+    saved = await Account.get(id=account.id)
+    assert saved.password_hash == account.password_hash
+
+
+@pytest.mark.parametrize(
+    ("new_password", "code"),
+    [(PASSWORD, "PASSWORD_REUSED"), (WEAK_PASSWORD, "PASSWORD_POLICY_VIOLATION")],
+)
+async def test_change_password_rejected_new_password_keeps_session(
+    client: AsyncClient, new_password: str, code: str
+) -> None:
+    account = await create_account(email="user@example.com")
+    await PasswordHistory.create(account=account, password_hash=account.password_hash)
+    headers = _bearer(await _login(client, account.email))
+
+    response = await _change_password(client, headers, PASSWORD, new_password)
+
+    assert (response.status_code, _error_code(response)) == (422, code)
+    assert (await client.get(_ME_URL, headers=headers)).status_code == 200
+    last = await AuditLog.all().order_by("-id").first()
+    assert last is not None
+    assert last.event == AuditEvent.CREDENTIAL_CHANGE_FAILED
+
+
+async def test_change_password_allows_password_older_than_history_count(
+    client: AsyncClient,
+) -> None:
+    # 재사용 금지는 최근 3개(지금 비밀번호 포함)까지다
+    account = await create_account(email="user@example.com")
+    await PasswordHistory.create(account=account, password_hash=account.password_hash)
+    passwords = [PASSWORD, "Second2@pw", "Third3#pw", "Fourth4$pw"]  # pragma: allowlist secret
+    for current, new in itertools.pairwise(passwords):
+        login = await client.post(_LOGIN_URL, json={"email": account.email, "password": current})
+        assert (await _change_password(client, _bearer(login), current, new)).status_code == 200
+    login = await client.post(_LOGIN_URL, json={"email": account.email, "password": passwords[-1]})
+
+    response = await _change_password(client, _bearer(login), passwords[-1], PASSWORD)
+
+    assert response.status_code == 200
+
+
+async def test_change_password_without_login_returns_unauthenticated(client: AsyncClient) -> None:
+    response = await client.patch(
+        _PASSWORD_URL, json={"current_password": PASSWORD, "new_password": _NEW_PASSWORD}
+    )
+
+    assert (response.status_code, _error_code(response)) == (401, "UNAUTHENTICATED")

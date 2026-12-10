@@ -35,6 +35,13 @@ class LoginRequest(RequestSchema):
         return value.strip().lower() if isinstance(value, str) else value
 
 
+class PasswordChangeRequest(RequestSchema):
+    """작성 규칙과 최근 비밀번호 재사용은 service 가 확인한다."""
+
+    current_password: str = Field(min_length=1, max_length=200, description="현재 비밀번호")
+    new_password: str = Field(min_length=1, max_length=200, description="새 비밀번호")
+
+
 class TokenResponse(Schema):
     """리프레시 토큰은 본문에 넣지 않고 HttpOnly 쿠키로만 보낸다 (보안 준수 기준 SS-05)."""
 

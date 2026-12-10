@@ -2,7 +2,7 @@ from datetime import datetime
 
 from tortoise.expressions import Q
 
-from app.accounts.schemas import AccountCreateData, TotpRegistrationData
+from app.accounts.schemas import AccountCreateData, PasswordUpdateData, TotpRegistrationData
 from app.db.models import Account, PasswordHistory
 
 
@@ -61,3 +61,16 @@ class AccountRepository:
             id=account_id,
         ).update(totp_last_used_step=step)
         return updated_count > 0
+
+    async def find_recent_password_hashes(self, account_id: int, limit: int) -> list[str]:
+        """최근에 정한 비밀번호 해시부터 limit 개. 지금 비밀번호가 맨 앞이다."""
+        histories = await PasswordHistory.filter(account_id=account_id).order_by("-id").limit(limit)
+        return [history.password_hash for history in histories]
+
+    async def update_password(self, data: PasswordUpdateData) -> None:
+        """비밀번호를 바꾸고 강제 변경 표시를 끈다."""
+        await Account.filter(id=data.account_id).update(
+            password_hash=data.password_hash,
+            password_changed_at=data.changed_at,
+            password_change_required=False,
+        )

@@ -15,6 +15,7 @@ from app.accounts.exceptions import (
     AccountEmailDuplicatedError,
     AccountNotFoundError,
     PasswordPolicyViolationError,
+    PasswordReusedError,
 )
 from app.accounts.repository import AccountRepository
 from app.accounts.schemas import AccountCreateRequest, TotpCredential, TotpRegistrationData
@@ -22,7 +23,7 @@ from app.accounts.service import AccountService
 from app.audit_logs.service import AuditLogService
 from app.enums.accounts import AccountType
 from app.enums.audit_logs import AuditEvent, AuditReason
-from app.lib.passwords import verify_password
+from app.lib.passwords import hash_password, verify_password
 from tests.factories.accounts import PASSWORD, WEAK_PASSWORD, build_account
 
 
@@ -234,3 +235,50 @@ async def test_record_totp_use_passes_step_and_returns_result(
 
     assert is_recorded is False
     repository.update_totp_last_used_step.assert_awaited_once_with(7, 100)
+
+
+_NEW_PASSWORD = "NewPassword2@"  # pragma: allowlist secret (테스트 전용 값)
+
+
+async def test_change_password_valid_saves_hash_history_and_clears_required(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.find_recent_password_hashes.return_value = [hash_password(PASSWORD)]
+    repository.get_account.return_value = build_account(id=7)
+    changed_at = datetime.now(UTC)
+
+    await service.change_password(7, _NEW_PASSWORD, history_count=3, changed_at=changed_at)
+
+    repository.find_recent_password_hashes.assert_awaited_once_with(7, 3)
+    data = repository.update_password.await_args.args[0]
+    assert (data.account_id, data.changed_at) == (7, changed_at)
+    assert verify_password(_NEW_PASSWORD, data.password_hash)
+    assert repository.create_password_history.await_args.args[1] == data.password_hash
+
+
+async def test_change_password_weak_raises_policy_violation(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    with pytest.raises(PasswordPolicyViolationError):
+        await service.change_password(
+            7, WEAK_PASSWORD, history_count=3, changed_at=datetime.now(UTC)
+        )
+
+    repository.update_password.assert_not_awaited()
+
+
+async def test_change_password_recent_password_raises_reused(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.find_recent_password_hashes.return_value = [
+        hash_password(PASSWORD),
+        hash_password(_NEW_PASSWORD),
+    ]
+
+    with pytest.raises(PasswordReusedError):
+        await service.change_password(
+            7, _NEW_PASSWORD, history_count=3, changed_at=datetime.now(UTC)
+        )
+
+    repository.update_password.assert_not_awaited()
+    repository.create_password_history.assert_not_awaited()

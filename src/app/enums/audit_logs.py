@@ -23,6 +23,10 @@ class AuditEvent(StrEnum):
     TOTP_VERIFIED = "TOTP_VERIFIED"
     # 로그인에서 2차 인증 번호가 틀렸거나 이미 쓴 번호였다. 로그인 실패로 센다.
     TOTP_FAILED = "TOTP_FAILED"
+    # 본인이 비밀번호를 바꿨다 / 바꾸지 못했다 (PW-04).
+    # 이름에 password 를 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
+    CREDENTIAL_CHANGED = "CREDENTIAL_CHANGED"
+    CREDENTIAL_CHANGE_FAILED = "CREDENTIAL_CHANGE_FAILED"
 
 
 class AuditReason(StrEnum):
@@ -48,5 +52,9 @@ class AuditReason(StrEnum):
     # TOTP_FAILED: 번호가 틀렸다 / 이미 쓴 시간 구간의 번호다
     WRONG_TOTP_CODE = "WRONG_TOTP_CODE"
     TOTP_REUSED = "TOTP_REUSED"
+    # CREDENTIAL_CHANGE_FAILED: 현재 비밀번호가 틀렸다(WRONG_CREDENTIAL), 잠겨 있다(LOCKED),
+    # 새 비밀번호가 작성 규칙에 맞지 않다 / 최근에 쓴 것이다
+    POLICY_VIOLATED = "POLICY_VIOLATED"
+    RECENTLY_USED = "RECENTLY_USED"
     # ACCOUNT_CREATED: 서버에서 실행한 명령으로 만들었다 (행위자 계정 없음)
     SERVER_COMMAND = "SERVER_COMMAND"

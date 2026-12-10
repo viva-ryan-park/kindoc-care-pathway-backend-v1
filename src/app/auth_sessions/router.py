@@ -4,6 +4,7 @@ from fastapi import APIRouter, Cookie, Depends, Request, Response, status
 
 from app.auth_sessions.dependencies import (
     get_auth_session_service,
+    get_current_account,
     get_current_account_before_totp_setup,
 )
 from app.auth_sessions.schemas import (
@@ -11,6 +12,7 @@ from app.auth_sessions.schemas import (
     CurrentAccount,
     IssuedTokens,
     LoginRequest,
+    PasswordChangeRequest,
     TokenResponse,
     TotpConfirmRequest,
     TotpSetupResponse,
@@ -119,13 +121,35 @@ async def logout(
 ) -> ApiResponse[None]:
     """세션을 끝내고 리프레시 토큰 쿠키를 지운다. 이 세션의 액세스 토큰은 바로 거절된다."""
     await service.logout(current_account, _client_info(http_request))
-    response.delete_cookie(
-        REFRESH_COOKIE_NAME,
-        path=_REFRESH_COOKIE_PATH,
-        secure=settings.refresh_cookie_secure,
-        httponly=True,
-        samesite="strict",
-    )
+    _delete_refresh_cookie(response, settings)
+    return ok(None)
+
+
+@router.patch(
+    "/password",
+    response_model=ApiResponse[None],
+    status_code=status.HTTP_200_OK,
+    summary="비밀번호 변경",
+)
+async def change_password(
+    request: PasswordChangeRequest,
+    http_request: Request,
+    response: Response,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[AuthSessionService, Depends(get_auth_session_service)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ApiResponse[None]:
+    """현재 비밀번호를 확인하고 새 비밀번호로 바꾼다.
+
+    바꾸면 이 세션을 포함해 이 계정의 로그인이 모두 끝난다. 화면은 다시 로그인하게 한다.
+
+    현재 비밀번호가 틀리면 422 CURRENT_PASSWORD_MISMATCH.
+    로그인 실패로 세며, 반복하면 403 LOGIN_LOCKED.
+    새 비밀번호가 작성 규칙에 맞지 않으면 422 PASSWORD_POLICY_VIOLATION,
+    최근에 쓴 비밀번호면 422 PASSWORD_REUSED.
+    """
+    await service.change_password(current_account, request, _client_info(http_request))
+    _delete_refresh_cookie(response, settings)
     return ok(None)
 
 
@@ -178,6 +202,16 @@ def _client_info(http_request: Request) -> ClientInfo:
     return ClientInfo(
         ip_address=http_request.client.host if http_request.client else None,
         user_agent=user_agent[:_USER_AGENT_MAX_LENGTH] if user_agent else None,
+    )
+
+
+def _delete_refresh_cookie(response: Response, settings: Settings) -> None:
+    response.delete_cookie(
+        REFRESH_COOKIE_NAME,
+        path=_REFRESH_COOKIE_PATH,
+        secure=settings.refresh_cookie_secure,
+        httponly=True,
+        samesite="strict",
     )
 
 

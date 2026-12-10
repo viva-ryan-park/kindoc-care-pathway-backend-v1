@@ -62,6 +62,15 @@ class TotpRegistrationData:
 
 
 @dataclass(frozen=True)
+class PasswordUpdateData:
+    """service → repository 전달용. 해시만 담는다."""
+
+    account_id: int
+    password_hash: str
+    changed_at: datetime
+
+
+@dataclass(frozen=True)
 class AccountCreateData:
     """service → repository 전달용."""
 

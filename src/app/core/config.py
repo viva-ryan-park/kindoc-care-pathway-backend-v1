@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     login_lock_email_failure_count: int = Field(default=10, ge=1)
     login_lock_email_window_minutes: int = Field(default=30, ge=1)
     login_lock_email_minutes: int = Field(default=30, ge=1)
+    # 다시 쓰지 못하는 최근 비밀번호 개수. 지금 비밀번호를 포함한다
+    # (PW-03, 보안 준수 기준 §3 잠정값).
+    password_history_count: int = Field(default=3, ge=1)
     # 리프레시 토큰 쿠키의 Secure 속성. http 인 로컬 개발에서만 false 로 둔다.
     refresh_cookie_secure: bool = True
 
