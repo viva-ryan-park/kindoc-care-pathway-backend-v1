@@ -19,6 +19,7 @@ from app.auth_sessions.exceptions import (
     DuplicateSessionError,
     LoginFailedError,
     LoginLockedError,
+    PasswordChangeRequiredError,
     SessionExpiredError,
     SessionReplacedError,
     TotpAlreadyRegisteredError,
@@ -117,6 +118,7 @@ def _current(
         account_type=account_type,
         center_id=1 if account_type == AccountType.USER else None,
         is_totp_registered=is_totp_registered,
+        is_password_change_required=False,
     )
 
 
@@ -437,6 +439,7 @@ async def test_authenticate_valid_token_returns_account_from_db(
         account_type=AccountType.USER,
         center_id=11,
         is_totp_registered=False,
+        is_password_change_required=False,
     )
 
 
@@ -1103,3 +1106,47 @@ async def test_change_password_rejected_new_password_records_reason_and_raises(
     repository.update_revoked_for_account.assert_not_awaited()
     repository.create_login_failure.assert_not_awaited()
     assert _recorded(audit_service) == [(AuditEvent.CREDENTIAL_CHANGE_FAILED, reason)]
+
+
+async def _token_for_password_reset(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    account_type: AccountType,
+) -> str:
+    """비밀번호가 초기화되어 바꿔야 하는 계정(2차 인증 미등록)으로 로그인한 토큰."""
+    account = build_account(id=7, account_type=account_type, center_id=None)
+    account.password_change_required = True
+    account_service.verify_credentials.return_value = AccountResponse.model_validate(account)
+    repository.create_auth_session.return_value = build_auth_session(account, id=3)
+    tokens = await service.login(LoginRequest(email="user@example.com", password=PASSWORD), _CLIENT)
+    repository.get_auth_session_with_account.return_value = build_auth_session(account, id=3)
+    return tokens.response.access_token
+
+
+@pytest.mark.parametrize("account_type", [AccountType.USER, AccountType.ADMIN])
+@pytest.mark.parametrize("is_totp_setup_allowed", [False, True])
+async def test_authenticate_password_change_required_raises_before_totp_check(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    account_type: AccountType,
+    is_totp_setup_allowed: bool,
+) -> None:
+    # 관리자의 2차 인증 등록보다 비밀번호 변경이 먼저다
+    token = await _token_for_password_reset(service, repository, account_service, account_type)
+
+    with pytest.raises(PasswordChangeRequiredError):
+        await service.authenticate(token, is_totp_setup_allowed=is_totp_setup_allowed)
+
+
+async def test_authenticate_password_change_required_on_change_api_returns_account(
+    service: AuthSessionService, repository: AsyncMock, account_service: AsyncMock
+) -> None:
+    token = await _token_for_password_reset(service, repository, account_service, AccountType.ADMIN)
+
+    current = await service.authenticate(
+        token, is_password_change_allowed=True, is_totp_setup_allowed=True
+    )
+
+    assert current.is_password_change_required is True

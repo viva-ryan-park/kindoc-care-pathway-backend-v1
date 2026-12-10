@@ -4,7 +4,7 @@ from fastapi import APIRouter, Cookie, Depends, Request, Response, status
 
 from app.auth_sessions.dependencies import (
     get_auth_session_service,
-    get_current_account,
+    get_current_account_before_password_change,
     get_current_account_before_totp_setup,
 )
 from app.auth_sessions.schemas import (
@@ -114,8 +114,8 @@ async def extend(
 async def logout(
     http_request: Request,
     response: Response,
-    # 2차 인증 등록 화면에서도 로그아웃할 수 있어야 한다.
-    current_account: Annotated[CurrentAccount, Depends(get_current_account_before_totp_setup)],
+    # 비밀번호 변경·2차 인증 등록 화면에서도 로그아웃할 수 있어야 한다.
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_before_password_change)],
     service: Annotated[AuthSessionService, Depends(get_auth_session_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ApiResponse[None]:
@@ -135,7 +135,8 @@ async def change_password(
     request: PasswordChangeRequest,
     http_request: Request,
     response: Response,
-    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    # 초기화된 계정과 2차 인증을 아직 등록하지 않은 관리자도 바꿀 수 있어야 한다.
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_before_password_change)],
     service: Annotated[AuthSessionService, Depends(get_auth_session_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ApiResponse[None]:
@@ -170,6 +171,7 @@ async def start_totp_setup(
     받은 비밀값과 그 번호를 2차 인증 등록 확정으로 보낸다.
 
     이미 등록했으면 409 TOTP_ALREADY_REGISTERED.
+    비밀번호를 바꿔야 하는 계정이면 403 PASSWORD_CHANGE_REQUIRED (비밀번호 변경이 먼저다).
     """
     # 비밀값이 브라우저·중간 캐시에 남지 않게 한다 (LG-04).
     response.headers["Cache-Control"] = "no-store"

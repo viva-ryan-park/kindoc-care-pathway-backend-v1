@@ -122,3 +122,14 @@ class CurrentPasswordMismatchError(BusinessRuleError):
 
     code = "CURRENT_PASSWORD_MISMATCH"
     message = "현재 비밀번호가 맞지 않습니다."
+
+
+class PasswordChangeRequiredError(ForbiddenError):
+    """비밀번호를 바꿔야 하는 계정이다 (초기화된 계정, PW-05).
+
+    비밀번호 변경과 로그아웃 말고는 아무 API 도 쓸 수 없다. 2차 인증 등록보다 먼저 한다.
+    화면은 이 코드를 받으면 비밀번호 변경 화면으로 보낸다.
+    """
+
+    code = "PASSWORD_CHANGE_REQUIRED"
+    message = "비밀번호를 먼저 바꿔 주세요."

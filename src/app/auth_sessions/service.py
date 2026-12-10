@@ -15,6 +15,7 @@ from app.auth_sessions.exceptions import (
     DuplicateSessionError,
     LoginFailedError,
     LoginLockedError,
+    PasswordChangeRequiredError,
     SessionExpiredError,
     SessionReplacedError,
     TotpAlreadyRegisteredError,
@@ -353,13 +354,20 @@ class AuthSessionService:
             raise
 
     async def authenticate(
-        self, access_token: str | None, *, is_totp_setup_allowed: bool = False
+        self,
+        access_token: str | None,
+        *,
+        is_password_change_allowed: bool = False,
+        is_totp_setup_allowed: bool = False,
     ) -> CurrentAccount:
         """요청마다 부른다. 토큰 서명·만료를 보고, 세션과 계정 상태를 DB 에서 다시 확인한다.
 
         로그아웃한 세션의 토큰은 만료 전이라도 거절한다 (SS-04).
-        2차 인증을 등록하지 않은 관리자는 TOTP_SETUP_REQUIRED 로 막는다 (LG-03).
-        is_totp_setup_allowed: 2차 인증 등록·로그아웃처럼 등록 전에도 써야 하는 API 만 True.
+        계정을 쓸 수 있게 하는 단계가 남았으면 그 단계를 먼저 하게 막는다. 순서는 비밀번호 변경
+        (PASSWORD_CHANGE_REQUIRED, PW-05) → 관리자 2차 인증 등록(TOTP_SETUP_REQUIRED, LG-03)이다.
+        is_password_change_allowed: 비밀번호 변경·로그아웃처럼 바꾸기 전에도 써야 하는 API 만 True.
+        is_totp_setup_allowed: 2차 인증 등록·비밀번호 변경·로그아웃처럼
+            등록 전에도 써야 하는 API 만 True.
         """
         if not access_token:
             raise UnauthenticatedError()
@@ -382,7 +390,10 @@ class AuthSessionService:
             account_type=session.account.account_type,
             center_id=session.account.center_id,
             is_totp_registered=session.account.totp_registered_at is not None,
+            is_password_change_required=session.account.password_change_required,
         )
+        if not is_password_change_allowed and current_account.is_password_change_required:
+            raise PasswordChangeRequiredError()
         if (
             not is_totp_setup_allowed
             and current_account.account_type == AccountType.ADMIN

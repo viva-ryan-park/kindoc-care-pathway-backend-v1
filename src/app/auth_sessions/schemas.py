@@ -75,6 +75,7 @@ class CurrentAccount(Schema):
     account_type: AccountType
     center_id: int | None
     is_totp_registered: bool
+    is_password_change_required: bool
 
 
 @dataclass(frozen=True)

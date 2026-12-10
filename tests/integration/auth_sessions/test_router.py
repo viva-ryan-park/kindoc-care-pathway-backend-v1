@@ -830,3 +830,52 @@ async def test_change_password_without_login_returns_unauthenticated(client: Asy
     )
 
     assert (response.status_code, _error_code(response)) == (401, "UNAUTHENTICATED")
+
+
+async def _login_password_reset_account(
+    client: AsyncClient, account_type: AccountType = AccountType.USER
+) -> tuple[Account, dict[str, str]]:
+    """비밀번호가 초기화되어 바꿔야 하는 계정으로 로그인한다."""
+    account = await create_account(account_type=account_type)
+    await Account.filter(id=account.id).update(password_change_required=True)
+    await PasswordHistory.create(account=account, password_hash=account.password_hash)
+    return account, _bearer(await _login(client, account.email))
+
+
+async def test_password_change_required_blocks_other_apis_until_changed(
+    client: AsyncClient,
+) -> None:
+    account, headers = await _login_password_reset_account(client)
+
+    me = await client.get(_ME_URL, headers=headers)
+    setup = await client.post(_TOTP_SETUP_URL, headers=headers)
+    changed = await _change_password(client, headers, PASSWORD, _NEW_PASSWORD)
+    login = await client.post(_LOGIN_URL, json={"email": account.email, "password": _NEW_PASSWORD})
+    after = await client.get(_ME_URL, headers=_bearer(login))
+
+    assert (me.status_code, _error_code(me)) == (403, "PASSWORD_CHANGE_REQUIRED")
+    assert (setup.status_code, _error_code(setup)) == (403, "PASSWORD_CHANGE_REQUIRED")
+    assert changed.status_code == 200
+    assert after.status_code == 200
+
+
+async def test_password_change_required_can_logout(client: AsyncClient) -> None:
+    _, headers = await _login_password_reset_account(client)
+
+    response = await client.post(_LOGOUT_URL, headers=headers)
+
+    assert response.status_code == 200
+
+
+async def test_admin_reset_without_totp_changes_password_then_registers_totp(
+    client: AsyncClient,
+) -> None:
+    account, headers = await _login_password_reset_account(client, AccountType.ADMIN)
+
+    before = await client.get(_ME_URL, headers=headers)
+    await _change_password(client, headers, PASSWORD, _NEW_PASSWORD)
+    login = await client.post(_LOGIN_URL, json={"email": account.email, "password": _NEW_PASSWORD})
+    after = await client.get(_ME_URL, headers=_bearer(login))
+
+    assert _error_code(before) == "PASSWORD_CHANGE_REQUIRED"
+    assert _error_code(after) == "TOTP_SETUP_REQUIRED"
