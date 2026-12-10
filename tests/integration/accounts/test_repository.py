@@ -8,8 +8,8 @@ from tortoise.exceptions import IntegrityError
 from tortoise.transactions import in_transaction
 
 from app.accounts.repository import AccountRepository
-from app.accounts.schemas import AccountCreateData
-from app.db.models import PasswordHistory
+from app.accounts.schemas import AccountCreateData, TotpRegistrationData
+from app.db.models import Account, PasswordHistory
 from app.enums.accounts import AccountStatus, AccountType
 from tests.factories.accounts import PASSWORD_HASH, create_account
 
@@ -79,3 +79,26 @@ async def test_get_account_for_update_in_transaction_returns_account(
     assert locked is not None
     assert locked.id == account.id
     assert missing is None
+
+
+async def test_update_totp_registration_only_once_per_account(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account()
+    registered_at = datetime.now(UTC)
+
+    def _registration(encrypted: str, used_step: int) -> TotpRegistrationData:
+        return TotpRegistrationData(
+            account_id=account.id,
+            totp_secret_encrypted=encrypted,
+            registered_at=registered_at,
+            used_step=used_step,
+        )
+
+    first = await repository.update_totp_registration(_registration("first", 100))
+    second = await repository.update_totp_registration(_registration("second", 200))
+
+    assert (first, second) == (True, False)
+    saved = await Account.get(id=account.id)
+    assert (saved.totp_secret_encrypted, saved.totp_last_used_step) == ("first", 100)
+    assert saved.totp_registered_at is not None

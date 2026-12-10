@@ -33,6 +33,28 @@ class TokenResponse(Schema):
     session_expires_at: KstDatetime = Field(description="로그인 세션이 끝나는 시각")
 
 
+# 2차 인증 비밀값 모양: base32 160비트 (lib/totp.generate_totp_secret).
+# 이름에 secret 을 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
+_BASE32_160_BIT_PATTERN = r"^[A-Z2-7]{32}$"
+_TOTP_CODE_PATTERN = r"^[0-9]{6}$"
+
+
+class TotpSetupResponse(Schema):
+    """등록할 때 한 번만 보여 준다. 서버는 이 값을 저장하지 않는다 (LG-04)."""
+
+    secret: str = Field(description="2차 인증 비밀값. QR 코드를 못 찍을 때 앱에 직접 입력한다")
+    otpauth_uri: str = Field(
+        description="OTP 앱 등록 주소 (otpauth://). 화면은 이 값으로 QR 코드를 그린다"
+    )
+
+
+class TotpConfirmRequest(RequestSchema):
+    secret: str = Field(
+        pattern=_BASE32_160_BIT_PATTERN, description="2차 인증 등록 준비에서 받은 비밀값 그대로"
+    )
+    code: str = Field(pattern=_TOTP_CODE_PATTERN, description="OTP 앱에 표시된 6자리 번호")
+
+
 class CurrentAccount(Schema):
     """요청을 보낸 로그인 사용자. 값은 토큰이 아니라 요청 때 DB 에서 읽은 것이다."""
 
@@ -40,6 +62,7 @@ class CurrentAccount(Schema):
     session_id: int
     account_type: AccountType
     center_id: int | None
+    is_totp_registered: bool
 
 
 @dataclass(frozen=True)

@@ -1,6 +1,11 @@
 from datetime import datetime
 
-from app.core.exceptions import ConflictError, ForbiddenError, UnauthorizedError
+from app.core.exceptions import (
+    BusinessRuleError,
+    ConflictError,
+    ForbiddenError,
+    UnauthorizedError,
+)
 from app.lib.timezones import to_kst
 
 
@@ -65,3 +70,28 @@ class LoginLockedError(ForbiddenError):
         super().__init__(
             details=[{"locked_until": to_kst(locked_until).isoformat(timespec="seconds")}]
         )
+
+
+class TotpSetupRequiredError(ForbiddenError):
+    """2차 인증을 등록하지 않은 관리자다 (LG-03).
+
+    등록(2차 인증 등록 준비·확정)과 로그아웃 말고는 아무 API 도 쓸 수 없다.
+    화면은 이 코드를 받으면 2차 인증 등록 화면으로 보낸다.
+    """
+
+    code = "TOTP_SETUP_REQUIRED"
+    message = "2차 인증을 먼저 등록해 주세요."
+
+
+class TotpAlreadyRegisteredError(ConflictError):
+    """이미 2차 인증을 등록했다. 다시 등록하려면 다른 관리자가 재설정해야 한다 (LG-05)."""
+
+    code = "TOTP_ALREADY_REGISTERED"
+    message = "이미 2차 인증을 등록했습니다. 다시 등록하려면 관리자에게 문의해 주세요."
+
+
+class TotpConfirmFailedError(BusinessRuleError):
+    """등록하려는 비밀값으로 만든 번호와 입력한 번호가 맞지 않다. 등록하지 않았다."""
+
+    code = "TOTP_CONFIRM_FAILED"
+    message = "인증 번호가 맞지 않습니다. 앱에 표시된 번호를 다시 입력해 주세요."

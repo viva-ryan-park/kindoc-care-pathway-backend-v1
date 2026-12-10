@@ -17,6 +17,8 @@ class AuditEvent(StrEnum):
     # 이름에 token 을 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
     REFRESH_FAILED = "REFRESH_FAILED"
     ACCOUNT_CREATED = "ACCOUNT_CREATED"
+    # 본인이 2차 인증을 등록했다 (LG-03).
+    TOTP_REGISTERED = "TOTP_REGISTERED"
 
 
 class AuditReason(StrEnum):

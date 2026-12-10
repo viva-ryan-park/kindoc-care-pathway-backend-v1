@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from app.accounts.schemas import AccountCreateData
+from app.accounts.schemas import AccountCreateData, TotpRegistrationData
 from app.db.models import Account, PasswordHistory
 
 
@@ -34,3 +34,17 @@ class AccountRepository:
 
     async def update_last_login_at(self, account_id: int, logged_in_at: datetime) -> None:
         await Account.filter(id=account_id).update(last_login_at=logged_in_at)
+
+    async def update_totp_registration(self, data: TotpRegistrationData) -> bool:
+        """2차 인증을 아직 등록하지 않은 계정에만 넣는다. 넣었으면 True.
+
+        조건을 같은 UPDATE 에 걸어, 동시에 온 두 등록 중 하나만 들어가게 한다.
+        """
+        updated_count = await Account.filter(
+            id=data.account_id, totp_registered_at__isnull=True
+        ).update(
+            totp_secret_encrypted=data.totp_secret_encrypted,
+            totp_registered_at=data.registered_at,
+            totp_last_used_step=data.used_step,
+        )
+        return updated_count > 0

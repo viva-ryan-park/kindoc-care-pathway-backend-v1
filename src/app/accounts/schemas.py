@@ -42,6 +42,17 @@ class AccountResponse(Schema):
 
 
 @dataclass(frozen=True)
+class TotpRegistrationData:
+    """service → repository 전달용. 비밀값은 암호화한 값만 담는다 (LG-04)."""
+
+    account_id: int
+    totp_secret_encrypted: str
+    registered_at: datetime
+    # 등록할 때 확인한 번호의 시간 구간. 그 번호로 바로 로그인하지 못하게 한다.
+    used_step: int
+
+
+@dataclass(frozen=True)
 class AccountCreateData:
     """service → repository 전달용."""
 

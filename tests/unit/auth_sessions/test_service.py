@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
+import pyotp
 import pytest
 from pydantic import SecretStr
 from pytest_mock import MockerFixture
@@ -19,17 +20,22 @@ from app.auth_sessions.exceptions import (
     LoginLockedError,
     SessionExpiredError,
     SessionReplacedError,
+    TotpAlreadyRegisteredError,
+    TotpConfirmFailedError,
+    TotpSetupRequiredError,
     UnauthenticatedError,
 )
 from app.auth_sessions.repository import AuthSessionRepository
-from app.auth_sessions.schemas import ClientInfo, CurrentAccount, LoginRequest
+from app.auth_sessions.schemas import ClientInfo, CurrentAccount, LoginRequest, TotpConfirmRequest
 from app.auth_sessions.service import AuthSessionService
 from app.core.config import Settings
 from app.db.models import LoginLock
 from app.enums.accounts import AccountStatus, AccountType
 from app.enums.audit_logs import AuditEvent, AuditReason
 from app.enums.auth_sessions import LoginLockScope, SessionRevokeReason
+from app.lib.encryption import decrypt_text
 from app.lib.tokens import decode_access_token, hash_token
+from app.lib.totp import generate_totp_secret
 from tests.factories.accounts import PASSWORD, build_account
 from tests.factories.auth_sessions import build_auth_session
 
@@ -90,6 +96,18 @@ def _recorded(audit_service: AsyncMock) -> list[tuple[AuditEvent, AuditReason | 
     return [
         (call.args[0].event, call.args[0].reason) for call in audit_service.record.await_args_list
     ]
+
+
+def _current(
+    account_type: AccountType = AccountType.USER, *, is_totp_registered: bool = False
+) -> CurrentAccount:
+    return CurrentAccount(
+        account_id=7,
+        session_id=3,
+        account_type=account_type,
+        center_id=1 if account_type == AccountType.USER else None,
+        is_totp_registered=is_totp_registered,
+    )
 
 
 def _account_response(status: AccountStatus = AccountStatus.ACTIVE) -> AccountResponse:
@@ -394,7 +412,11 @@ async def test_authenticate_valid_token_returns_account_from_db(
     current = await service.authenticate(tokens.response.access_token)
 
     assert current == CurrentAccount(
-        account_id=7, session_id=3, account_type=AccountType.USER, center_id=11
+        account_id=7,
+        session_id=3,
+        account_type=AccountType.USER,
+        center_id=11,
+        is_totp_registered=False,
     )
 
 
@@ -430,7 +452,7 @@ async def test_authenticate_unusable_session_raises_unauthenticated(
 async def test_logout_revokes_current_session(
     service: AuthSessionService, repository: AsyncMock
 ) -> None:
-    current = CurrentAccount(account_id=7, session_id=3, account_type=AccountType.USER, center_id=1)
+    current = _current()
 
     await service.logout(current, _CLIENT)
 
@@ -587,7 +609,7 @@ async def test_extend_records_extension_but_refresh_does_not(
 async def test_logout_records_self_action(
     service: AuthSessionService, audit_service: AsyncMock
 ) -> None:
-    current = CurrentAccount(account_id=7, session_id=3, account_type=AccountType.USER, center_id=1)
+    current = _current()
 
     await service.logout(current, _CLIENT)
 
@@ -597,3 +619,160 @@ async def test_logout_records_self_action(
         7,
         7,
     )
+
+
+async def _token_for(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    account_type: AccountType,
+    *,
+    is_totp_registered: bool,
+) -> str:
+    """로그인해 액세스 토큰을 받고, 요청 때 읽을 세션을 그 계정으로 맞춘다."""
+    account = build_account(id=7, account_type=account_type, center_id=None)
+    if is_totp_registered:
+        account.totp_registered_at = datetime.now(UTC)
+    account_service.verify_credentials.return_value = AccountResponse.model_validate(account)
+    repository.create_auth_session.return_value = build_auth_session(account, id=3)
+    tokens = await service.login(LoginRequest(email="user@example.com", password=PASSWORD), _CLIENT)
+    repository.get_auth_session_with_account.return_value = build_auth_session(account, id=3)
+    return tokens.response.access_token
+
+
+async def test_authenticate_admin_without_totp_raises_totp_setup_required(
+    service: AuthSessionService, repository: AsyncMock, account_service: AsyncMock
+) -> None:
+    token = await _token_for(
+        service, repository, account_service, AccountType.ADMIN, is_totp_registered=False
+    )
+
+    with pytest.raises(TotpSetupRequiredError):
+        await service.authenticate(token)
+
+
+async def test_authenticate_admin_without_totp_on_setup_api_returns_account(
+    service: AuthSessionService, repository: AsyncMock, account_service: AsyncMock
+) -> None:
+    token = await _token_for(
+        service, repository, account_service, AccountType.ADMIN, is_totp_registered=False
+    )
+
+    current = await service.authenticate(token, is_totp_setup_allowed=True)
+
+    assert (current.account_type, current.is_totp_registered) == (AccountType.ADMIN, False)
+
+
+@pytest.mark.parametrize(
+    ("account_type", "is_totp_registered"),
+    [(AccountType.ADMIN, True), (AccountType.USER, False), (AccountType.USER, True)],
+)
+async def test_authenticate_registered_admin_or_user_returns_account(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    account_type: AccountType,
+    is_totp_registered: bool,
+) -> None:
+    # 병원 담당자는 2차 인증이 선택이다 (LG-03)
+    token = await _token_for(
+        service, repository, account_service, account_type, is_totp_registered=is_totp_registered
+    )
+
+    current = await service.authenticate(token)
+
+    assert current.is_totp_registered is is_totp_registered
+
+
+async def test_start_totp_setup_returns_new_secret_and_uri_without_saving(
+    service: AuthSessionService, account_service: AsyncMock
+) -> None:
+    account_service.get_account.return_value = _account_response()
+
+    first = await service.start_totp_setup(_current(AccountType.ADMIN))
+    second = await service.start_totp_setup(_current(AccountType.ADMIN))
+
+    assert first.secret != second.secret
+    assert first.otpauth_uri.startswith("otpauth://totp/")
+    assert first.secret in first.otpauth_uri
+    account_service.register_totp.assert_not_awaited()
+
+
+async def test_start_totp_setup_already_registered_raises_conflict(
+    service: AuthSessionService,
+) -> None:
+    with pytest.raises(TotpAlreadyRegisteredError):
+        await service.start_totp_setup(_current(is_totp_registered=True))
+
+
+async def test_confirm_totp_valid_code_saves_encrypted_secret_and_records(
+    service: AuthSessionService, account_service: AsyncMock, audit_service: AsyncMock
+) -> None:
+    account_service.register_totp.return_value = True
+    secret = generate_totp_secret()
+    now = datetime.now(UTC)
+
+    await service.confirm_totp(
+        _current(AccountType.ADMIN),
+        TotpConfirmRequest(secret=secret, code=pyotp.TOTP(secret).at(now)),
+        _CLIENT,
+    )
+
+    data = account_service.register_totp.await_args.args[0]
+    assert data.account_id == 7
+    assert data.totp_secret_encrypted != secret
+    assert decrypt_text(data.totp_secret_encrypted, _TOTP_KEY) == secret
+    assert data.used_step == pyotp.TOTP(secret).timecode(now)
+    entry = audit_service.record.await_args.args[0]
+    assert (entry.event, entry.actor_account_id, entry.target_account_id) == (
+        AuditEvent.TOTP_REGISTERED,
+        7,
+        7,
+    )
+
+
+async def test_confirm_totp_wrong_code_raises_and_saves_nothing(
+    service: AuthSessionService, account_service: AsyncMock, audit_service: AsyncMock
+) -> None:
+    secret = generate_totp_secret()
+    wrong_code = pyotp.TOTP(secret).at(datetime.now(UTC) - timedelta(minutes=5))
+
+    with pytest.raises(TotpConfirmFailedError):
+        await service.confirm_totp(
+            _current(AccountType.ADMIN), TotpConfirmRequest(secret=secret, code=wrong_code), _CLIENT
+        )
+
+    account_service.register_totp.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+async def test_confirm_totp_already_registered_raises_conflict(
+    service: AuthSessionService, account_service: AsyncMock
+) -> None:
+    secret = generate_totp_secret()
+
+    with pytest.raises(TotpAlreadyRegisteredError):
+        await service.confirm_totp(
+            _current(is_totp_registered=True),
+            TotpConfirmRequest(secret=secret, code=pyotp.TOTP(secret).now()),
+            _CLIENT,
+        )
+
+    account_service.register_totp.assert_not_awaited()
+
+
+async def test_confirm_totp_registered_concurrently_raises_conflict_without_record(
+    service: AuthSessionService, account_service: AsyncMock, audit_service: AsyncMock
+) -> None:
+    # 같은 계정의 다른 등록이 먼저 들어가 조건부 저장이 아무것도 바꾸지 않았다
+    account_service.register_totp.return_value = False
+    secret = generate_totp_secret()
+
+    with pytest.raises(TotpAlreadyRegisteredError):
+        await service.confirm_totp(
+            _current(AccountType.ADMIN),
+            TotpConfirmRequest(secret=secret, code=pyotp.TOTP(secret).now()),
+            _CLIENT,
+        )
+
+    audit_service.record.assert_not_awaited()

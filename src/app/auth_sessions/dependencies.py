@@ -36,5 +36,19 @@ async def get_current_account(
     """로그인 사용자. 로그인이 필요한 모든 API 가 이 의존성을 쓴다 (규약 §15).
 
     토큰이 없거나 맞지 않으면 401 UNAUTHENTICATED.
+    2차 인증을 등록하지 않은 관리자면 403 TOTP_SETUP_REQUIRED.
     """
     return await service.authenticate(credentials.credentials if credentials else None)
+
+
+async def get_current_account_before_totp_setup(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    service: Annotated[AuthSessionService, Depends(get_auth_session_service)],
+) -> CurrentAccount:
+    """2차 인증을 등록하기 전에도 써야 하는 API(2차 인증 등록, 로그아웃)만 쓴다.
+
+    get_current_account 와 같고, 2차 인증을 등록하지 않은 관리자도 통과시킨다.
+    """
+    return await service.authenticate(
+        credentials.credentials if credentials else None, is_totp_setup_allowed=True
+    )

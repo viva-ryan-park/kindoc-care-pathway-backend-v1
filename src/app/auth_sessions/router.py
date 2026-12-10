@@ -2,13 +2,18 @@ from typing import Annotated
 
 from fastapi import APIRouter, Cookie, Depends, Request, Response, status
 
-from app.auth_sessions.dependencies import get_auth_session_service, get_current_account
+from app.auth_sessions.dependencies import (
+    get_auth_session_service,
+    get_current_account_before_totp_setup,
+)
 from app.auth_sessions.schemas import (
     ClientInfo,
     CurrentAccount,
     IssuedTokens,
     LoginRequest,
     TokenResponse,
+    TotpConfirmRequest,
+    TotpSetupResponse,
 )
 from app.auth_sessions.service import AuthSessionService
 from app.core.config import Settings, get_settings
@@ -107,7 +112,8 @@ async def extend(
 async def logout(
     http_request: Request,
     response: Response,
-    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    # 2차 인증 등록 화면에서도 로그아웃할 수 있어야 한다.
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_before_totp_setup)],
     service: Annotated[AuthSessionService, Depends(get_auth_session_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ApiResponse[None]:
@@ -120,6 +126,50 @@ async def logout(
         httponly=True,
         samesite="strict",
     )
+    return ok(None)
+
+
+@router.post(
+    "/totp/setup",
+    response_model=ApiResponse[TotpSetupResponse],
+    status_code=status.HTTP_200_OK,
+    summary="2차 인증 등록 준비",
+)
+async def start_totp_setup(
+    response: Response,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_before_totp_setup)],
+    service: Annotated[AuthSessionService, Depends(get_auth_session_service)],
+) -> ApiResponse[TotpSetupResponse]:
+    """새 비밀값과 OTP 앱 등록 주소를 준다. 서버는 아직 아무것도 저장하지 않는다.
+
+    화면은 등록 주소로 QR 코드를 보여 주고, 사용자가 앱에 표시된 번호를 입력하면
+    받은 비밀값과 그 번호를 2차 인증 등록 확정으로 보낸다.
+
+    이미 등록했으면 409 TOTP_ALREADY_REGISTERED.
+    """
+    # 비밀값이 브라우저·중간 캐시에 남지 않게 한다 (LG-04).
+    response.headers["Cache-Control"] = "no-store"
+    return ok(await service.start_totp_setup(current_account))
+
+
+@router.post(
+    "/totp/confirm",
+    response_model=ApiResponse[None],
+    status_code=status.HTTP_200_OK,
+    summary="2차 인증 등록 확정",
+)
+async def confirm_totp(
+    request: TotpConfirmRequest,
+    http_request: Request,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_before_totp_setup)],
+    service: Annotated[AuthSessionService, Depends(get_auth_session_service)],
+) -> ApiResponse[None]:
+    """번호가 맞으면 2차 인증을 등록한다. 다음 로그인부터 번호를 함께 입력한다.
+
+    번호가 맞지 않으면 422 TOTP_CONFIRM_FAILED (저장하지 않는다).
+    이미 등록했으면 409 TOTP_ALREADY_REGISTERED.
+    """
+    await service.confirm_totp(current_account, request, _client_info(http_request))
     return ok(None)
 
 

@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -16,7 +17,7 @@ from app.accounts.exceptions import (
     PasswordPolicyViolationError,
 )
 from app.accounts.repository import AccountRepository
-from app.accounts.schemas import AccountCreateRequest
+from app.accounts.schemas import AccountCreateRequest, TotpRegistrationData
 from app.accounts.service import AccountService
 from app.audit_logs.service import AuditLogService
 from app.enums.accounts import AccountType
@@ -183,3 +184,20 @@ async def test_create_account_records_account_created(
     entry = audit_service.record.await_args.args[0]
     assert (entry.event, entry.reason) == (AuditEvent.ACCOUNT_CREATED, reason)
     assert (entry.actor_account_id, entry.target_account_id) == (actor_account_id, 7)
+
+
+async def test_register_totp_passes_data_and_returns_result(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.update_totp_registration.return_value = True
+    data = TotpRegistrationData(
+        account_id=7,
+        totp_secret_encrypted="encrypted",  # pragma: allowlist secret (테스트 전용 값)
+        registered_at=datetime.now(UTC),
+        used_step=1,
+    )
+
+    is_registered = await service.register_totp(data)
+
+    assert is_registered is True
+    repository.update_totp_registration.assert_awaited_once_with(data)

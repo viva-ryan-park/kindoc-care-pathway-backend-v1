@@ -4,11 +4,13 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pyotp
+import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
 
 from app.db.models import Account, AuditLog, AuthSession, LoginFailure, LoginLock
-from app.enums.accounts import AccountStatus
+from app.enums.accounts import AccountStatus, AccountType
 from app.enums.audit_logs import AuditEvent, AuditReason
 from app.enums.auth_sessions import SessionRevokeReason
 from tests.factories.accounts import PASSWORD, WEAK_PASSWORD, create_account
@@ -18,6 +20,8 @@ _REFRESH_URL = "/api/v1/auth/refresh"
 _LOGOUT_URL = "/api/v1/auth/logout"
 _EXTEND_URL = "/api/v1/auth/extend"
 _ME_URL = "/api/v1/me"
+_TOTP_SETUP_URL = "/api/v1/auth/totp/setup"
+_TOTP_CONFIRM_URL = "/api/v1/auth/totp/confirm"
 _COOKIE = "pathway_refresh_token"
 
 
@@ -469,3 +473,151 @@ async def test_login_duplicate_session_rejection_is_recorded(client: AsyncClient
     last = await AuditLog.all().order_by("-id").first()
     assert last is not None
     assert (last.event, last.reason) == (AuditEvent.LOGIN_REJECTED, AuditReason.DUPLICATE_SESSION)
+
+
+async def _login_admin(client: AsyncClient) -> dict[str, str]:
+    account = await create_account(account_type=AccountType.ADMIN)
+    return _bearer(await _login(client, account.email))
+
+
+async def test_admin_without_totp_is_blocked_until_registered(client: AsyncClient) -> None:
+    headers = await _login_admin(client)
+
+    blocked = await client.get(_ME_URL, headers=headers)
+    setup = await client.post(_TOTP_SETUP_URL, headers=headers)
+    secret = _data(setup.json())["secret"]
+    confirm = await client.post(
+        _TOTP_CONFIRM_URL,
+        headers=headers,
+        json={"secret": secret, "code": pyotp.TOTP(secret).now()},
+    )
+    allowed = await client.get(_ME_URL, headers=headers)
+
+    assert (blocked.status_code, _error_code(blocked)) == (403, "TOTP_SETUP_REQUIRED")
+    assert setup.status_code == 200
+    assert setup.headers["cache-control"] == "no-store"
+    assert confirm.status_code == 200
+    assert allowed.status_code == 200
+
+
+async def test_totp_setup_returns_uri_with_account_and_saves_nothing(
+    client: AsyncClient,
+) -> None:
+    headers = await _login_admin(client)
+
+    response = await client.post(_TOTP_SETUP_URL, headers=headers)
+
+    data = _data(response.json())
+    assert data["otpauth_uri"].startswith("otpauth://totp/Kindoc%20Care%20Pathway:")
+    assert f"secret={data['secret']}" in data["otpauth_uri"]
+    account = await Account.get(account_type=AccountType.ADMIN)
+    assert account.totp_secret_encrypted is None
+    assert account.totp_registered_at is None
+
+
+async def test_totp_confirm_saves_encrypted_secret_and_records(client: AsyncClient) -> None:
+    headers = await _login_admin(client)
+    secret = _data((await client.post(_TOTP_SETUP_URL, headers=headers)).json())["secret"]
+
+    await client.post(
+        _TOTP_CONFIRM_URL,
+        headers=headers,
+        json={"secret": secret, "code": pyotp.TOTP(secret).now()},
+    )
+
+    account = await Account.get(account_type=AccountType.ADMIN)
+    assert account.totp_secret_encrypted is not None
+    assert secret not in account.totp_secret_encrypted
+    assert account.totp_registered_at is not None
+    assert account.totp_last_used_step is not None
+    last = await AuditLog.all().order_by("-id").first()
+    assert last is not None
+    assert (last.event, last.actor_account_id, last.target_account_id) == (
+        AuditEvent.TOTP_REGISTERED,
+        account.id,
+        account.id,
+    )
+
+
+async def test_totp_confirm_wrong_code_returns_422_and_saves_nothing(
+    client: AsyncClient,
+) -> None:
+    headers = await _login_admin(client)
+    secret = _data((await client.post(_TOTP_SETUP_URL, headers=headers)).json())["secret"]
+    wrong_code = pyotp.TOTP(secret).at(datetime.now(UTC) - timedelta(minutes=5))
+
+    response = await client.post(
+        _TOTP_CONFIRM_URL, headers=headers, json={"secret": secret, "code": wrong_code}
+    )
+
+    assert (response.status_code, _error_code(response)) == (422, "TOTP_CONFIRM_FAILED")
+    account = await Account.get(account_type=AccountType.ADMIN)
+    assert account.totp_registered_at is None
+
+
+async def test_totp_setup_and_confirm_after_registration_return_conflict(
+    client: AsyncClient,
+) -> None:
+    headers = await _login_admin(client)
+    secret = _data((await client.post(_TOTP_SETUP_URL, headers=headers)).json())["secret"]
+    await client.post(
+        _TOTP_CONFIRM_URL,
+        headers=headers,
+        json={"secret": secret, "code": pyotp.TOTP(secret).now()},
+    )
+    other_secret = pyotp.random_base32(length=32)
+
+    setup = await client.post(_TOTP_SETUP_URL, headers=headers)
+    confirm = await client.post(
+        _TOTP_CONFIRM_URL,
+        headers=headers,
+        json={"secret": other_secret, "code": pyotp.TOTP(other_secret).now()},
+    )
+
+    assert (setup.status_code, _error_code(setup)) == (409, "TOTP_ALREADY_REGISTERED")
+    assert (confirm.status_code, _error_code(confirm)) == (409, "TOTP_ALREADY_REGISTERED")
+    account = await Account.get(account_type=AccountType.ADMIN)
+    assert account.totp_last_used_step is not None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"secret": "short", "code": "123456"},  # pragma: allowlist secret (모양이 틀린 값)
+        {"secret": "a" * 32, "code": "123456"},
+        {"secret": "A" * 32, "code": "12345"},
+        {"secret": "A" * 32, "code": "12345a"},
+    ],
+)
+async def test_totp_confirm_malformed_body_returns_validation_error(
+    client: AsyncClient, body: dict[str, str]
+) -> None:
+    headers = await _login_admin(client)
+
+    response = await client.post(_TOTP_CONFIRM_URL, headers=headers, json=body)
+
+    assert (response.status_code, _error_code(response)) == (400, "VALIDATION_ERROR")
+
+
+async def test_admin_without_totp_can_logout(client: AsyncClient) -> None:
+    headers = await _login_admin(client)
+
+    response = await client.post(_LOGOUT_URL, headers=headers)
+
+    assert response.status_code == 200
+
+
+async def test_user_without_totp_is_not_blocked(client: AsyncClient) -> None:
+    # 병원 담당자는 2차 인증이 선택이다 (LG-03)
+    account = await create_account()
+    headers = _bearer(await _login(client, account.email))
+
+    response = await client.get(_ME_URL, headers=headers)
+
+    assert response.status_code == 200
+
+
+async def test_totp_setup_without_login_returns_unauthenticated(client: AsyncClient) -> None:
+    response = await client.post(_TOTP_SETUP_URL)
+
+    assert (response.status_code, _error_code(response)) == (401, "UNAUTHENTICATED")

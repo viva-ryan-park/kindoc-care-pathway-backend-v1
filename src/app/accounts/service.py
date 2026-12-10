@@ -12,7 +12,12 @@ from app.accounts.exceptions import (
     PasswordPolicyViolationError,
 )
 from app.accounts.repository import AccountRepository
-from app.accounts.schemas import AccountCreateData, AccountCreateRequest, AccountResponse
+from app.accounts.schemas import (
+    AccountCreateData,
+    AccountCreateRequest,
+    AccountResponse,
+    TotpRegistrationData,
+)
 from app.audit_logs.schemas import AuditEntry
 from app.audit_logs.service import AuditLogService
 from app.enums.accounts import AccountType
@@ -110,3 +115,10 @@ class AccountService:
 
     async def record_login(self, account_id: int, logged_in_at: datetime) -> None:
         await self.repository.update_last_login_at(account_id, logged_in_at)
+
+    async def register_totp(self, data: TotpRegistrationData) -> bool:
+        """2차 인증 비밀값을 넣는다. 이미 등록한 계정이면 넣지 않고 False.
+
+        바꾸거나 지우는 것은 다른 관리자의 재설정으로만 한다 (LG-05).
+        """
+        return await self.repository.update_totp_registration(data)

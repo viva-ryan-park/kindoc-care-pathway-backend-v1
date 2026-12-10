@@ -5,7 +5,7 @@ from typing import NoReturn
 
 from tortoise.transactions import in_transaction
 
-from app.accounts.schemas import AccountResponse
+from app.accounts.schemas import AccountResponse, TotpRegistrationData
 from app.accounts.service import AccountService
 from app.audit_logs.schemas import AuditEntry
 from app.audit_logs.service import AuditLogService
@@ -16,6 +16,9 @@ from app.auth_sessions.exceptions import (
     LoginLockedError,
     SessionExpiredError,
     SessionReplacedError,
+    TotpAlreadyRegisteredError,
+    TotpConfirmFailedError,
+    TotpSetupRequiredError,
     UnauthenticatedError,
 )
 from app.auth_sessions.repository import AuthSessionRepository
@@ -28,12 +31,15 @@ from app.auth_sessions.schemas import (
     LoginLockCreateData,
     LoginRequest,
     TokenResponse,
+    TotpConfirmRequest,
+    TotpSetupResponse,
 )
 from app.core.config import Settings
 from app.db.models import AuthSession
-from app.enums.accounts import AccountStatus
+from app.enums.accounts import AccountStatus, AccountType
 from app.enums.audit_logs import AuditEvent, AuditReason
 from app.enums.auth_sessions import LoginLockScope, SessionRevokeReason
+from app.lib.encryption import encrypt_text
 from app.lib.tokens import (
     AccessTokenClaims,
     InvalidTokenError,
@@ -42,6 +48,7 @@ from app.lib.tokens import (
     generate_refresh_token,
     hash_token,
 )
+from app.lib.totp import build_totp_uri, generate_totp_secret, verify_totp_code
 
 
 class AuthSessionService:
@@ -201,10 +208,61 @@ class AuthSessionService:
                 is_self_action=True,
             )
 
-    async def authenticate(self, access_token: str | None) -> CurrentAccount:
+    async def start_totp_setup(self, current_account: CurrentAccount) -> TotpSetupResponse:
+        """새 2차 인증 비밀값과 등록 주소를 준다. 아무것도 저장하지 않는다.
+
+        사용자가 앱에 등록하고 번호를 입력하면 confirm_totp 로 비밀값과 번호를 함께 받는다.
+        서버가 등록 중인 상태를 들고 있지 않게 한다.
+        """
+        if current_account.is_totp_registered:
+            raise TotpAlreadyRegisteredError()
+        account = await self.account_service.get_account(current_account.account_id)
+        secret = generate_totp_secret()
+        return TotpSetupResponse(
+            secret=secret,
+            otpauth_uri=build_totp_uri(secret, account.email, self.settings.totp_issuer),
+        )
+
+    async def confirm_totp(
+        self, current_account: CurrentAccount, request: TotpConfirmRequest, client: ClientInfo
+    ) -> None:
+        """번호가 그 비밀값으로 만든 것이면 비밀값을 암호화해 저장한다 (LG-03, LG-04).
+
+        번호가 맞아야 저장하므로, 사용자가 앱에 제대로 등록했는지 확인한 뒤에만 켜진다.
+        """
+        if current_account.is_totp_registered:
+            raise TotpAlreadyRegisteredError()
+        now = datetime.now(UTC)
+        used_step = verify_totp_code(request.secret, request.code, now, None)
+        if used_step is None:
+            raise TotpConfirmFailedError()
+        data = TotpRegistrationData(
+            account_id=current_account.account_id,
+            totp_secret_encrypted=encrypt_text(
+                request.secret, self.settings.totp_encryption_key.get_secret_value()
+            ),
+            registered_at=now,
+            used_step=used_step,
+        )
+        async with in_transaction():
+            # 같은 계정의 등록이 동시에 오면 먼저 들어간 하나만 저장된다.
+            if not await self.account_service.register_totp(data):
+                raise TotpAlreadyRegisteredError()
+            await self._record(
+                AuditEvent.TOTP_REGISTERED,
+                client,
+                account_id=current_account.account_id,
+                is_self_action=True,
+            )
+
+    async def authenticate(
+        self, access_token: str | None, *, is_totp_setup_allowed: bool = False
+    ) -> CurrentAccount:
         """요청마다 부른다. 토큰 서명·만료를 보고, 세션과 계정 상태를 DB 에서 다시 확인한다.
 
         로그아웃한 세션의 토큰은 만료 전이라도 거절한다 (SS-04).
+        2차 인증을 등록하지 않은 관리자는 TOTP_SETUP_REQUIRED 로 막는다 (LG-03).
+        is_totp_setup_allowed: 2차 인증 등록·로그아웃처럼 등록 전에도 써야 하는 API 만 True.
         """
         if not access_token:
             raise UnauthenticatedError()
@@ -221,12 +279,20 @@ class AuthSessionService:
             or session.account.status != AccountStatus.ACTIVE
         ):
             raise UnauthenticatedError()
-        return CurrentAccount(
+        current_account = CurrentAccount(
             account_id=session.account.id,
             session_id=session.id,
             account_type=session.account.account_type,
             center_id=session.account.center_id,
+            is_totp_registered=session.account.totp_registered_at is not None,
         )
+        if (
+            not is_totp_setup_allowed
+            and current_account.account_type == AccountType.ADMIN
+            and not current_account.is_totp_registered
+        ):
+            raise TotpSetupRequiredError()
+        return current_account
 
     async def _record_login_failure(
         self, email: str, client: ClientInfo, now: datetime
