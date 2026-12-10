@@ -17,7 +17,7 @@ from app.accounts.exceptions import (
     PasswordPolicyViolationError,
 )
 from app.accounts.repository import AccountRepository
-from app.accounts.schemas import AccountCreateRequest, TotpRegistrationData
+from app.accounts.schemas import AccountCreateRequest, TotpCredential, TotpRegistrationData
 from app.accounts.service import AccountService
 from app.audit_logs.service import AuditLogService
 from app.enums.accounts import AccountType
@@ -201,3 +201,36 @@ async def test_register_totp_passes_data_and_returns_result(
 
     assert is_registered is True
     repository.update_totp_registration.assert_awaited_once_with(data)
+
+
+async def test_get_totp_credential_registered_returns_credential(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    account = build_account(id=7)
+    account.totp_secret_encrypted = "encrypted"  # pragma: allowlist secret (테스트 전용 값)
+    account.totp_last_used_step = 100
+    repository.get_account.return_value = account
+
+    credential = await service.get_totp_credential(7)
+
+    assert credential == TotpCredential(totp_secret_encrypted="encrypted", last_used_step=100)
+
+
+@pytest.mark.parametrize("case", ["missing", "not_registered"])
+async def test_get_totp_credential_missing_or_not_registered_returns_none(
+    service: AccountService, repository: AsyncMock, case: str
+) -> None:
+    repository.get_account.return_value = None if case == "missing" else build_account(id=7)
+
+    assert await service.get_totp_credential(7) is None
+
+
+async def test_record_totp_use_passes_step_and_returns_result(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.update_totp_last_used_step.return_value = False
+
+    is_recorded = await service.record_totp_use(7, 100)
+
+    assert is_recorded is False
+    repository.update_totp_last_used_step.assert_awaited_once_with(7, 100)

@@ -19,6 +19,10 @@ class AuditEvent(StrEnum):
     ACCOUNT_CREATED = "ACCOUNT_CREATED"
     # 본인이 2차 인증을 등록했다 (LG-03).
     TOTP_REGISTERED = "TOTP_REGISTERED"
+    # 로그인에서 2차 인증 번호를 확인했다. 로그인 성공과 함께 남는다.
+    TOTP_VERIFIED = "TOTP_VERIFIED"
+    # 로그인에서 2차 인증 번호가 틀렸거나 이미 쓴 번호였다. 로그인 실패로 센다.
+    TOTP_FAILED = "TOTP_FAILED"
 
 
 class AuditReason(StrEnum):
@@ -41,5 +45,8 @@ class AuditReason(StrEnum):
     SESSION_EXPIRED = "SESSION_EXPIRED"
     REUSE_DETECTED = "REUSE_DETECTED"
     SESSION_REPLACED = "SESSION_REPLACED"
+    # TOTP_FAILED: 번호가 틀렸다 / 이미 쓴 시간 구간의 번호다
+    WRONG_TOTP_CODE = "WRONG_TOTP_CODE"
+    TOTP_REUSED = "TOTP_REUSED"
     # ACCOUNT_CREATED: 서버에서 실행한 명령으로 만들었다 (행위자 계정 없음)
     SERVER_COMMAND = "SERVER_COMMAND"

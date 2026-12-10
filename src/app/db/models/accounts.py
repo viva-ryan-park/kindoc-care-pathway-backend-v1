@@ -40,6 +40,10 @@ class Account(Model, BaseMixin):
     class Meta:
         table = "accounts"
 
+    @property
+    def is_totp_registered(self) -> bool:
+        return self.totp_registered_at is not None
+
 
 class PasswordHistory(Model, BaseMixin):
     """계정이 썼던 비밀번호 해시. 최근 비밀번호를 다시 쓰지 못하게 비교한다 (PW-03)."""

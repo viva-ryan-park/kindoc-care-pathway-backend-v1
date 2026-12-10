@@ -102,3 +102,18 @@ async def test_update_totp_registration_only_once_per_account(
     saved = await Account.get(id=account.id)
     assert (saved.totp_secret_encrypted, saved.totp_last_used_step) == ("first", 100)
     assert saved.totp_registered_at is not None
+
+
+async def test_update_totp_last_used_step_only_moves_forward(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account()
+
+    first = await repository.update_totp_last_used_step(account.id, 100)
+    same = await repository.update_totp_last_used_step(account.id, 100)
+    earlier = await repository.update_totp_last_used_step(account.id, 99)
+    later = await repository.update_totp_last_used_step(account.id, 101)
+
+    assert (first, same, earlier, later) == (True, False, False, True)
+    saved = await Account.get(id=account.id)
+    assert saved.totp_last_used_step == 101

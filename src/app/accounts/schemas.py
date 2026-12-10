@@ -38,7 +38,16 @@ class AccountResponse(Schema):
     account_type: AccountType = Field(description="계정 유형")
     center_id: int | None = Field(description="소속 센터 번호 (병원 담당자만)")
     status: AccountStatus = Field(description="계정 상태")
+    is_totp_registered: bool = Field(description="2차 인증을 등록했는지")
     created_at: KstDatetime = Field(description="만든 시각")
+
+
+@dataclass(frozen=True)
+class TotpCredential:
+    """로그인 때 2차 인증 번호를 확인하려고 읽는 값. 응답으로 내보내지 않는다 (LG-04)."""
+
+    totp_secret_encrypted: str
+    last_used_step: int | None
 
 
 @dataclass(frozen=True)

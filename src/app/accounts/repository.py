@@ -1,5 +1,7 @@
 from datetime import datetime
 
+from tortoise.expressions import Q
+
 from app.accounts.schemas import AccountCreateData, TotpRegistrationData
 from app.db.models import Account, PasswordHistory
 
@@ -47,4 +49,15 @@ class AccountRepository:
             totp_registered_at=data.registered_at,
             totp_last_used_step=data.used_step,
         )
+        return updated_count > 0
+
+    async def update_totp_last_used_step(self, account_id: int, step: int) -> bool:
+        """마지막으로 쓴 시간 구간보다 뒤일 때만 바꾼다. 바꿨으면 True.
+
+        조건을 같은 UPDATE 에 걸어, 같은 번호로 동시에 들어온 두 로그인 중 하나만 통과하게 한다.
+        """
+        updated_count = await Account.filter(
+            Q(totp_last_used_step__isnull=True) | Q(totp_last_used_step__lt=step),
+            id=account_id,
+        ).update(totp_last_used_step=step)
         return updated_count > 0

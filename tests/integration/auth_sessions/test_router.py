@@ -621,3 +621,108 @@ async def test_totp_setup_without_login_returns_unauthenticated(client: AsyncCli
     response = await client.post(_TOTP_SETUP_URL)
 
     assert (response.status_code, _error_code(response)) == (401, "UNAUTHENTICATED")
+
+
+async def _register_admin_totp(client: AsyncClient) -> tuple[Account, pyotp.TOTP]:
+    """2차 인증을 등록한 관리자를 만들고 로그아웃해 둔다. 등록 때 쓴 구간은 이미 쓴 것이 된다."""
+    account = await create_account(account_type=AccountType.ADMIN)
+    headers = _bearer(await _login(client, account.email))
+    secret = _data((await client.post(_TOTP_SETUP_URL, headers=headers)).json())["secret"]
+    totp = pyotp.TOTP(secret)
+    await client.post(
+        _TOTP_CONFIRM_URL, headers=headers, json={"secret": secret, "code": totp.now()}
+    )
+    await client.post(_LOGOUT_URL, headers=headers)
+    # 등록 때 쓴 구간 뒤의 번호만 받으므로, 다음 구간에 있는 것처럼 마지막 구간을 하나 앞으로 돌린다
+    await Account.filter(id=account.id).update(
+        totp_last_used_step=totp.timecode(datetime.now(UTC)) - 1
+    )
+    return account, totp
+
+
+async def _login_with_totp(client: AsyncClient, email: str, code: str | None) -> Response:
+    body: dict[str, Any] = {"email": email, "password": PASSWORD}
+    if code is not None:
+        body["totp_code"] = code
+    return await client.post(_LOGIN_URL, json=body)
+
+
+async def test_login_totp_registered_requires_code_then_succeeds(client: AsyncClient) -> None:
+    account, totp = await _register_admin_totp(client)
+
+    without_code = await _login_with_totp(client, account.email, None)
+    with_code = await _login_with_totp(client, account.email, totp.now())
+
+    assert (without_code.status_code, _error_code(without_code)) == (401, "TOTP_REQUIRED")
+    assert "set-cookie" not in without_code.headers
+    assert with_code.status_code == 200
+    me = await client.get(_ME_URL, headers=_bearer(with_code))
+    assert _data(me.json())["is_totp_registered"] is True
+    events = [log.event for log in await AuditLog.filter(target_account_id=account.id)]
+    assert events[-2:] == [AuditEvent.LOGIN_SUCCEEDED, AuditEvent.TOTP_VERIFIED]
+
+
+async def test_login_totp_same_code_twice_rejects_second(client: AsyncClient) -> None:
+    account, totp = await _register_admin_totp(client)
+    code = totp.now()
+    first = await _login_with_totp(client, account.email, code)
+    await client.post(_LOGOUT_URL, headers=_bearer(first))
+
+    second = await _login_with_totp(client, account.email, code)
+
+    assert first.status_code == 200
+    assert (second.status_code, _error_code(second)) == (401, "TOTP_INVALID")
+
+
+async def test_login_totp_five_wrong_codes_lock_even_correct_code(client: AsyncClient) -> None:
+    account, totp = await _register_admin_totp(client)
+    wrong_code = totp.at(datetime.now(UTC) - timedelta(minutes=5))
+
+    codes = [
+        _error_code(await _login_with_totp(client, account.email, wrong_code)) for _ in range(5)
+    ]
+    after = await _login_with_totp(client, account.email, totp.now())
+
+    assert codes == ["TOTP_INVALID"] * 4 + ["LOGIN_LOCKED"]
+    assert (after.status_code, _error_code(after)) == (403, "LOGIN_LOCKED")
+    failed = await AuditLog.filter(event=AuditEvent.TOTP_FAILED, target_account_id=account.id)
+    assert {log.reason for log in failed} == {AuditReason.WRONG_TOTP_CODE}
+
+
+async def test_login_totp_correct_password_does_not_reset_code_failures(
+    client: AsyncClient,
+) -> None:
+    # 비밀번호만 맞고 번호를 묻는 단계에서 멈추면 지난 실패가 지워지지 않는다
+    account, totp = await _register_admin_totp(client)
+    wrong_code = totp.at(datetime.now(UTC) - timedelta(minutes=5))
+    for _ in range(3):
+        await _login_with_totp(client, account.email, wrong_code)
+
+    await _login_with_totp(client, account.email, None)
+
+    assert await LoginFailure.filter(email=account.email).count() == 3
+
+
+async def test_login_totp_duplicate_session_retry_with_same_code_succeeds(
+    client: AsyncClient,
+) -> None:
+    account, totp = await _register_admin_totp(client)
+    await _login_with_totp(client, account.email, totp.now())
+    await Account.filter(id=account.id).update(
+        totp_last_used_step=totp.timecode(datetime.now(UTC)) - 1
+    )
+    code = totp.now()
+
+    duplicate = await _login_with_totp(client, account.email, code)
+    retry = await client.post(
+        _LOGIN_URL,
+        json={
+            "email": account.email,
+            "password": PASSWORD,
+            "totp_code": code,
+            "end_previous_session": True,
+        },
+    )
+
+    assert (duplicate.status_code, _error_code(duplicate)) == (409, "DUPLICATE_SESSION")
+    assert retry.status_code == 200

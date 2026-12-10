@@ -10,7 +10,7 @@ import pytest
 from pydantic import SecretStr
 from pytest_mock import MockerFixture
 
-from app.accounts.schemas import AccountResponse
+from app.accounts.schemas import AccountResponse, TotpCredential
 from app.accounts.service import AccountService
 from app.audit_logs.service import AuditLogService
 from app.auth_sessions.exceptions import (
@@ -22,6 +22,8 @@ from app.auth_sessions.exceptions import (
     SessionReplacedError,
     TotpAlreadyRegisteredError,
     TotpConfirmFailedError,
+    TotpInvalidError,
+    TotpRequiredError,
     TotpSetupRequiredError,
     UnauthenticatedError,
 )
@@ -29,11 +31,11 @@ from app.auth_sessions.repository import AuthSessionRepository
 from app.auth_sessions.schemas import ClientInfo, CurrentAccount, LoginRequest, TotpConfirmRequest
 from app.auth_sessions.service import AuthSessionService
 from app.core.config import Settings
-from app.db.models import LoginLock
+from app.db.models import Account, LoginLock
 from app.enums.accounts import AccountStatus, AccountType
 from app.enums.audit_logs import AuditEvent, AuditReason
 from app.enums.auth_sessions import LoginLockScope, SessionRevokeReason
-from app.lib.encryption import decrypt_text
+from app.lib.encryption import decrypt_text, encrypt_text
 from app.lib.tokens import decode_access_token, hash_token
 from app.lib.totp import generate_totp_secret
 from tests.factories.accounts import PASSWORD, build_account
@@ -239,7 +241,7 @@ async def test_login_failure_reaching_limit_locks_and_raises_login_locked(
     assert lock.locked_until == failed_at + timedelta(minutes=lock_minutes)
 
 
-async def test_login_correct_password_clears_failures(
+async def test_login_stopped_account_correct_password_is_not_failure(
     service: AuthSessionService, repository: AsyncMock, account_service: AsyncMock
 ) -> None:
     account_service.verify_credentials.return_value = _account_response(AccountStatus.STOPPED)
@@ -249,6 +251,16 @@ async def test_login_correct_password_clears_failures(
 
     # 중지된 계정이어도 비밀번호는 맞았으므로 실패로 세지 않는다
     repository.create_login_failure.assert_not_awaited()
+
+
+async def test_login_success_clears_failures(
+    service: AuthSessionService, repository: AsyncMock, account_service: AsyncMock
+) -> None:
+    account_service.verify_credentials.return_value = _account_response()
+    repository.create_auth_session.return_value = build_auth_session(build_account(id=7), id=3)
+
+    await service.login(LoginRequest(email="user@example.com", password=PASSWORD), _CLIENT)
+
     repository.delete_login_failures.assert_awaited_once_with("user@example.com")
 
 
@@ -621,6 +633,19 @@ async def test_logout_records_self_action(
     )
 
 
+def _register_totp(
+    account: Account, account_service: AsyncMock, last_used_step: int | None = None
+) -> str:
+    """계정에 2차 인증을 등록한 상태로 만들고 비밀값을 돌려준다."""
+    secret = generate_totp_secret()
+    account.totp_registered_at = datetime.now(UTC)
+    account_service.get_totp_credential.return_value = TotpCredential(
+        totp_secret_encrypted=encrypt_text(secret, _TOTP_KEY), last_used_step=last_used_step
+    )
+    account_service.record_totp_use.return_value = True
+    return secret
+
+
 async def _token_for(
     service: AuthSessionService,
     repository: AsyncMock,
@@ -631,11 +656,15 @@ async def _token_for(
 ) -> str:
     """로그인해 액세스 토큰을 받고, 요청 때 읽을 세션을 그 계정으로 맞춘다."""
     account = build_account(id=7, account_type=account_type, center_id=None)
+    totp_code = None
     if is_totp_registered:
-        account.totp_registered_at = datetime.now(UTC)
+        secret = _register_totp(account, account_service)
+        totp_code = pyotp.TOTP(secret).now()
     account_service.verify_credentials.return_value = AccountResponse.model_validate(account)
     repository.create_auth_session.return_value = build_auth_session(account, id=3)
-    tokens = await service.login(LoginRequest(email="user@example.com", password=PASSWORD), _CLIENT)
+    tokens = await service.login(
+        LoginRequest(email="user@example.com", password=PASSWORD, totp_code=totp_code), _CLIENT
+    )
     repository.get_auth_session_with_account.return_value = build_auth_session(account, id=3)
     return tokens.response.access_token
 
@@ -776,3 +805,179 @@ async def test_confirm_totp_registered_concurrently_raises_conflict_without_reco
         )
 
     audit_service.record.assert_not_awaited()
+
+
+def _totp_login(
+    account: Account,
+    account_service: AsyncMock,
+    repository: AsyncMock,
+    *,
+    last_used_step: int | None = None,
+) -> pyotp.TOTP:
+    """2차 인증을 등록한 관리자가 비밀번호를 맞게 넣은 상태."""
+    totp = pyotp.TOTP(_register_totp(account, account_service, last_used_step))
+    account_service.verify_credentials.return_value = AccountResponse.model_validate(account)
+    repository.create_auth_session.return_value = build_auth_session(account, id=3)
+    return totp
+
+
+def _admin() -> Account:
+    return build_account(id=7, account_type=AccountType.ADMIN, center_id=None)
+
+
+def _login_request(totp_code: str | None, *, end_previous_session: bool = False) -> LoginRequest:
+    return LoginRequest(
+        email="user@example.com",
+        password=PASSWORD,
+        totp_code=totp_code,
+        end_previous_session=end_previous_session,
+    )
+
+
+async def test_login_totp_registered_without_code_raises_required_and_counts_nothing(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+) -> None:
+    _totp_login(_admin(), account_service, repository)
+
+    with pytest.raises(TotpRequiredError):
+        await service.login(_login_request(None), _CLIENT)
+
+    # 번호를 묻는 단계일 뿐이라 실패로 세지도, 지난 실패를 지우지도 않는다
+    repository.create_login_failure.assert_not_awaited()
+    repository.delete_login_failures.assert_not_awaited()
+    repository.create_auth_session.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+async def test_login_totp_valid_code_issues_tokens_and_marks_step_used(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+) -> None:
+    totp = _totp_login(_admin(), account_service, repository)
+    now = datetime.now(UTC)
+
+    tokens = await service.login(_login_request(totp.at(now)), _CLIENT)
+
+    assert tokens.response.access_token
+    account_service.record_totp_use.assert_awaited_once_with(7, totp.timecode(now))
+    repository.delete_login_failures.assert_awaited_once_with("user@example.com")
+    assert _recorded(audit_service) == [
+        (AuditEvent.LOGIN_SUCCEEDED, None),
+        (AuditEvent.TOTP_VERIFIED, None),
+    ]
+
+
+async def test_login_totp_wrong_code_counts_failure_and_raises_invalid(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+) -> None:
+    totp = _totp_login(_admin(), account_service, repository)
+    account_service.get_account_id_by_email.return_value = 7
+
+    with pytest.raises(TotpInvalidError):
+        await service.login(
+            _login_request(totp.at(datetime.now(UTC) - timedelta(minutes=5))), _CLIENT
+        )
+
+    repository.create_login_failure.assert_awaited_once()
+    repository.delete_login_failures.assert_not_awaited()
+    repository.create_auth_session.assert_not_awaited()
+    assert _recorded(audit_service) == [(AuditEvent.TOTP_FAILED, AuditReason.WRONG_TOTP_CODE)]
+
+
+async def test_login_totp_wrong_code_at_limit_locks(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+) -> None:
+    totp = _totp_login(_admin(), account_service, repository)
+    repository.count_login_failures.return_value = 10
+
+    with pytest.raises(LoginLockedError):
+        await service.login(
+            _login_request(totp.at(datetime.now(UTC) - timedelta(minutes=5))), _CLIENT
+        )
+
+    repository.create_login_lock.assert_awaited_once()
+    assert _recorded(audit_service)[-1] == (AuditEvent.LOGIN_LOCKED, AuditReason.EMAIL)
+
+
+async def test_login_totp_code_of_used_step_raises_invalid(
+    service: AuthSessionService, repository: AsyncMock, account_service: AsyncMock
+) -> None:
+    now = datetime.now(UTC)
+    secret_totp = _totp_login(_admin(), account_service, repository)
+    credential = account_service.get_totp_credential.return_value
+    account_service.get_totp_credential.return_value = TotpCredential(
+        totp_secret_encrypted=credential.totp_secret_encrypted,
+        last_used_step=secret_totp.timecode(now),
+    )
+
+    with pytest.raises(TotpInvalidError):
+        await service.login(_login_request(secret_totp.at(now)), _CLIENT)
+
+    repository.create_auth_session.assert_not_awaited()
+
+
+async def test_login_totp_used_concurrently_raises_invalid_and_records_reuse(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+) -> None:
+    # 같은 번호로 먼저 들어온 로그인이 그 구간을 이미 썼다
+    totp = _totp_login(_admin(), account_service, repository)
+    account_service.record_totp_use.return_value = False
+
+    with pytest.raises(TotpInvalidError):
+        await service.login(_login_request(totp.now()), _CLIENT)
+
+    repository.create_auth_session.assert_not_awaited()
+    repository.create_login_failure.assert_awaited_once()
+    assert _recorded(audit_service) == [(AuditEvent.TOTP_FAILED, AuditReason.TOTP_REUSED)]
+
+
+async def test_login_totp_duplicate_session_keeps_code_usable_for_retry(
+    service: AuthSessionService, repository: AsyncMock, account_service: AsyncMock
+) -> None:
+    totp = _totp_login(_admin(), account_service, repository)
+    repository.exists_active_auth_session.return_value = True
+    code = totp.now()
+
+    with pytest.raises(DuplicateSessionError):
+        await service.login(_login_request(code), _CLIENT)
+    account_service.record_totp_use.assert_not_awaited()
+    tokens = await service.login(_login_request(code, end_previous_session=True), _CLIENT)
+
+    assert tokens.response.access_token
+    account_service.record_totp_use.assert_awaited_once()
+
+
+async def test_login_totp_not_registered_ignores_code(
+    service: AuthSessionService, repository: AsyncMock, account_service: AsyncMock
+) -> None:
+    account_service.verify_credentials.return_value = _account_response()
+    repository.create_auth_session.return_value = build_auth_session(build_account(id=7), id=3)
+
+    await service.login(_login_request("123456"), _CLIENT)
+
+    account_service.get_totp_credential.assert_not_awaited()
+    account_service.record_totp_use.assert_not_awaited()
+
+
+async def test_login_totp_reset_after_password_check_raises_login_failed(
+    service: AuthSessionService, repository: AsyncMock, account_service: AsyncMock
+) -> None:
+    totp = _totp_login(_admin(), account_service, repository)
+    account_service.get_totp_credential.return_value = None
+
+    with pytest.raises(LoginFailedError):
+        await service.login(_login_request(totp.now()), _CLIENT)

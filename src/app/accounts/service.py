@@ -16,6 +16,7 @@ from app.accounts.schemas import (
     AccountCreateData,
     AccountCreateRequest,
     AccountResponse,
+    TotpCredential,
     TotpRegistrationData,
 )
 from app.audit_logs.schemas import AuditEntry
@@ -122,3 +123,17 @@ class AccountService:
         바꾸거나 지우는 것은 다른 관리자의 재설정으로만 한다 (LG-05).
         """
         return await self.repository.update_totp_registration(data)
+
+    async def get_totp_credential(self, account_id: int) -> TotpCredential | None:
+        """2차 인증을 등록하지 않았으면 None."""
+        account = await self.repository.get_account(account_id)
+        if account is None or account.totp_secret_encrypted is None:
+            return None
+        return TotpCredential(
+            totp_secret_encrypted=account.totp_secret_encrypted,
+            last_used_step=account.totp_last_used_step,
+        )
+
+    async def record_totp_use(self, account_id: int, step: int) -> bool:
+        """쓴 번호의 시간 구간을 남긴다. 이미 그 구간이나 그 뒤의 번호를 썼으면 False (재사용)."""
+        return await self.repository.update_totp_last_used_step(account_id, step)

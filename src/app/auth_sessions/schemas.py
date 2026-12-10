@@ -7,6 +7,11 @@ from app.core.schemas import KstDatetime, RequestSchema, Schema
 from app.enums.accounts import AccountType
 from app.enums.auth_sessions import LoginLockScope
 
+# 2차 인증 비밀값 모양: base32 160비트 (lib/totp.generate_totp_secret).
+# 이름에 secret 을 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
+_BASE32_160_BIT_PATTERN = r"^[A-Z2-7]{32}$"
+_TOTP_CODE_PATTERN = r"^[0-9]{6}$"
+
 
 class LoginRequest(RequestSchema):
     email: str = Field(min_length=1, max_length=255, description="로그인 아이디 (이메일)")
@@ -16,6 +21,12 @@ class LoginRequest(RequestSchema):
         description="이미 로그인된 곳이 있으면 그 로그인을 끝내고 로그인한다. "
         "처음에는 false 로 보내고, DUPLICATE_SESSION 을 받은 뒤 "
         "사용자가 확인하면 true 로 다시 보낸다",
+    )
+    totp_code: str | None = Field(
+        default=None,
+        pattern=_TOTP_CODE_PATTERN,
+        description="2차 인증 번호 (6자리). 처음에는 보내지 않고, "
+        "TOTP_REQUIRED 를 받은 뒤 넣어 다시 보낸다",
     )
 
     @field_validator("email", mode="before")
@@ -31,12 +42,6 @@ class TokenResponse(Schema):
     token_type: str = Field(default="Bearer", description="토큰 종류")
     access_token_expires_at: KstDatetime = Field(description="액세스 토큰이 끝나는 시각")
     session_expires_at: KstDatetime = Field(description="로그인 세션이 끝나는 시각")
-
-
-# 2차 인증 비밀값 모양: base32 160비트 (lib/totp.generate_totp_secret).
-# 이름에 secret 을 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
-_BASE32_160_BIT_PATTERN = r"^[A-Z2-7]{32}$"
-_TOTP_CODE_PATTERN = r"^[0-9]{6}$"
 
 
 class TotpSetupResponse(Schema):
