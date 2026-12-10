@@ -879,3 +879,39 @@ async def test_admin_reset_without_totp_changes_password_then_registers_totp(
 
     assert _error_code(before) == "PASSWORD_CHANGE_REQUIRED"
     assert _error_code(after) == "TOTP_SETUP_REQUIRED"
+
+
+async def test_login_inactive_account_blocked_until_released(client: AsyncClient) -> None:
+    account = await create_account(email="user@example.com")
+    long_ago = datetime.now(UTC) - timedelta(days=91)
+    await Account.filter(id=account.id).update(created_at=long_ago, last_login_at=long_ago)
+
+    blocked = await _login(client, account.email)
+    await Account.filter(id=account.id).update(inactivity_released_at=datetime.now(UTC))
+    released = await _login(client, account.email)
+
+    assert (blocked.status_code, _error_code(blocked)) == (403, "ACCOUNT_INACTIVE")
+    assert await LoginFailure.filter(email=account.email).count() == 0
+    rejected = await AuditLog.filter(event=AuditEvent.LOGIN_REJECTED).first()
+    assert rejected is not None
+    assert rejected.reason == AuditReason.ACCOUNT_INACTIVE
+    assert released.status_code == 200
+    me = _data((await client.get(_ME_URL, headers=_bearer(released))).json())
+    assert me["last_active_at"].endswith("+09:00")
+
+
+async def test_login_inactive_account_wrong_password_is_login_failed(
+    client: AsyncClient,
+) -> None:
+    # 비밀번호가 틀리면 차단 여부를 알리지 않는다
+    account = await create_account(email="user@example.com")
+    long_ago = datetime.now(UTC) - timedelta(days=91)
+    await Account.filter(id=account.id).update(created_at=long_ago, last_login_at=long_ago)
+
+    wrong_password = "Wrong1!pw"  # pragma: allowlist secret (틀린 값)
+
+    response = await client.post(
+        _LOGIN_URL, json={"email": account.email, "password": wrong_password}
+    )
+
+    assert (response.status_code, _error_code(response)) == (401, "LOGIN_FAILED")

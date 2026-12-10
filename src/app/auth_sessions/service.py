@@ -10,6 +10,7 @@ from app.accounts.service import AccountService
 from app.audit_logs.schemas import AuditEntry
 from app.audit_logs.service import AuditLogService
 from app.auth_sessions.exceptions import (
+    AccountInactiveError,
     AccountStoppedError,
     CurrentPasswordMismatchError,
     DuplicateSessionError,
@@ -106,6 +107,17 @@ class AuthSessionService:
                 login_email=request.email,
             )
             raise AccountStoppedError()
+        if now - account.last_active_at > timedelta(days=self.settings.account_inactive_days):
+            # 세션은 로그인 뒤 연장 1회당 몇 시간만 가고 로그인 때 마지막 로그인 시각이 바뀌므로,
+            # 갱신·연장에서는 이 기간에 걸릴 수 없다. 로그인에서만 확인한다 (SS-03).
+            await self._record(
+                AuditEvent.LOGIN_REJECTED,
+                client,
+                reason=AuditReason.ACCOUNT_INACTIVE,
+                account_id=account.id,
+                login_email=request.email,
+            )
+            raise AccountInactiveError()
         totp_step = await self._verify_login_totp(account, request, client, now)
         # 비밀번호와 2차 인증 번호가 모두 맞았으므로 지난 실패는 더 세지 않는다.
         # 비밀번호만 맞았을 때 지우면, 비밀번호를 아는 사람이 번호를 끝없이 넣어 볼 수 있다.

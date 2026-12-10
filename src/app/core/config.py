@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     # 다시 쓰지 못하는 최근 비밀번호 개수. 지금 비밀번호를 포함한다
     # (PW-03, 보안 준수 기준 §3 잠정값).
     password_history_count: int = Field(default=3, ge=1)
+    # 이 기간(일) 동안 로그인하지 않은 계정은 로그인을 막는다 (AC-05, 보안 준수 기준 §3 잠정값).
+    account_inactive_days: int = Field(default=90, ge=1)
     # 리프레시 토큰 쿠키의 Secure 속성. http 인 로컬 개발에서만 false 로 둔다.
     refresh_cookie_secure: bool = True
 

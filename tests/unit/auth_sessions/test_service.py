@@ -14,6 +14,7 @@ from app.accounts.schemas import AccountResponse, TotpCredential
 from app.accounts.service import AccountService
 from app.audit_logs.service import AuditLogService
 from app.auth_sessions.exceptions import (
+    AccountInactiveError,
     AccountStoppedError,
     CurrentPasswordMismatchError,
     DuplicateSessionError,
@@ -1150,3 +1151,88 @@ async def test_authenticate_password_change_required_on_change_api_returns_accou
     )
 
     assert current.is_password_change_required is True
+
+
+def _account_last_active(
+    days_ago: float,
+    *,
+    released_days_ago: float | None = None,
+    account_type: AccountType = AccountType.USER,
+) -> Account:
+    """계정을 만들고 마지막으로 로그인한 지 days_ago 일 지난 계정."""
+    account = build_account(id=7, account_type=account_type)
+    now = datetime.now(UTC)
+    account.created_at = now - timedelta(days=400)
+    account.last_login_at = now - timedelta(days=days_ago)
+    if released_days_ago is not None:
+        account.inactivity_released_at = now - timedelta(days=released_days_ago)
+    return account
+
+
+async def test_login_inactive_account_rejects_without_counting_failure(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+) -> None:
+    account_service.verify_credentials.return_value = AccountResponse.model_validate(
+        _account_last_active(91)
+    )
+
+    with pytest.raises(AccountInactiveError):
+        await service.login(_login_request(None), _CLIENT)
+
+    repository.create_login_failure.assert_not_awaited()
+    repository.create_auth_session.assert_not_awaited()
+    assert _recorded(audit_service) == [(AuditEvent.LOGIN_REJECTED, AuditReason.ACCOUNT_INACTIVE)]
+
+
+@pytest.mark.parametrize(
+    ("days_ago", "released_days_ago"),
+    [(89, None), (91, 1), (91, 89)],
+)
+async def test_login_within_inactive_days_succeeds(
+    service: AuthSessionService,
+    repository: AsyncMock,
+    account_service: AsyncMock,
+    days_ago: float,
+    released_days_ago: float | None,
+) -> None:
+    # 마지막 로그인이 오래되어도 관리자가 차단을 푼 시각부터 다시 센다
+    account = _account_last_active(days_ago, released_days_ago=released_days_ago)
+    account_service.verify_credentials.return_value = AccountResponse.model_validate(account)
+    repository.create_auth_session.return_value = build_auth_session(account, id=3)
+
+    tokens = await service.login(_login_request(None), _CLIENT)
+
+    assert tokens.response.access_token
+
+
+async def test_login_never_logged_in_counts_from_creation(
+    service: AuthSessionService, account_service: AsyncMock
+) -> None:
+    account = build_account(id=7)
+    account.created_at = datetime.now(UTC) - timedelta(days=91)
+    account_service.verify_credentials.return_value = AccountResponse.model_validate(account)
+
+    with pytest.raises(AccountInactiveError):
+        await service.login(_login_request(None), _CLIENT)
+
+
+async def test_login_inactive_checked_after_stopped_and_before_totp(
+    service: AuthSessionService, account_service: AsyncMock
+) -> None:
+    stopped = _account_last_active(91)
+    stopped.status = AccountStatus.STOPPED
+    totp_admin = _account_last_active(91, account_type=AccountType.ADMIN)
+    totp_admin.totp_registered_at = datetime.now(UTC)
+    account_service.verify_credentials.side_effect = [
+        AccountResponse.model_validate(stopped),
+        AccountResponse.model_validate(totp_admin),
+    ]
+
+    with pytest.raises(AccountStoppedError):
+        await service.login(_login_request(None), _CLIENT)
+    # 2차 인증 번호를 묻기 전에 막는다
+    with pytest.raises(AccountInactiveError):
+        await service.login(_login_request(None), _CLIENT)

@@ -39,6 +39,10 @@ class AccountResponse(Schema):
     center_id: int | None = Field(description="소속 센터 번호 (병원 담당자만)")
     status: AccountStatus = Field(description="계정 상태")
     is_totp_registered: bool = Field(description="2차 인증을 등록했는지")
+    last_active_at: KstDatetime = Field(
+        description="미사용 차단 기간을 세는 기준 시각. 마지막 로그인, 계정을 만든 시각, "
+        "차단을 푼 시각 중 가장 늦은 것"
+    )
     created_at: KstDatetime = Field(description="만든 시각")
 
 

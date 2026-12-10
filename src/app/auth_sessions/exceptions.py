@@ -23,6 +23,16 @@ class AccountStoppedError(ForbiddenError):
     message = "사용이 중지된 계정입니다. 관리자에게 문의해 주세요."
 
 
+class AccountInactiveError(ForbiddenError):
+    """오래 로그인하지 않아 막힌 계정이다 (AC-05). 관리자가 차단을 풀어야 로그인할 수 있다.
+
+    중지된 계정처럼 비밀번호가 맞을 때만 알린다. 계정이 있는지 새지 않게 한다.
+    """
+
+    code = "ACCOUNT_INACTIVE"
+    message = "오래 사용하지 않아 잠긴 계정입니다. 관리자에게 문의해 주세요."
+
+
 class UnauthenticatedError(UnauthorizedError):
     """액세스 토큰이 없거나, 틀렸거나, 끝났거나, 그 세션이 끝났다. 토큰을 갱신하고 다시 요청한다."""
 

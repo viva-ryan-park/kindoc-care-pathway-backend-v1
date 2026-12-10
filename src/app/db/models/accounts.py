@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from tortoise import fields
 from tortoise.models import Model
 
@@ -25,6 +27,10 @@ class Account(Model, BaseMixin):
     )
     password_changed_at = fields.DatetimeField(description="비밀번호를 마지막으로 정한 시각")
     last_login_at = fields.DatetimeField(null=True, description="마지막 로그인 시각")
+    # 미사용 차단 (보안 준수 기준 AC-05). 차단 여부는 저장하지 않고 로그인할 때 계산한다.
+    inactivity_released_at = fields.DatetimeField(
+        null=True, description="관리자가 미사용 차단을 푼 시각. 차단 기간은 이 시각부터 다시 센다"
+    )
     # 2차 인증 (보안 준수 기준 LG-03·LG-04). 비밀값은 암호화해 넣고 응답·로그에 내보내지 않는다.
     totp_secret_encrypted = fields.CharField(
         max_length=255,
@@ -43,6 +49,15 @@ class Account(Model, BaseMixin):
     @property
     def is_totp_registered(self) -> bool:
         return self.totp_registered_at is not None
+
+    @property
+    def last_active_at(self) -> datetime:
+        """미사용 기간을 세는 기준 시각.
+
+        마지막 로그인, 계정을 만든 시각, 차단을 푼 시각 중 가장 늦은 것.
+        """
+        times = [self.created_at, self.last_login_at, self.inactivity_released_at]
+        return max(time for time in times if time is not None)
 
 
 class PasswordHistory(Model, BaseMixin):
