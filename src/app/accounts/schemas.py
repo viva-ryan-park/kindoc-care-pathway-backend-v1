@@ -46,6 +46,12 @@ class AccountResponse(Schema):
     created_at: KstDatetime = Field(description="만든 시각")
 
 
+class AccountDetailResponse(AccountResponse):
+    """관리자 계정 관리에서 쓰는 계정 정보. 내 계정 정보보다 항목이 많다."""
+
+    last_login_at: KstDatetime | None = Field(description="마지막 로그인 시각. 한 번도 없으면 null")
+
+
 @dataclass(frozen=True)
 class TotpCredential:
     """로그인 때 2차 인증 번호를 확인하려고 읽는 값. 응답으로 내보내지 않는다 (LG-04)."""

@@ -414,6 +414,10 @@ class AuthSessionService:
             raise TotpSetupRequiredError()
         return current_account
 
+    async def find_locked_emails(self, emails: list[str]) -> set[str]:
+        """emails 중 지금 로그인 잠금이 걸린 아이디. 관리자 계정 관리 화면에서 쓴다."""
+        return await self.repository.find_locked_emails(emails, datetime.now(UTC))
+
     async def _verify_login_totp(
         self, account: AccountResponse, request: LoginRequest, client: ClientInfo, now: datetime
     ) -> int | None:

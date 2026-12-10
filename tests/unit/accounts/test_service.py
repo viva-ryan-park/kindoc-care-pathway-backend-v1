@@ -21,7 +21,8 @@ from app.accounts.repository import AccountRepository
 from app.accounts.schemas import AccountCreateRequest, TotpCredential, TotpRegistrationData
 from app.accounts.service import AccountService
 from app.audit_logs.service import AuditLogService
-from app.enums.accounts import AccountType
+from app.core.pagination import PageParams
+from app.enums.accounts import AccountStatus, AccountType
 from app.enums.audit_logs import AuditEvent, AuditReason
 from app.lib.passwords import hash_password, verify_password
 from tests.factories.accounts import PASSWORD, WEAK_PASSWORD, build_account
@@ -282,3 +283,32 @@ async def test_change_password_recent_password_raises_reused(
 
     repository.update_password.assert_not_awaited()
     repository.create_password_history.assert_not_awaited()
+
+
+async def test_find_accounts_paged_passes_filters_and_converts(
+    service: AccountService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    account = build_account(id=4)
+    account.last_login_at = datetime.now(UTC)
+    page = mocker.MagicMock(items=[account], page=1, pages=1, size=20, total=1)
+    repository.find_accounts_paged.return_value = page
+    params = PageParams()
+
+    result = await service.find_accounts_paged(
+        params, keyword="홍길", center_id=2, status=AccountStatus.ACTIVE
+    )
+
+    repository.find_accounts_paged.assert_awaited_once_with(
+        params, keyword="홍길", center_id=2, status=AccountStatus.ACTIVE
+    )
+    assert [item.id for item in result.items] == [4]
+    assert result.items[0].last_login_at is not None
+
+
+async def test_get_account_detail_missing_raises_not_found(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = None
+
+    with pytest.raises(AccountNotFoundError):
+        await service.get_account_detail(9)

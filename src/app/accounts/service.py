@@ -16,6 +16,7 @@ from app.accounts.repository import AccountRepository
 from app.accounts.schemas import (
     AccountCreateData,
     AccountCreateRequest,
+    AccountDetailResponse,
     AccountResponse,
     PasswordUpdateData,
     TotpCredential,
@@ -23,7 +24,9 @@ from app.accounts.schemas import (
 )
 from app.audit_logs.schemas import AuditEntry
 from app.audit_logs.service import AuditLogService
-from app.enums.accounts import AccountType
+from app.core.pagination import PageParams, to_page_response
+from app.core.responses import PageResponse
+from app.enums.accounts import AccountStatus, AccountType
 from app.enums.audit_logs import AuditEvent, AuditReason
 from app.lib.passwords import hash_password, is_valid_password, verify_password
 
@@ -90,6 +93,26 @@ class AccountService:
         if account is None:
             raise AccountNotFoundError()
         return AccountResponse.model_validate(account)
+
+    async def find_accounts_paged(
+        self,
+        params: PageParams,
+        *,
+        keyword: str | None = None,
+        center_id: int | None = None,
+        status: AccountStatus | None = None,
+    ) -> PageResponse[AccountDetailResponse]:
+        page = await self.repository.find_accounts_paged(
+            params, keyword=keyword, center_id=center_id, status=status
+        )
+        return to_page_response(page, AccountDetailResponse)
+
+    async def get_account_detail(self, account_id: int) -> AccountDetailResponse:
+        """없으면 AccountNotFoundError."""
+        account = await self.repository.get_account(account_id)
+        if account is None:
+            raise AccountNotFoundError()
+        return AccountDetailResponse.model_validate(account)
 
     async def verify_credentials(self, email: str, password: str) -> AccountResponse | None:
         """아이디와 비밀번호가 맞으면 계정을, 아니면 None 을 돌려준다. 계정 상태는 보지 않는다.

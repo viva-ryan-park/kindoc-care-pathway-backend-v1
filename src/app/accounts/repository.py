@@ -1,9 +1,12 @@
 from datetime import datetime
 
+from fastapi_pagination import Page
 from tortoise.expressions import Q
 
 from app.accounts.schemas import AccountCreateData, PasswordUpdateData, TotpRegistrationData
+from app.core.pagination import PageParams, paginate
 from app.db.models import Account, PasswordHistory
+from app.enums.accounts import AccountStatus
 
 
 class AccountRepository:
@@ -16,6 +19,24 @@ class AccountRepository:
         같은 계정의 동시 요청을 차례로 처리하려고 쓴다.
         """
         return await Account.select_for_update().get_or_none(id=account_id)
+
+    async def find_accounts_paged(
+        self,
+        params: PageParams,
+        *,
+        keyword: str | None = None,
+        center_id: int | None = None,
+        status: AccountStatus | None = None,
+    ) -> Page[Account]:
+        """최근에 만든 계정 순. keyword 는 이름이나 아이디에 들어간 단어."""
+        query = Account.all().order_by("-id")
+        if keyword is not None:
+            query = query.filter(Q(name__icontains=keyword) | Q(email__icontains=keyword))
+        if center_id is not None:
+            query = query.filter(center_id=center_id)
+        if status is not None:
+            query = query.filter(status=status)
+        return await paginate(query, params)
 
     async def get_account_by_email(self, email: str) -> Account | None:
         return await Account.get_or_none(email=email)

@@ -171,3 +171,35 @@ async def test_count_login_failures_counts_after_since_and_by_ip(
     assert await repository.count_login_failures("user@example.com", since, "10.0.0.1") == 2
     # since 와 같은 시각은 세지 않는다
     assert await repository.count_login_failures("user@example.com", now) == 0
+
+
+async def test_find_locked_emails_returns_only_active_locks_of_given_emails(
+    repository: AuthSessionRepository,
+) -> None:
+    now = datetime.now(UTC)
+    await LoginLock.create(
+        email="ip@example.com",
+        scope=LoginLockScope.EMAIL_AND_IP,
+        ip_address="10.0.0.1",
+        locked_until=now + timedelta(minutes=10),
+    )
+    await LoginLock.create(
+        email="ended@example.com",
+        scope=LoginLockScope.EMAIL,
+        ip_address=None,
+        locked_until=now - timedelta(seconds=1),
+    )
+    await LoginLock.create(
+        email="other@example.com",
+        scope=LoginLockScope.EMAIL,
+        ip_address=None,
+        locked_until=now + timedelta(minutes=10),
+    )
+
+    locked = await repository.find_locked_emails(
+        ["ip@example.com", "ended@example.com", "free@example.com"], now
+    )
+    none = await repository.find_locked_emails([], now)
+
+    assert locked == {"ip@example.com"}
+    assert none == set()

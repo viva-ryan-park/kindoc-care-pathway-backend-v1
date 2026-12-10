@@ -9,6 +9,7 @@ from tortoise.transactions import in_transaction
 
 from app.accounts.repository import AccountRepository
 from app.accounts.schemas import AccountCreateData, PasswordUpdateData, TotpRegistrationData
+from app.core.pagination import PageParams
 from app.db.models import Account, PasswordHistory
 from app.enums.accounts import AccountStatus, AccountType
 from tests.factories.accounts import PASSWORD_HASH, create_account
@@ -147,3 +148,39 @@ async def test_update_password_changes_hash_and_clears_required(
     saved = await Account.get(id=account.id)
     assert (saved.password_hash, saved.password_changed_at) == ("new-hash", changed_at)
     assert saved.password_change_required is False
+
+
+async def test_find_accounts_paged_newest_first_with_filters(
+    repository: AccountRepository,
+) -> None:
+    kim = await create_account(email="kim@example.com", center_id=1)
+    await Account.filter(id=kim.id).update(name="김담당")
+    lee = await create_account(email="lee@example.com", center_id=2)
+    stopped = await create_account(
+        email="park@example.com", center_id=1, status=AccountStatus.STOPPED
+    )
+
+    everyone = await repository.find_accounts_paged(PageParams())
+    by_name = await repository.find_accounts_paged(PageParams(), keyword="김담")
+    by_email = await repository.find_accounts_paged(PageParams(), keyword="LEE@")
+    by_center = await repository.find_accounts_paged(PageParams(), center_id=1)
+    by_status = await repository.find_accounts_paged(PageParams(), status=AccountStatus.STOPPED)
+    combined = await repository.find_accounts_paged(
+        PageParams(), center_id=1, status=AccountStatus.ACTIVE
+    )
+
+    assert [account.id for account in everyone.items] == [stopped.id, lee.id, kim.id]
+    assert [account.id for account in by_name.items] == [kim.id]
+    assert [account.id for account in by_email.items] == [lee.id]
+    assert [account.id for account in by_center.items] == [stopped.id, kim.id]
+    assert [account.id for account in by_status.items] == [stopped.id]
+    assert [account.id for account in combined.items] == [kim.id]
+
+
+async def test_find_accounts_paged_splits_pages(repository: AccountRepository) -> None:
+    for _ in range(3):
+        await create_account()
+
+    page = await repository.find_accounts_paged(PageParams(page=2, size=2))
+
+    assert (page.total, page.pages, len(page.items)) == (3, 2, 1)

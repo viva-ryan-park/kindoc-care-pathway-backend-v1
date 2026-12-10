@@ -84,6 +84,13 @@ class AuthSessionRepository:
             .first()
         )
 
+    async def find_locked_emails(self, emails: list[str], now: datetime) -> set[str]:
+        """emails 중 지금 잠금이 걸린 아이디. IP 하나에만 걸린 잠금도 잠긴 것으로 본다."""
+        if not emails:
+            return set()
+        locks = await LoginLock.filter(email__in=emails, locked_until__gt=now)
+        return {lock.email for lock in locks}
+
     async def create_login_lock(self, data: LoginLockCreateData) -> LoginLock:
         return await LoginLock.create(
             email=data.email,

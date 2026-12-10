@@ -33,6 +33,12 @@ class AccountInactiveError(ForbiddenError):
     message = "오래 사용하지 않아 잠긴 계정입니다. 관리자에게 문의해 주세요."
 
 
+class AdminRequiredError(ForbiddenError):
+    """관리자만 쓰는 API 를 병원 담당자가 불렀다 (보안 준수 기준 AC-03, UC-01)."""
+
+    message = "관리자만 쓸 수 있습니다."
+
+
 class UnauthenticatedError(UnauthorizedError):
     """액세스 토큰이 없거나, 틀렸거나, 끝났거나, 그 세션이 끝났다. 토큰을 갱신하고 다시 요청한다."""
 

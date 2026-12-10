@@ -7,10 +7,12 @@ from app.accounts.dependencies import get_account_service
 from app.accounts.service import AccountService
 from app.audit_logs.dependencies import get_audit_log_service
 from app.audit_logs.service import AuditLogService
+from app.auth_sessions.exceptions import AdminRequiredError
 from app.auth_sessions.repository import AuthSessionRepository
 from app.auth_sessions.schemas import CurrentAccount
 from app.auth_sessions.service import AuthSessionService
 from app.core.config import Settings, get_settings
+from app.enums.accounts import AccountType
 
 # 헤더가 없을 때 FastAPI 기본 403 대신 우리 401(UNAUTHENTICATED)을 내려고 auto_error=False.
 _bearer = HTTPBearer(auto_error=False, description="로그인으로 받은 액세스 토큰")
@@ -70,3 +72,15 @@ async def get_current_account_before_password_change(
         is_password_change_allowed=True,
         is_totp_setup_allowed=True,
     )
+
+
+async def get_current_admin(
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+) -> CurrentAccount:
+    """관리자 로그인 사용자. 관리자만 쓰는 모든 API 가 이 의존성을 쓴다 (AC-03, UC-01).
+
+    get_current_account 와 같고, 병원 담당자면 403 FORBIDDEN.
+    """
+    if current_account.account_type != AccountType.ADMIN:
+        raise AdminRequiredError()
+    return current_account
