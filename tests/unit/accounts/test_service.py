@@ -155,13 +155,22 @@ async def test_verify_login_stopped_account_with_wrong_password_raises_login_fai
 async def test_record_login_valid_record_passes_to_repository(
     service: AccountService, repository: AsyncMock
 ) -> None:
-    record = AccountLoginRecord(
+    visited_at = datetime(2026, 12, 11, 6, 0, tzinfo=UTC)
+
+    await service.record_login(
+        5,
         refresh_token_hash="a" * 64,
-        visited_at=datetime(2026, 12, 11, 6, 0, tzinfo=UTC),
+        visited_at=visited_at,
         ip_address="203.0.113.7",
         user_agent="Mozilla/5.0",
     )
 
-    await service.record_login(5, record)
-
-    repository.update_login.assert_awaited_once_with(5, record)
+    repository.update_login.assert_awaited_once_with(
+        5,
+        AccountLoginRecord(
+            refresh_token_hash="a" * 64,
+            visited_at=visited_at,
+            ip_address="203.0.113.7",
+            user_agent="Mozilla/5.0",
+        ),
+    )

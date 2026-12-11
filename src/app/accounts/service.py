@@ -1,5 +1,6 @@
 import asyncio
 import uuid
+from datetime import datetime
 
 from tortoise.exceptions import IntegrityError
 
@@ -62,6 +63,20 @@ class AccountService:
             raise AccountStoppedError()
         return LoginAccount.model_validate(account)
 
-    async def record_login(self, account_id: int, record: AccountLoginRecord) -> None:
+    async def record_login(
+        self,
+        account_id: int,
+        *,
+        refresh_token_hash: str,
+        visited_at: datetime,
+        ip_address: str | None,
+        user_agent: str | None,
+    ) -> None:
         """로그인에 성공한 계정에 리프레시 토큰 해시와 마지막 접속 정보를 남긴다."""
+        record = AccountLoginRecord(
+            refresh_token_hash=refresh_token_hash,
+            visited_at=visited_at,
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
         await self.repository.update_login(account_id, record)

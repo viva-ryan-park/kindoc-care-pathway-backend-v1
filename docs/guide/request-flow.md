@@ -4,7 +4,7 @@
 이 흐름을 한 번 따라가 보면 폴더 구조(규약 §1)와 레이어(규약 §2)가 왜 그렇게 나뉘었는지 보인다.
 
 ```
-요청 ──▶ RequestContextMiddleware   요청 ID, 로그 문맥, 접근 로그, 처리 못 한 예외 → 500
+요청 ──▶ RequestContextMiddleware   요청 ID, 접속 IP, 로그 문맥, 접근 로그, 처리 못 한 예외 → 500
           │
           ▼
         FastAPI 라우팅 + 요청 검증    본문을 ProductCreateRequest 로 검증 (틀리면 400)

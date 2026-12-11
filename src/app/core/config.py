@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     login_token_seconds: int = Field(default=3600, ge=1)
     refreshed_access_token_seconds: int = Field(default=10800, ge=1)
     refreshed_refresh_token_seconds: int = Field(default=10800, ge=1)
+    # 리프레시 토큰 쿠키에 Secure 를 붙인다.
+    # 로컬은 http 라 Secure 쿠키가 저장되지 않아 로컬에서만 끈다.
+    refresh_cookie_secure: bool = True
 
     @property
     def docs_enabled(self) -> bool:
