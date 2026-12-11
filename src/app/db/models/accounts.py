@@ -1,0 +1,31 @@
+from tortoise import fields
+from tortoise.models import Model
+
+from app.db.base import BaseMixin
+from app.enums.accounts import AccountType
+
+
+class Account(Model, BaseMixin):
+    """Pathway 로그인 계정 (관리자, 병원 담당자)."""
+
+    # 입력한 모양 그대로 저장한다. DB 정렬 규칙이 대소문자를 구분하지 않아
+    # 대소문자만 다른 주소는 고유 제약에 걸린다.
+    email = fields.CharField(max_length=255, unique=True, description="로그인 아이디 (이메일)")
+    password_hash = fields.TextField(description="비밀번호 해시")
+    # 비어 있으면 로그인한 세션이 없다. 원문이 아니라 해시를 넣는다 (보안 점검표 IA-04).
+    refresh_token_hash = fields.TextField(default="", description="리프레시 토큰 해시")
+    name = fields.CharField(max_length=30, description="이름")
+    phone_number = fields.CharField(max_length=100, default="", description="전화번호")
+    account_type = fields.CharEnumField(AccountType, max_length=20, description="계정 유형")
+    # 센터 테이블을 만들 때 외래키로 연결한다. 관리자는 소속 센터가 없다.
+    center_id = fields.BigIntField(null=True, description="소속 센터 번호 (병원 담당자)")
+    # 기본값을 두지 않는다. 계정을 만드는 코드가 반드시 값을 넣는다.
+    is_active = fields.BooleanField(description="사용 여부. 거짓이면 로그인할 수 없다")
+    # 자동 갱신하지 않는다. 로그인, 로그인 뒤 요청, 토큰 갱신 때만 넣는다.
+    # 계정을 고치기만 해도 바뀌면 미사용 기간을 셀 수 없다.
+    last_visit_at = fields.DatetimeField(null=True, description="마지막 접속 시각")
+    last_visit_ip_address = fields.CharField(max_length=45, null=True, description="마지막 접속 IP")
+    last_visit_user_agent = fields.TextField(null=True, description="마지막 접속 브라우저 정보")
+
+    class Meta:
+        table = "accounts"
