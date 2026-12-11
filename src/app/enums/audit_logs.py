@@ -1,0 +1,52 @@
+from enum import StrEnum
+
+
+class AuditActorType(StrEnum):
+    """한 사람의 유형. 로그인 전 사건이나 서버 명령은 SYSTEM 이다."""
+
+    USER = "USER"
+    ADMIN = "ADMIN"
+    SYSTEM = "SYSTEM"
+
+
+class AuditAction(StrEnum):
+    """한 일. 기능이 늘면 여기에 추가한다."""
+
+    LOGIN_SUCCEEDED = "LOGIN_SUCCEEDED"
+    # 없는 아이디이거나 비밀번호가 틀렸다.
+    LOGIN_FAILED = "LOGIN_FAILED"
+    # 비밀번호는 맞지만 사용 중지·중복 로그인으로 받지 않았다.
+    LOGIN_REJECTED = "LOGIN_REJECTED"
+    LOGOUT = "LOGOUT"
+    # 토큰 갱신에 실패했다. 갱신 성공은 남기지 않는다.
+    # 이름에 token 을 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
+    REFRESH_FAILED = "REFRESH_FAILED"
+    ACCOUNT_CREATED = "ACCOUNT_CREATED"
+
+
+class AuditTargetType(StrEnum):
+    """대상 종류. 기능이 늘면 여기에 추가한다."""
+
+    ACCOUNT = "ACCOUNT"
+
+
+class AuditReason(StrEnum):
+    """시스템이 정하는 이유 코드. reason 칸에는 사람이 쓴 사유도 들어간다."""
+
+    # LOGIN_SUCCEEDED: 이전 로그인을 끝내고 들어왔다 (is_force)
+    NEW_LOGIN = "NEW_LOGIN"
+    # LOGIN_FAILED
+    UNKNOWN_EMAIL = "UNKNOWN_EMAIL"
+    # 이름에 password 를 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
+    WRONG_CREDENTIAL = "WRONG_CREDENTIAL"
+    # LOGIN_REJECTED (REFRESH_FAILED 도 ACCOUNT_STOPPED 를 쓴다)
+    ACCOUNT_STOPPED = "ACCOUNT_STOPPED"
+    DUPLICATE_SESSION = "DUPLICATE_SESSION"
+    # REFRESH_FAILED
+    SESSION_EXPIRED = "SESSION_EXPIRED"
+    # 갱신 오류 코드 INVALID_TOKEN 과 짝이다.
+    # 이름에 token 을 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
+    INVALID_SESSION = "INVALID_SESSION"
+    SESSION_REPLACED = "SESSION_REPLACED"
+    # ACCOUNT_CREATED: 서버에서 실행한 명령으로 만들었다
+    SERVER_COMMAND = "SERVER_COMMAND"

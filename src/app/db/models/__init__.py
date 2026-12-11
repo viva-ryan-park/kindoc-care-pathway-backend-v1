@@ -5,5 +5,6 @@ Tortoise 는 이 패키지(app.db.models) 하나만 등록한다 (db/config.py).
 """
 
 from app.db.models.accounts import Account
+from app.db.models.audit_logs import AuditLog
 
-__all__ = ["Account"]
+__all__ = ["Account", "AuditLog"]
