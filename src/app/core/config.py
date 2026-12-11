@@ -3,6 +3,7 @@
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 type Environment = Literal["local", "dev", "qa", "prod", "test"]
@@ -24,6 +25,15 @@ class Settings(BaseSettings):
     log_json: bool = False
 
     cors_origins: list[str] = []
+
+    # 토큰 서명 키 (64자 이상). 기본값을 두지 않는다. 값이 빠지면 앱이 시작할 때 실패한다.
+    # HS512 는 키가 해시 길이(64바이트) 이상이어야 한다 (RFC 7518 3.2).
+    jwt_secret: SecretStr = Field(min_length=64)
+    # 토큰 유효 시간(초). 로그인 때는 액세스·리프레시 토큰 모두 1시간,
+    # 토큰을 갱신할 때는 액세스·리프레시 토큰 모두 3시간이다.
+    login_token_seconds: int = Field(default=3600, ge=1)
+    refreshed_access_token_seconds: int = Field(default=10800, ge=1)
+    refreshed_refresh_token_seconds: int = Field(default=10800, ge=1)
 
     @property
     def docs_enabled(self) -> bool:

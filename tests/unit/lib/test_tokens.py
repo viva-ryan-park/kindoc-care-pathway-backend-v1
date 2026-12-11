@@ -1,0 +1,158 @@
+from datetime import UTC, datetime, timedelta
+
+import jwt
+import pytest
+
+from app.lib.tokens import (
+    InvalidTokenError,
+    TokenExpiredError,
+    decode_access_token,
+    decode_refresh_token,
+    encode_access_token,
+    encode_refresh_token,
+    hash_token,
+)
+
+_SECRET = (
+    "unit-test-only-jwt-secret-0123456789abcdef-0123456789abcdefghijkl"  # pragma: allowlist secret
+)
+_OTHER_SECRET = (
+    "another-unit-test-jwt-secret-0123456789ab-0123456789abcdefghijklm"  # pragma: allowlist secret
+)
+_USER_KEY = "0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f"
+_REFRESH_TOKEN_HASH = "9f2c" * 16
+
+
+def _expires_in(seconds: int) -> datetime:
+    # JWT 의 exp 는 초 단위라 비교할 수 있게 마이크로초를 버린다.
+    return datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=seconds)
+
+
+def _access_token(*, expires_at: datetime | None = None, secret: str = _SECRET) -> str:
+    return encode_access_token(
+        user_key=_USER_KEY,
+        refresh_token_hash=_REFRESH_TOKEN_HASH,
+        expires_at=expires_at or _expires_in(3600),
+        secret=secret,
+    )
+
+
+def _refresh_token(*, expires_at: datetime | None = None, secret: str = _SECRET) -> str:
+    return encode_refresh_token(
+        user_key=_USER_KEY, expires_at=expires_at or _expires_in(3600), secret=secret
+    )
+
+
+def test_decode_access_token_valid_token_returns_same_claims() -> None:
+    expires_at = _expires_in(3600)
+
+    claims = decode_access_token(_access_token(expires_at=expires_at), _SECRET)
+
+    assert claims.user_key == _USER_KEY
+    assert claims.refresh_token_hash == _REFRESH_TOKEN_HASH
+    assert claims.expires_at == expires_at
+
+
+def test_decode_refresh_token_valid_token_returns_same_claims() -> None:
+    expires_at = _expires_in(3600)
+
+    claims = decode_refresh_token(_refresh_token(expires_at=expires_at), _SECRET)
+
+    assert claims.user_key == _USER_KEY
+    assert claims.expires_at == expires_at
+
+
+def test_encode_access_token_does_not_contain_email() -> None:
+    payload = jwt.decode(_access_token(), _SECRET, algorithms=["HS384"])
+
+    assert set(payload) == {"user_key", "refresh_token_hash", "exp"}
+
+
+def test_decode_access_token_expired_raises_token_expired_error() -> None:
+    with pytest.raises(TokenExpiredError):
+        decode_access_token(_access_token(expires_at=_expires_in(-1)), _SECRET)
+
+
+def test_decode_refresh_token_expired_raises_token_expired_error() -> None:
+    with pytest.raises(TokenExpiredError):
+        decode_refresh_token(_refresh_token(expires_at=_expires_in(-1)), _SECRET)
+
+
+def test_decode_access_token_other_secret_raises_invalid_token_error() -> None:
+    with pytest.raises(InvalidTokenError):
+        decode_access_token(_access_token(secret=_OTHER_SECRET), _SECRET)
+
+
+def test_decode_refresh_token_other_secret_raises_invalid_token_error() -> None:
+    with pytest.raises(InvalidTokenError):
+        decode_refresh_token(_refresh_token(secret=_OTHER_SECRET), _SECRET)
+
+
+def test_decode_access_token_refresh_token_given_raises_invalid_token_error() -> None:
+    with pytest.raises(InvalidTokenError):
+        decode_access_token(_refresh_token(), _SECRET)
+
+
+def test_decode_refresh_token_access_token_given_raises_invalid_token_error() -> None:
+    with pytest.raises(InvalidTokenError):
+        decode_refresh_token(_access_token(), _SECRET)
+
+
+@pytest.mark.parametrize("algorithm", ["HS256", "HS512"])
+def test_decode_access_token_other_algorithm_raises_invalid_token_error(algorithm: str) -> None:
+    payload = {
+        "user_key": _USER_KEY,
+        "refresh_token_hash": _REFRESH_TOKEN_HASH,
+        "exp": _expires_in(3600),
+    }
+    token = jwt.encode(payload, _SECRET, algorithm=algorithm)
+
+    with pytest.raises(InvalidTokenError):
+        decode_access_token(token, _SECRET)
+
+
+def test_decode_access_token_unsigned_none_algorithm_raises_invalid_token_error() -> None:
+    payload = {
+        "user_key": _USER_KEY,
+        "refresh_token_hash": _REFRESH_TOKEN_HASH,
+        "exp": _expires_in(3600),
+    }
+    token = jwt.encode(payload, "", algorithm="none")
+
+    with pytest.raises(InvalidTokenError):
+        decode_access_token(token, _SECRET)
+
+
+@pytest.mark.parametrize("missing", ["user_key", "refresh_token_hash", "exp"])
+def test_decode_access_token_missing_claim_raises_invalid_token_error(missing: str) -> None:
+    payload = {
+        "user_key": _USER_KEY,
+        "refresh_token_hash": _REFRESH_TOKEN_HASH,
+        "exp": _expires_in(3600),
+    }
+    del payload[missing]
+    token = jwt.encode(payload, _SECRET, algorithm="HS384")
+
+    with pytest.raises(InvalidTokenError):
+        decode_access_token(token, _SECRET)
+
+
+def test_decode_access_token_empty_user_key_raises_invalid_token_error() -> None:
+    payload = {"user_key": "", "refresh_token_hash": _REFRESH_TOKEN_HASH, "exp": _expires_in(60)}
+    token = jwt.encode(payload, _SECRET, algorithm="HS384")
+
+    with pytest.raises(InvalidTokenError):
+        decode_access_token(token, _SECRET)
+
+
+def test_decode_access_token_not_jwt_raises_invalid_token_error() -> None:
+    with pytest.raises(InvalidTokenError):
+        decode_access_token("not-a-jwt", _SECRET)
+
+
+def test_hash_token_same_token_returns_same_sha256_hex() -> None:
+    token = _refresh_token()
+
+    assert hash_token(token) == hash_token(token)
+    assert len(hash_token(token)) == 64
+    assert hash_token(token) != hash_token(token + "x")

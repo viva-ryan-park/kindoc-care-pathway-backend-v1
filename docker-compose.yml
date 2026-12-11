@@ -30,6 +30,7 @@ services:
     environment:
       DATABASE_URL: mysql://app:app@db:3306/kindoc-care-pathway-server # pragma: allowlist secret (로컬 전용 값)
       ENVIRONMENT: local
+      JWT_SECRET: local-only-jwt-secret-for-docker-compose-app-0123456789abcdefghij # pragma: allowlist secret (로컬 전용 값)
       LOG_JSON: "true" # 운영과 같은 한 줄 JSON 로그를 확인한다
       GUNICORN_WORKERS: "2"
     depends_on:

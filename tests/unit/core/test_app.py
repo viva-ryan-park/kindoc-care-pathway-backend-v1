@@ -5,6 +5,7 @@ from collections.abc import Callable
 import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
+from pydantic import ValidationError
 
 from tests.unit.core.conftest import MakeApp
 
@@ -59,3 +60,9 @@ async def test_cors_preflight_response_also_has_request_id(
 
     assert response.status_code == 200
     assert "X-Request-ID" in response.headers
+
+
+def test_create_app_short_jwt_secret_fails_at_startup(make_app: MakeApp) -> None:
+    # 서명 키가 64자보다 짧으면 앱이 뜨지 않는다.
+    with pytest.raises(ValidationError):
+        make_app(JWT_SECRET="x" * 63)
