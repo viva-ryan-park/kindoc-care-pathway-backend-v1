@@ -391,3 +391,15 @@ def test_ensure_admin_admin_account_passes(service: AuthService) -> None:
     )
 
     service.ensure_admin(account)
+
+
+async def test_logout_clears_refresh_token_of_current_account(
+    service: AuthService, account_service: AsyncMock
+) -> None:
+    account = CurrentAccount(
+        id=5, user_key=_USER_KEY, name="김담당", account_type=AccountType.USER, center_id=7
+    )
+
+    await service.logout(account)
+
+    account_service.clear_refresh_token.assert_awaited_once_with(5)

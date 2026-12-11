@@ -2,8 +2,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, Cookie, Depends, Response, status
 
-from app.auth.dependencies import get_auth_service, get_client_info
-from app.auth.schemas import ClientInfo, LoginRequest, LoginResponse, TokenRefreshResponse
+from app.auth.dependencies import get_auth_service, get_client_info, get_current_account
+from app.auth.schemas import (
+    ClientInfo,
+    CurrentAccount,
+    LoginRequest,
+    LoginResponse,
+    TokenRefreshResponse,
+)
 from app.auth.service import AuthService
 from app.core.config import Settings, get_settings
 from app.core.responses import ApiResponse, ok
@@ -65,6 +71,27 @@ async def refresh(
     return ok(result.response)
 
 
+@router.post(
+    "/logout",
+    response_model=ApiResponse[None],
+    status_code=status.HTTP_200_OK,
+    summary="로그아웃",
+)
+async def logout(
+    response: Response,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[AuthService, Depends(get_auth_service)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ApiResponse[None]:
+    """로그인을 끝내고 리프레시 토큰 쿠키를 지운다. 갖고 있던 액세스 토큰도 바로 거절된다.
+
+    액세스 토큰이 맞지 않으면 401 UNAUTHENTICATED.
+    """
+    await service.logout(current_account)
+    _delete_refresh_cookie(response, settings)
+    return ok(None)
+
+
 def _set_refresh_cookie(
     response: Response, refresh_token: str, max_age: int, settings: Settings
 ) -> None:
@@ -72,6 +99,17 @@ def _set_refresh_cookie(
         REFRESH_COOKIE_NAME,
         refresh_token,
         max_age=max_age,
+        path=_REFRESH_COOKIE_PATH,
+        secure=settings.refresh_cookie_secure,
+        httponly=True,
+        samesite="strict",
+    )
+
+
+def _delete_refresh_cookie(response: Response, settings: Settings) -> None:
+    # 넣을 때와 이름·경로·속성이 같아야 브라우저가 같은 쿠키로 보고 지운다.
+    response.delete_cookie(
+        REFRESH_COOKIE_NAME,
         path=_REFRESH_COOKIE_PATH,
         secure=settings.refresh_cookie_secure,
         httponly=True,

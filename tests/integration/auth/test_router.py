@@ -12,6 +12,7 @@ from tests.factories.accounts import PASSWORD, create_account
 
 _LOGIN_URL = "/api/v1/auth/login"
 _REFRESH_URL = "/api/v1/auth/refresh"
+_LOGOUT_URL = "/api/v1/auth/logout"
 
 
 async def test_login_valid_credentials_returns_access_token_and_account(
@@ -264,3 +265,69 @@ async def test_refresh_stopped_account_returns_403_account_stopped(client: Async
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "ACCOUNT_STOPPED"
     assert (await Account.get(id=account.id)).refresh_token_hash == hash_token(current)
+
+
+async def _login_with_access_token(client: AsyncClient) -> tuple[str, str]:
+    """로그인하고 액세스 토큰과 리프레시 토큰 쿠키 값을 돌려준다."""
+    response = await client.post(
+        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
+    )
+    refresh_token = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME].value
+    return response.json()["data"]["access_token"], refresh_token
+
+
+async def _logout(client: AsyncClient, access_token: str | None) -> Response:
+    headers = {"Authorization": f"Bearer {access_token}"} if access_token else {}
+    return await client.post(_LOGOUT_URL, headers=headers)
+
+
+async def test_logout_valid_token_clears_refresh_token_and_cookie(client: AsyncClient) -> None:
+    account = await create_account(email="kim@kindoc.care")
+    access_token, _ = await _login_with_access_token(client)
+
+    response = await _logout(client, access_token)
+
+    assert response.status_code == 200
+    assert response.json()["data"] is None
+    cookie = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME]
+    assert cookie.value == ""
+    assert (cookie["max-age"], cookie["path"]) == ("0", "/api/v1/auth")
+    assert (cookie["httponly"], cookie["secure"]) == (True, True)
+    assert cookie["samesite"].lower() == "strict"
+    saved = await Account.get(id=account.id)
+    assert (saved.refresh_token_hash, saved.refresh_token_expires_at) == ("", None)
+
+
+async def test_logout_then_same_tokens_are_rejected(client: AsyncClient) -> None:
+    await create_account(email="kim@kindoc.care")
+    access_token, refresh_token = await _login_with_access_token(client)
+    await _logout(client, access_token)
+
+    access_response = await _logout(client, access_token)
+    refresh_response = await _refresh(client, refresh_token)
+
+    assert access_response.status_code == 401
+    assert access_response.json()["error"]["code"] == "UNAUTHENTICATED"
+    assert refresh_response.status_code == 401
+    assert refresh_response.json()["error"]["code"] == "SESSION_EXPIRED"
+
+
+async def test_logout_then_login_without_force_succeeds(client: AsyncClient) -> None:
+    # 로그아웃하면 로그인된 곳이 없으므로 중복 로그인으로 막히지 않는다.
+    await create_account(email="kim@kindoc.care")
+    access_token, _ = await _login_with_access_token(client)
+    await _logout(client, access_token)
+
+    response = await client.post(
+        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
+    )
+
+    assert response.status_code == 200
+
+
+async def test_logout_no_token_returns_401_unauthenticated(client: AsyncClient) -> None:
+    response = await _logout(client, None)
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHENTICATED"
+    assert "set-cookie" not in response.headers

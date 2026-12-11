@@ -199,3 +199,7 @@ class AuthService:
         """관리자가 아니면 AdminRequiredError."""
         if account.account_type != AccountType.ADMIN:
             raise AdminRequiredError()
+
+    async def logout(self, account: CurrentAccount) -> None:
+        """리프레시 토큰을 비워 로그인을 끝낸다. 갖고 있던 액세스 토큰도 바로 쓸 수 없다."""
+        await self.account_service.clear_refresh_token(account.id)

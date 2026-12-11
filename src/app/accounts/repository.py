@@ -64,3 +64,8 @@ class AccountRepository:
             last_visit_ip_address=ip_address,
             last_visit_user_agent=user_agent,
         )
+
+    async def clear_refresh_token(self, account_id: int) -> None:
+        await Account.filter(id=account_id).update(
+            refresh_token_hash="", refresh_token_expires_at=None
+        )

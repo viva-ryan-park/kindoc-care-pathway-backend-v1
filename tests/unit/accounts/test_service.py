@@ -291,3 +291,11 @@ async def test_get_session_account_known_user_key_returns_name_type_and_center(
         AccountType.USER,
         7,
     )
+
+
+async def test_clear_refresh_token_passes_to_repository(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    await service.clear_refresh_token(5)
+
+    repository.clear_refresh_token.assert_awaited_once_with(5)

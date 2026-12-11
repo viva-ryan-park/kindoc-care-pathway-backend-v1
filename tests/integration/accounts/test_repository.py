@@ -199,3 +199,21 @@ async def test_update_last_visit_valid_values_saves_only_visit_fields(
     assert saved.updated_at == created.updated_at
     assert saved.refresh_token_hash == "a" * 64
     assert (await Account.get(id=other.id)).last_visit_at is None
+
+
+async def test_clear_refresh_token_empties_only_that_account(
+    repository: AccountRepository,
+) -> None:
+    expires_at = datetime(2026, 12, 11, 9, 0, tzinfo=UTC)
+    account = await create_account(refresh_token_hash="a" * 64, refresh_token_expires_at=expires_at)
+    other = await create_account(refresh_token_hash="b" * 64, refresh_token_expires_at=expires_at)
+
+    await repository.clear_refresh_token(account.id)
+
+    saved = await Account.get(id=account.id)
+    assert (saved.refresh_token_hash, saved.refresh_token_expires_at) == ("", None)
+    untouched = await Account.get(id=other.id)
+    assert (untouched.refresh_token_hash, untouched.refresh_token_expires_at) == (
+        "b" * 64,
+        expires_at,
+    )

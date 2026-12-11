@@ -127,6 +127,10 @@ class AccountService:
             account_id, visited_at=visited_at, ip_address=ip_address, user_agent=user_agent
         )
 
+    async def clear_refresh_token(self, account_id: int) -> None:
+        """리프레시 토큰 해시와 만료 시각을 비운다. 그 로그인의 토큰을 더 쓸 수 없다."""
+        await self.repository.clear_refresh_token(account_id)
+
 
 def _has_active_session(account: Account) -> bool:
     """리프레시 토큰 해시가 있고 그 토큰이 아직 끝나지 않았으면 로그인된 곳이 있다."""
