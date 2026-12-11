@@ -1,12 +1,11 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Cookie, Depends, Request, Response, status
+from fastapi import APIRouter, Cookie, Depends, Response, status
 
-from app.auth.dependencies import get_auth_service
+from app.auth.dependencies import get_auth_service, get_client_info
 from app.auth.schemas import ClientInfo, LoginRequest, LoginResponse, TokenRefreshResponse
 from app.auth.service import AuthService
 from app.core.config import Settings, get_settings
-from app.core.context import get_client_ip
 from app.core.responses import ApiResponse, ok
 
 router = APIRouter(prefix="/auth", tags=["로그인"])
@@ -24,7 +23,7 @@ _REFRESH_COOKIE_PATH = "/api/v1/auth"
 )
 async def login(
     request: LoginRequest,
-    http_request: Request,
+    client: Annotated[ClientInfo, Depends(get_client_info)],
     response: Response,
     service: Annotated[AuthService, Depends(get_auth_service)],
     settings: Annotated[Settings, Depends(get_settings)],
@@ -37,7 +36,7 @@ async def login(
 
     리프레시 토큰은 Set-Cookie 로 준다.
     """
-    result = await service.login(request, _client_info(http_request))
+    result = await service.login(request, client)
     _set_refresh_cookie(response, result.refresh_token, result.refresh_cookie_max_age, settings)
     return ok(result.response)
 
@@ -64,10 +63,6 @@ async def refresh(
     result = await service.refresh(refresh_token)
     _set_refresh_cookie(response, result.refresh_token, result.refresh_cookie_max_age, settings)
     return ok(result.response)
-
-
-def _client_info(http_request: Request) -> ClientInfo:
-    return ClientInfo(ip_address=get_client_ip(), user_agent=http_request.headers.get("user-agent"))
 
 
 def _set_refresh_cookie(

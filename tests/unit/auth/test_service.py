@@ -8,25 +8,28 @@ from pydantic import SecretStr
 from pytest_mock import MockerFixture
 
 from app.accounts.exceptions import AccountStoppedError, LoginFailedError
-from app.accounts.schemas import LoginAccount, SessionAccount
+from app.accounts.schemas import LoginAccount
 from app.accounts.service import AccountService
 from app.auth.exceptions import (
+    AdminRequiredError,
     DuplicateSessionError,
     SessionExpiredError,
     SessionReplacedError,
     SessionTokenInvalidError,
+    UnauthenticatedError,
 )
-from app.auth.schemas import ClientInfo, LoginRequest
+from app.auth.schemas import ClientInfo, CurrentAccount, LoginRequest
 from app.auth.service import AuthService
 from app.core.config import Settings
 from app.enums.accounts import AccountType
 from app.lib.tokens import (
     decode_access_token,
     decode_refresh_token,
+    encode_access_token,
     encode_refresh_token,
     hash_token,
 )
-from tests.factories.accounts import PASSWORD
+from tests.factories.accounts import PASSWORD, build_session_account
 
 _JWT_SECRET = "unit-test-only-jwt-secret-for-auth-service-" + "0" * 30  # pragma: allowlist secret
 _USER_KEY = "0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f"
@@ -159,8 +162,8 @@ def _refresh_token(*, expires_in: timedelta = timedelta(hours=1), secret: str = 
 def _with_session_account(
     account_service: AsyncMock, refresh_token_hash: str, *, is_active: bool = True
 ) -> None:
-    account_service.get_session_account.return_value = SessionAccount(
-        id=5, user_key=_USER_KEY, is_active=is_active, refresh_token_hash=refresh_token_hash
+    account_service.get_session_account.return_value = build_session_account(
+        user_key=_USER_KEY, is_active=is_active, refresh_token_hash=refresh_token_hash
     )
     account_service.replace_refresh_token.return_value = True
 
@@ -276,3 +279,115 @@ async def test_refresh_hash_changed_before_saving_raises_session_replaced(
 
     with pytest.raises(SessionReplacedError):
         await service.refresh(current)
+
+
+def _access_token(
+    *,
+    refresh_token_hash: str = "a" * 64,
+    expires_in: timedelta = timedelta(hours=1),
+    secret: str = _JWT_SECRET,
+) -> str:
+    return encode_access_token(
+        user_key=_USER_KEY,
+        refresh_token_hash=refresh_token_hash,
+        expires_at=datetime.now(UTC) + expires_in,
+        secret=secret,
+    )
+
+
+async def test_authenticate_valid_token_returns_current_account(
+    service: AuthService, account_service: AsyncMock
+) -> None:
+    account_service.get_session_account.return_value = build_session_account(
+        user_key=_USER_KEY, account_type=AccountType.USER, center_id=7
+    )
+
+    account = await service.authenticate(_access_token(), _CLIENT)
+
+    account_service.get_session_account.assert_awaited_once_with(_USER_KEY)
+    assert account == CurrentAccount(
+        id=5, user_key=_USER_KEY, name="김담당", account_type=AccountType.USER, center_id=7
+    )
+
+
+async def test_authenticate_valid_token_records_visit_with_client(
+    service: AuthService, account_service: AsyncMock
+) -> None:
+    account_service.get_session_account.return_value = build_session_account(user_key=_USER_KEY)
+    before = datetime.now(UTC)
+
+    await service.authenticate(_access_token(), _CLIENT)
+
+    args = account_service.record_visit.await_args
+    assert args.args == (5,)
+    assert (args.kwargs["ip_address"], args.kwargs["user_agent"]) == ("203.0.113.7", "Mozilla/5.0")
+    assert args.kwargs["visited_at"] >= before
+
+
+@pytest.mark.parametrize(
+    "access_token",
+    [
+        None,
+        "",
+        "not-a-jwt",
+        _access_token(expires_in=timedelta(seconds=-1)),
+        _access_token(secret="other-secret-" + "0" * 60),  # pragma: allowlist secret
+    ],
+)
+async def test_authenticate_missing_or_bad_token_raises_unauthenticated(
+    service: AuthService, account_service: AsyncMock, access_token: str | None
+) -> None:
+    with pytest.raises(UnauthenticatedError):
+        await service.authenticate(access_token, _CLIENT)
+
+    account_service.record_visit.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("stored_hash", "is_active"),
+    [
+        # 로그아웃해서 비었다.
+        ("", True),
+        # 다른 곳의 로그인이나 토큰 갱신으로 바뀌었다.
+        ("b" * 64, True),
+        # 사용이 중지됐다. 끝난 로그인이 아닌데도 같은 오류로 알린다.
+        ("a" * 64, False),
+    ],
+)
+async def test_authenticate_ended_session_or_stopped_raises_unauthenticated(
+    service: AuthService, account_service: AsyncMock, stored_hash: str, is_active: bool
+) -> None:
+    account_service.get_session_account.return_value = build_session_account(
+        user_key=_USER_KEY, refresh_token_hash=stored_hash, is_active=is_active
+    )
+
+    with pytest.raises(UnauthenticatedError):
+        await service.authenticate(_access_token(refresh_token_hash="a" * 64), _CLIENT)
+
+    account_service.record_visit.assert_not_awaited()
+
+
+async def test_authenticate_unknown_account_raises_unauthenticated(
+    service: AuthService, account_service: AsyncMock
+) -> None:
+    account_service.get_session_account.return_value = None
+
+    with pytest.raises(UnauthenticatedError):
+        await service.authenticate(_access_token(), _CLIENT)
+
+
+def test_ensure_admin_hospital_account_raises_admin_required(service: AuthService) -> None:
+    account = CurrentAccount(
+        id=5, user_key=_USER_KEY, name="김담당", account_type=AccountType.USER, center_id=7
+    )
+
+    with pytest.raises(AdminRequiredError):
+        service.ensure_admin(account)
+
+
+def test_ensure_admin_admin_account_passes(service: AuthService) -> None:
+    account = CurrentAccount(
+        id=5, user_key=_USER_KEY, name="홍길동", account_type=AccountType.ADMIN, center_id=None
+    )
+
+    service.ensure_admin(account)

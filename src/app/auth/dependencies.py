@@ -1,11 +1,17 @@
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.accounts.dependencies import get_account_service
 from app.accounts.service import AccountService
+from app.auth.schemas import ClientInfo, CurrentAccount
 from app.auth.service import AuthService
 from app.core.config import Settings, get_settings
+from app.core.context import get_client_ip
+
+# 헤더가 없을 때 FastAPI 기본 403 대신 우리 401(UNAUTHENTICATED)을 내려고 auto_error=False.
+_bearer = HTTPBearer(auto_error=False, description="로그인으로 받은 액세스 토큰")
 
 
 def get_auth_service(
@@ -13,3 +19,32 @@ def get_auth_service(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AuthService:
     return AuthService(account_service, settings)
+
+
+def get_client_info(request: Request) -> ClientInfo:
+    """요청을 보낸 곳. IP 는 미들웨어가 정한 값을 쓴다."""
+    return ClientInfo(ip_address=get_client_ip(), user_agent=request.headers.get("user-agent"))
+
+
+async def get_current_account(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[AuthService, Depends(get_auth_service)],
+) -> CurrentAccount:
+    """로그인한 계정. 로그인이 필요한 모든 API 가 이 의존성을 쓴다.
+
+    확인에 실패하면 401 UNAUTHENTICATED. 화면은 토큰을 갱신하고 다시 요청한다.
+    """
+    return await service.authenticate(credentials.credentials if credentials else None, client)
+
+
+async def get_current_admin(
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[AuthService, Depends(get_auth_service)],
+) -> CurrentAccount:
+    """로그인한 관리자. 관리자만 쓰는 API 가 이 의존성을 쓴다.
+
+    get_current_account 를 통과한 뒤, 병원 담당자면 403 ADMIN_REQUIRED.
+    """
+    service.ensure_admin(current_account)
+    return current_account

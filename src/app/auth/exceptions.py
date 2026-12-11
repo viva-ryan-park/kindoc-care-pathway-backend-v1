@@ -1,4 +1,4 @@
-from app.core.exceptions import ConflictError, UnauthorizedError
+from app.core.exceptions import ConflictError, ForbiddenError, UnauthorizedError
 
 
 class DuplicateSessionError(ConflictError):
@@ -31,3 +31,20 @@ class SessionReplacedError(UnauthorizedError):
 
     code = "SESSION_REPLACED"
     message = "다른 기기에서 로그인되어 로그아웃되었습니다."
+
+
+class UnauthenticatedError(UnauthorizedError):
+    """액세스 토큰이 없거나, 틀렸거나, 끝났거나, 그 로그인이 끝났거나, 사용이 중지된 계정이다.
+
+    이유를 나누지 않는다. 화면은 토큰을 갱신해 보고, 갱신 응답의 오류 코드로 이유를 안다.
+    """
+
+    code = "UNAUTHENTICATED"
+    message = "로그인이 필요합니다."
+
+
+class AdminRequiredError(ForbiddenError):
+    """관리자만 쓰는 API 를 병원 담당자가 불렀다."""
+
+    code = "ADMIN_REQUIRED"
+    message = "관리자 권한이 없습니다."

@@ -175,3 +175,27 @@ async def test_update_refresh_token_current_hash_changed_keeps_and_returns_false
     assert is_replaced is False
     saved = await Account.get(id=account.id)
     assert (saved.refresh_token_hash, saved.refresh_token_expires_at) == ("c" * 64, None)
+
+
+async def test_update_last_visit_valid_values_saves_only_visit_fields(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account(refresh_token_hash="a" * 64)
+    other = await create_account()
+    created = await Account.get(id=account.id)
+    visited_at = datetime(2026, 12, 11, 6, 0, tzinfo=UTC)
+
+    await repository.update_last_visit(
+        account.id, visited_at=visited_at, ip_address="203.0.113.7", user_agent="Mozilla/5.0"
+    )
+
+    saved = await Account.get(id=account.id)
+    assert (saved.last_visit_at, saved.last_visit_ip_address, saved.last_visit_user_agent) == (
+        visited_at,
+        "203.0.113.7",
+        "Mozilla/5.0",
+    )
+    # 접속 기록은 계정 정보를 고친 것이 아니다.
+    assert saved.updated_at == created.updated_at
+    assert saved.refresh_token_hash == "a" * 64
+    assert (await Account.get(id=other.id)).last_visit_at is None

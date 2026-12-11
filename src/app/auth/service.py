@@ -2,13 +2,16 @@ from datetime import UTC, datetime, timedelta
 
 from app.accounts.service import AccountService
 from app.auth.exceptions import (
+    AdminRequiredError,
     DuplicateSessionError,
     SessionExpiredError,
     SessionReplacedError,
     SessionTokenInvalidError,
+    UnauthenticatedError,
 )
 from app.auth.schemas import (
     ClientInfo,
+    CurrentAccount,
     LoginRequest,
     LoginResponse,
     LoginResult,
@@ -16,9 +19,11 @@ from app.auth.schemas import (
     TokenRefreshResult,
 )
 from app.core.config import Settings
+from app.enums.accounts import AccountType
 from app.lib.tokens import (
     InvalidTokenError,
     TokenExpiredError,
+    decode_access_token,
     decode_refresh_token,
     encode_access_token,
     encode_refresh_token,
@@ -150,3 +155,47 @@ class AuthService:
             refresh_token=new_refresh_token,
             refresh_cookie_max_age=self.settings.refreshed_refresh_token_seconds,
         )
+
+    async def authenticate(self, access_token: str | None, client: ClientInfo) -> CurrentAccount:
+        """액세스 토큰으로 로그인한 계정을 찾고 마지막 접속 정보를 남긴다.
+
+        토큰 → 계정 → 저장된 리프레시 토큰 해시 → 사용 여부 순서로 본다.
+        끝난 로그인의 토큰으로는 계정 상태를 판단하지 않는다.
+        어느 단계에서 실패해도 UnauthenticatedError 하나로 알린다.
+        """
+        if not access_token:
+            raise UnauthenticatedError()
+        secret = self.settings.jwt_secret.get_secret_value()
+        try:
+            claims = decode_access_token(access_token, secret)
+        except (TokenExpiredError, InvalidTokenError) as error:
+            raise UnauthenticatedError() from error
+
+        account = await self.account_service.get_session_account(claims.user_key)
+        if account is None:
+            raise UnauthenticatedError()
+        # 로그아웃해 비었거나, 다른 곳의 로그인·토큰 갱신으로 리프레시 토큰이 바뀌었다.
+        # 토큰 안의 해시는 비어 있을 수 없어(lib/tokens.py), 비교 하나로 두 경우를 모두 막는다.
+        if account.refresh_token_hash != claims.refresh_token_hash:
+            raise UnauthenticatedError()
+        if not account.is_active:
+            raise UnauthenticatedError()
+
+        await self.account_service.record_visit(
+            account.id,
+            visited_at=datetime.now(UTC),
+            ip_address=client.ip_address,
+            user_agent=client.user_agent,
+        )
+        return CurrentAccount(
+            id=account.id,
+            user_key=account.user_key,
+            name=account.name,
+            account_type=account.account_type,
+            center_id=account.center_id,
+        )
+
+    def ensure_admin(self, account: CurrentAccount) -> None:
+        """관리자가 아니면 AdminRequiredError."""
+        if account.account_type != AccountType.ADMIN:
+            raise AdminRequiredError()

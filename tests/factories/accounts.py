@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from itertools import count
 from uuid import uuid4
 
+from app.accounts.schemas import SessionAccount
 from app.db.models import Account
 from app.enums.accounts import AccountType
 
@@ -68,4 +69,25 @@ def build_account(
         refresh_token_expires_at=refresh_token_expires_at,
         created_at=now,
         updated_at=now,
+    )
+
+
+def build_session_account(
+    *,
+    id: int = 5,
+    user_key: str = "0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f",
+    account_type: AccountType = AccountType.USER,
+    center_id: int | None = 7,
+    is_active: bool = True,
+    refresh_token_hash: str = "a" * 64,
+) -> SessionAccount:
+    """계정 서비스가 돌려주는 토큰 계정 (단위 테스트용)."""
+    return SessionAccount(
+        id=id,
+        user_key=user_key,
+        name="김담당",
+        account_type=account_type,
+        center_id=center_id,
+        is_active=is_active,
+        refresh_token_hash=refresh_token_hash,
     )

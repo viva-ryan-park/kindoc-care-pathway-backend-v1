@@ -18,12 +18,11 @@ from app.accounts.schemas import (
     AccountCreateData,
     AccountCreateRequest,
     AccountLoginRecord,
-    SessionAccount,
 )
 from app.accounts.service import AccountService
 from app.enums.accounts import AccountType
 from app.lib.passwords import verify_password
-from tests.factories.accounts import PASSWORD, build_account
+from tests.factories.accounts import PASSWORD, build_account, build_session_account
 
 
 @pytest.fixture
@@ -235,14 +234,14 @@ async def test_get_session_account_unknown_user_key_returns_none(
 
 
 def test_ensure_active_stopped_account_raises_account_stopped(service: AccountService) -> None:
-    account = SessionAccount(id=5, user_key="key", is_active=False, refresh_token_hash="a" * 64)
+    account = build_session_account(is_active=False)
 
     with pytest.raises(AccountStoppedError):
         service.ensure_active(account)
 
 
 def test_ensure_active_active_account_passes(service: AccountService) -> None:
-    account = SessionAccount(id=5, user_key="key", is_active=True, refresh_token_hash="a" * 64)
+    account = build_session_account(is_active=True)
 
     service.ensure_active(account)
 
@@ -260,4 +259,35 @@ async def test_replace_refresh_token_returns_repository_result(
     assert is_replaced is False
     repository.update_refresh_token.assert_awaited_once_with(
         5, current_hash="a" * 64, new_hash="b" * 64, new_expires_at=expires_at
+    )
+
+
+async def test_record_visit_valid_values_passes_to_repository(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    visited_at = datetime(2026, 12, 11, 6, 0, tzinfo=UTC)
+
+    await service.record_visit(
+        5, visited_at=visited_at, ip_address="203.0.113.7", user_agent="Mozilla/5.0"
+    )
+
+    repository.update_last_visit.assert_awaited_once_with(
+        5, visited_at=visited_at, ip_address="203.0.113.7", user_agent="Mozilla/5.0"
+    )
+
+
+async def test_get_session_account_known_user_key_returns_name_type_and_center(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_by_user_key.return_value = build_account(
+        id=5, name="김담당", account_type=AccountType.USER, center_id=7
+    )
+
+    account = await service.get_session_account("0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f")
+
+    assert account is not None
+    assert (account.name, account.account_type, account.center_id) == (
+        "김담당",
+        AccountType.USER,
+        7,
     )

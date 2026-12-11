@@ -114,6 +114,19 @@ class AccountService:
             account_id, current_hash=current_hash, new_hash=new_hash, new_expires_at=new_expires_at
         )
 
+    async def record_visit(
+        self,
+        account_id: int,
+        *,
+        visited_at: datetime,
+        ip_address: str | None,
+        user_agent: str | None,
+    ) -> None:
+        """로그인한 계정이 API 를 부를 때마다 마지막 접속 정보를 남긴다."""
+        await self.repository.update_last_visit(
+            account_id, visited_at=visited_at, ip_address=ip_address, user_agent=user_agent
+        )
+
 
 def _has_active_session(account: Account) -> bool:
     """리프레시 토큰 해시가 있고 그 토큰이 아직 끝나지 않았으면 로그인된 곳이 있다."""

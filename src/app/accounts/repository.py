@@ -49,3 +49,18 @@ class AccountRepository:
             refresh_token_hash=new_hash, refresh_token_expires_at=new_expires_at
         )
         return updated_count == 1
+
+    async def update_last_visit(
+        self,
+        account_id: int,
+        *,
+        visited_at: datetime,
+        ip_address: str | None,
+        user_agent: str | None,
+    ) -> None:
+        # 쿼리 update 는 지정한 칸만 쓴다. updated_at(계정 정보를 고친 시각)은 바뀌지 않는다.
+        await Account.filter(id=account_id).update(
+            last_visit_at=visited_at,
+            last_visit_ip_address=ip_address,
+            last_visit_user_agent=user_agent,
+        )

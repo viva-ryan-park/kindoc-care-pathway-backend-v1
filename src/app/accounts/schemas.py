@@ -63,10 +63,13 @@ class LoginAccount(Schema):
 
 
 class SessionAccount(Schema):
-    """토큰 갱신 때 리프레시 토큰을 맞춰 보려고 읽는 계정."""
+    """토큰의 user_key 로 찾은 계정. 토큰 확인·갱신 때 저장된 리프레시 토큰 해시와 맞춰 본다."""
 
     id: int = Field(description="계정 번호")
     user_key: str = Field(description="계정 키 (UUID)")
+    name: str = Field(description="이름")
+    account_type: AccountType = Field(description="계정 유형")
+    center_id: int | None = Field(description="소속 센터 번호 (병원 담당자)")
     is_active: bool = Field(description="사용 여부")
     refresh_token_hash: str = Field(description="리프레시 토큰 해시. 비어 있으면 로그아웃한 상태")
 

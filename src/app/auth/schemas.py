@@ -43,6 +43,16 @@ class TokenRefreshResponse(Schema):
     )
 
 
+class CurrentAccount(Schema):
+    """로그인한 계정. 로그인이 필요한 API 가 get_current_account 로 받는다."""
+
+    id: int = Field(description="계정 번호")
+    user_key: str = Field(description="계정 키 (UUID)")
+    name: str = Field(description="이름")
+    account_type: AccountType = Field(description="계정 유형")
+    center_id: int | None = Field(description="소속 센터 번호 (병원 담당자)")
+
+
 @dataclass(frozen=True)
 class ClientInfo:
     """router → service 전달용. 요청을 보낸 곳."""
