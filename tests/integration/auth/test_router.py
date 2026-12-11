@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from http.cookies import SimpleCookie
 
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 
 from app.auth.router import REFRESH_COOKIE_NAME
 from app.db.models import Account
@@ -11,6 +11,7 @@ from app.lib.tokens import hash_token
 from tests.factories.accounts import PASSWORD, create_account
 
 _LOGIN_URL = "/api/v1/auth/login"
+_REFRESH_URL = "/api/v1/auth/refresh"
 
 
 async def test_login_valid_credentials_returns_access_token_and_account(
@@ -175,3 +176,91 @@ async def test_login_twice_without_force_returns_409_duplicate_session(
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "DUPLICATE_SESSION"
+
+
+async def _login(client: AsyncClient) -> str:
+    """로그인하고 받은 리프레시 토큰 쿠키 값을 돌려준다."""
+    response = await client.post(
+        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
+    )
+    return SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME].value
+
+
+async def _refresh(client: AsyncClient, refresh_token: str | None) -> Response:
+    headers = {"Cookie": f"{REFRESH_COOKIE_NAME}={refresh_token}"} if refresh_token else {}
+    return await client.post(_REFRESH_URL, headers=headers)
+
+
+async def test_refresh_valid_cookie_returns_new_tokens_and_cookie(client: AsyncClient) -> None:
+    account = await create_account(email="kim@kindoc.care")
+    current = await _login(client)
+    logged_in = await Account.get(id=account.id)
+
+    response = await _refresh(client, current)
+
+    assert response.status_code == 200
+    assert set(response.json()["data"]) == {
+        "access_token",
+        "access_token_expires_at",
+        "refresh_token_expires_at",
+    }
+    cookie = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME]
+    assert cookie.value != current
+    assert (cookie["path"], cookie["max-age"], cookie["httponly"]) == (
+        "/api/v1/auth",
+        "10800",
+        True,
+    )
+    saved = await Account.get(id=account.id)
+    assert saved.refresh_token_hash == hash_token(cookie.value)
+    # 갱신은 마지막 접속 정보를 바꾸지 않는다.
+    assert saved.last_visit_at == logged_in.last_visit_at
+
+
+async def test_refresh_used_cookie_again_returns_401_session_replaced(client: AsyncClient) -> None:
+    await create_account(email="kim@kindoc.care")
+    current = await _login(client)
+    await _refresh(client, current)
+
+    response = await _refresh(client, current)
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "SESSION_REPLACED"
+
+
+async def test_refresh_no_cookie_returns_401_session_expired(client: AsyncClient) -> None:
+    response = await _refresh(client, None)
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "SESSION_EXPIRED"
+
+
+async def test_refresh_wrong_cookie_returns_401_invalid_token(client: AsyncClient) -> None:
+    response = await _refresh(client, "not-a-jwt")
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "INVALID_TOKEN"
+
+
+async def test_refresh_after_logout_returns_401_session_expired(client: AsyncClient) -> None:
+    account = await create_account(email="kim@kindoc.care")
+    current = await _login(client)
+    # 로그아웃하면 저장된 해시가 빈다.
+    await Account.filter(id=account.id).update(refresh_token_hash="", refresh_token_expires_at=None)
+
+    response = await _refresh(client, current)
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "SESSION_EXPIRED"
+
+
+async def test_refresh_stopped_account_returns_403_account_stopped(client: AsyncClient) -> None:
+    account = await create_account(email="kim@kindoc.care")
+    current = await _login(client)
+    await Account.filter(id=account.id).update(is_active=False)
+
+    response = await _refresh(client, current)
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ACCOUNT_STOPPED"
+    assert (await Account.get(id=account.id)).refresh_token_hash == hash_token(current)

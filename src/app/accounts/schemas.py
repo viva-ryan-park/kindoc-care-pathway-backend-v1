@@ -62,6 +62,15 @@ class LoginAccount(Schema):
     )
 
 
+class SessionAccount(Schema):
+    """토큰 갱신 때 리프레시 토큰을 맞춰 보려고 읽는 계정."""
+
+    id: int = Field(description="계정 번호")
+    user_key: str = Field(description="계정 키 (UUID)")
+    is_active: bool = Field(description="사용 여부")
+    refresh_token_hash: str = Field(description="리프레시 토큰 해시. 비어 있으면 로그아웃한 상태")
+
+
 @dataclass(frozen=True)
 class AccountLoginRecord:
     """로그인에 성공했을 때 계정에 남기는 값. service → repository 전달용."""

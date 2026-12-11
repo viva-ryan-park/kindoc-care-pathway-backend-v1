@@ -33,6 +33,16 @@ class LoginResponse(Schema):
     account_type: AccountType = Field(description="계정 유형")
 
 
+class TokenRefreshResponse(Schema):
+    """리프레시 토큰은 본문에 넣지 않고 HttpOnly 쿠키로만 보낸다."""
+
+    access_token: str = Field(description="새 액세스 토큰. Authorization: Bearer 헤더로 보낸다")
+    access_token_expires_at: KstDatetime = Field(description="새 액세스 토큰이 끝나는 시각")
+    refresh_token_expires_at: KstDatetime = Field(
+        description="새 리프레시 토큰이 끝나는 시각. 이 시각이 지나면 다시 로그인해야 한다"
+    )
+
+
 @dataclass(frozen=True)
 class ClientInfo:
     """router → service 전달용. 요청을 보낸 곳."""
@@ -46,6 +56,16 @@ class LoginResult:
     """service → router 전달용. 리프레시 토큰 원문은 쿠키에 넣을 때만 쓴다."""
 
     response: LoginResponse
+    refresh_token: str
+    # 쿠키가 브라우저에 남는 시간(초). 리프레시 토큰이 끝나는 시각까지.
+    refresh_cookie_max_age: int
+
+
+@dataclass(frozen=True)
+class TokenRefreshResult:
+    """service → router 전달용. 리프레시 토큰 원문은 쿠키에 넣을 때만 쓴다."""
+
+    response: TokenRefreshResponse
     refresh_token: str
     # 쿠키가 브라우저에 남는 시간(초). 리프레시 토큰이 끝나는 시각까지.
     refresh_cookie_max_age: int

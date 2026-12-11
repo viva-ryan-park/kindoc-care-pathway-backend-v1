@@ -1,9 +1,9 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Cookie, Depends, Request, Response, status
 
 from app.auth.dependencies import get_auth_service
-from app.auth.schemas import ClientInfo, LoginRequest, LoginResponse, LoginResult
+from app.auth.schemas import ClientInfo, LoginRequest, LoginResponse, TokenRefreshResponse
 from app.auth.service import AuthService
 from app.core.config import Settings, get_settings
 from app.core.context import get_client_ip
@@ -38,7 +38,31 @@ async def login(
     리프레시 토큰은 Set-Cookie 로 준다.
     """
     result = await service.login(request, _client_info(http_request))
-    _set_refresh_cookie(response, result, settings)
+    _set_refresh_cookie(response, result.refresh_token, result.refresh_cookie_max_age, settings)
+    return ok(result.response)
+
+
+@router.post(
+    "/refresh",
+    response_model=ApiResponse[TokenRefreshResponse],
+    status_code=status.HTTP_200_OK,
+    summary="토큰 갱신",
+)
+async def refresh(
+    response: Response,
+    service: Annotated[AuthService, Depends(get_auth_service)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    refresh_token: Annotated[str | None, Cookie(alias=REFRESH_COOKIE_NAME)] = None,
+) -> ApiResponse[TokenRefreshResponse]:
+    """본문 없이 보낸다. 리프레시 토큰은 쿠키로 받고, 새 리프레시 토큰도 Set-Cookie 로 준다.
+
+    - 401 SESSION_EXPIRED: 리프레시 토큰이 끝났거나, 쿠키가 없거나, 로그아웃한 뒤
+    - 401 INVALID_TOKEN: 리프레시 토큰이 틀림
+    - 401 SESSION_REPLACED: 다른 곳에서 로그인했거나 다른 탭이 먼저 갱신함. 한 번 더 갱신해 본다
+    - 403 ACCOUNT_STOPPED: 사용이 중지된 계정
+    """
+    result = await service.refresh(refresh_token)
+    _set_refresh_cookie(response, result.refresh_token, result.refresh_cookie_max_age, settings)
     return ok(result.response)
 
 
@@ -46,11 +70,13 @@ def _client_info(http_request: Request) -> ClientInfo:
     return ClientInfo(ip_address=get_client_ip(), user_agent=http_request.headers.get("user-agent"))
 
 
-def _set_refresh_cookie(response: Response, result: LoginResult, settings: Settings) -> None:
+def _set_refresh_cookie(
+    response: Response, refresh_token: str, max_age: int, settings: Settings
+) -> None:
     response.set_cookie(
         REFRESH_COOKIE_NAME,
-        result.refresh_token,
-        max_age=result.refresh_cookie_max_age,
+        refresh_token,
+        max_age=max_age,
         path=_REFRESH_COOKIE_PATH,
         secure=settings.refresh_cookie_secure,
         httponly=True,

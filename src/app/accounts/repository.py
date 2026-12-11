@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from app.accounts.schemas import AccountCreateData, AccountLoginRecord
 from app.db.models import Account
 
@@ -27,3 +29,23 @@ class AccountRepository:
             last_visit_ip_address=record.ip_address,
             last_visit_user_agent=record.user_agent,
         )
+
+    async def get_account_by_user_key(self, user_key: str) -> Account | None:
+        return await Account.get_or_none(user_key=user_key)
+
+    async def update_refresh_token(
+        self,
+        account_id: int,
+        *,
+        current_hash: str,
+        new_hash: str,
+        new_expires_at: datetime,
+    ) -> bool:
+        """저장된 해시가 current_hash 그대로일 때만 바꾼다. 바꿨으면 True.
+
+        같은 토큰으로 동시에 들어온 두 갱신 요청 중 하나만 성공한다.
+        """
+        updated_count = await Account.filter(id=account_id, refresh_token_hash=current_hash).update(
+            refresh_token_hash=new_hash, refresh_token_expires_at=new_expires_at
+        )
+        return updated_count == 1

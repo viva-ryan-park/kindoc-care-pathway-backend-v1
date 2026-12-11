@@ -121,3 +121,57 @@ async def test_update_login_valid_record_saves_only_that_account(
     )
     untouched = await Account.get(id=other.id)
     assert (untouched.refresh_token_hash, untouched.last_visit_at) == ("", None)
+
+
+async def test_get_account_by_user_key_known_key_returns_account(
+    repository: AccountRepository,
+) -> None:
+    created = await create_account()
+
+    account = await repository.get_account_by_user_key(created.user_key)
+
+    assert account is not None
+    assert account.id == created.id
+
+
+async def test_get_account_by_user_key_unknown_key_returns_none(
+    repository: AccountRepository,
+) -> None:
+    await create_account()
+
+    assert await repository.get_account_by_user_key("unknown") is None
+
+
+async def test_update_refresh_token_current_hash_matches_replaces_and_returns_true(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account(refresh_token_hash="a" * 64)
+    other = await create_account(refresh_token_hash="a" * 64)
+    expires_at = datetime(2026, 12, 11, 9, 0, tzinfo=UTC)
+
+    is_replaced = await repository.update_refresh_token(
+        account.id, current_hash="a" * 64, new_hash="b" * 64, new_expires_at=expires_at
+    )
+
+    assert is_replaced is True
+    saved = await Account.get(id=account.id)
+    assert (saved.refresh_token_hash, saved.refresh_token_expires_at) == ("b" * 64, expires_at)
+    assert (await Account.get(id=other.id)).refresh_token_hash == "a" * 64
+
+
+async def test_update_refresh_token_current_hash_changed_keeps_and_returns_false(
+    repository: AccountRepository,
+) -> None:
+    # 다른 요청이 먼저 해시를 바꿨다.
+    account = await create_account(refresh_token_hash="c" * 64)
+
+    is_replaced = await repository.update_refresh_token(
+        account.id,
+        current_hash="a" * 64,
+        new_hash="b" * 64,
+        new_expires_at=datetime(2026, 12, 11, 9, 0, tzinfo=UTC),
+    )
+
+    assert is_replaced is False
+    saved = await Account.get(id=account.id)
+    assert (saved.refresh_token_hash, saved.refresh_token_expires_at) == ("c" * 64, None)

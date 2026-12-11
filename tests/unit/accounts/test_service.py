@@ -14,7 +14,12 @@ from app.accounts.exceptions import (
     LoginFailedError,
 )
 from app.accounts.repository import AccountRepository
-from app.accounts.schemas import AccountCreateData, AccountCreateRequest, AccountLoginRecord
+from app.accounts.schemas import (
+    AccountCreateData,
+    AccountCreateRequest,
+    AccountLoginRecord,
+    SessionAccount,
+)
 from app.accounts.service import AccountService
 from app.enums.accounts import AccountType
 from app.lib.passwords import verify_password
@@ -206,3 +211,53 @@ async def test_verify_login_refresh_token_state_sets_has_active_session(
     account = await service.verify_login("kim@kindoc.care", PASSWORD)
 
     assert account.has_active_session is expected
+
+
+async def test_get_session_account_known_user_key_returns_hash_and_state(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_by_user_key.return_value = build_account(
+        id=5, refresh_token_hash="a" * 64, is_active=False
+    )
+
+    account = await service.get_session_account("0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f")
+
+    assert account is not None
+    assert (account.id, account.refresh_token_hash, account.is_active) == (5, "a" * 64, False)
+
+
+async def test_get_session_account_unknown_user_key_returns_none(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_by_user_key.return_value = None
+
+    assert await service.get_session_account("unknown") is None
+
+
+def test_ensure_active_stopped_account_raises_account_stopped(service: AccountService) -> None:
+    account = SessionAccount(id=5, user_key="key", is_active=False, refresh_token_hash="a" * 64)
+
+    with pytest.raises(AccountStoppedError):
+        service.ensure_active(account)
+
+
+def test_ensure_active_active_account_passes(service: AccountService) -> None:
+    account = SessionAccount(id=5, user_key="key", is_active=True, refresh_token_hash="a" * 64)
+
+    service.ensure_active(account)
+
+
+async def test_replace_refresh_token_returns_repository_result(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.update_refresh_token.return_value = False
+    expires_at = datetime(2026, 12, 11, 9, 0, tzinfo=UTC)
+
+    is_replaced = await service.replace_refresh_token(
+        5, current_hash="a" * 64, new_hash="b" * 64, new_expires_at=expires_at
+    )
+
+    assert is_replaced is False
+    repository.update_refresh_token.assert_awaited_once_with(
+        5, current_hash="a" * 64, new_hash="b" * 64, new_expires_at=expires_at
+    )

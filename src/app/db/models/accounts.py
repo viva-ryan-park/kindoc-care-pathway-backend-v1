@@ -27,7 +27,7 @@ class Account(Model, BaseMixin):
     center_id = fields.BigIntField(null=True, description="소속 센터 번호 (병원 담당자)")
     # 기본값을 두지 않는다. 계정을 만드는 코드가 반드시 값을 넣는다.
     is_active = fields.BooleanField(description="사용 여부. 거짓이면 로그인할 수 없다")
-    # 자동 갱신하지 않는다. 로그인, 로그인 뒤 요청, 토큰 갱신 때만 넣는다.
+    # 자동 갱신하지 않는다. 로그인, 로그인 뒤 요청 때만 넣는다.
     # 계정을 고치기만 해도 바뀌면 미사용 기간을 셀 수 없다.
     last_visit_at = fields.DatetimeField(null=True, description="마지막 접속 시각")
     last_visit_ip_address = fields.CharField(max_length=45, null=True, description="마지막 접속 IP")

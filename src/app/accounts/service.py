@@ -16,6 +16,7 @@ from app.accounts.schemas import (
     AccountLoginRecord,
     AccountResponse,
     LoginAccount,
+    SessionAccount,
 )
 from app.db.models import Account
 from app.lib.passwords import hash_password, verify_password
@@ -89,6 +90,29 @@ class AccountService:
             user_agent=user_agent,
         )
         await self.repository.update_login(account_id, record)
+
+    async def get_session_account(self, user_key: str) -> SessionAccount | None:
+        """리프레시 토큰의 계정. 없으면 None."""
+        account = await self.repository.get_account_by_user_key(user_key)
+        return SessionAccount.model_validate(account) if account else None
+
+    def ensure_active(self, account: SessionAccount) -> None:
+        """사용이 중지된 계정이면 AccountStoppedError."""
+        if not account.is_active:
+            raise AccountStoppedError()
+
+    async def replace_refresh_token(
+        self,
+        account_id: int,
+        *,
+        current_hash: str,
+        new_hash: str,
+        new_expires_at: datetime,
+    ) -> bool:
+        """저장된 해시가 current_hash 그대로일 때만 새 해시로 바꾼다. 바꿨으면 True."""
+        return await self.repository.update_refresh_token(
+            account_id, current_hash=current_hash, new_hash=new_hash, new_expires_at=new_expires_at
+        )
 
 
 def _has_active_session(account: Account) -> bool:
