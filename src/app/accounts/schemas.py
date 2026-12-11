@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import datetime
 
 from pydantic import EmailStr, Field
 
@@ -47,3 +48,22 @@ class AccountCreateData:
     account_type: AccountType
     center_id: int | None
     is_active: bool
+
+
+class LoginAccount(Schema):
+    """로그인 확인을 통과한 계정. 토큰 발급과 로그인 응답에 쓴다."""
+
+    id: int = Field(description="계정 번호")
+    user_key: str = Field(description="계정 키 (UUID)")
+    name: str = Field(description="이름")
+    account_type: AccountType = Field(description="계정 유형")
+
+
+@dataclass(frozen=True)
+class AccountLoginRecord:
+    """로그인에 성공했을 때 계정에 남기는 값. service → repository 전달용."""
+
+    refresh_token_hash: str
+    visited_at: datetime
+    ip_address: str | None
+    user_agent: str | None

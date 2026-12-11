@@ -1,5 +1,6 @@
 """AccountService 단위 테스트 — repository 를 mock 으로 바꿔 업무 규칙만 본다."""
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 from uuid import UUID
 
@@ -7,9 +8,13 @@ import pytest
 from pytest_mock import MockerFixture
 from tortoise.exceptions import IntegrityError
 
-from app.accounts.exceptions import AccountEmailDuplicatedError
+from app.accounts.exceptions import (
+    AccountEmailDuplicatedError,
+    AccountStoppedError,
+    LoginFailedError,
+)
 from app.accounts.repository import AccountRepository
-from app.accounts.schemas import AccountCreateData, AccountCreateRequest
+from app.accounts.schemas import AccountCreateData, AccountCreateRequest, AccountLoginRecord
 from app.accounts.service import AccountService
 from app.enums.accounts import AccountType
 from app.lib.passwords import verify_password
@@ -90,3 +95,73 @@ async def test_create_account_valid_request_saves_uuid_user_key_without_prefix(
     # 접두어 없이 UUID 문자열 그대로다. UUID 가 아니면 UUID() 가 ValueError 를 낸다.
     assert str(UUID(first)) == first
     assert first != second
+
+
+async def test_verify_login_valid_credentials_returns_login_account(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_by_email.return_value = build_account(
+        id=5, name="김담당", account_type=AccountType.USER
+    )
+
+    account = await service.verify_login("kim@kindoc.care", PASSWORD)
+
+    repository.get_account_by_email.assert_awaited_once_with("kim@kindoc.care")
+    assert (account.id, account.user_key, account.name, account.account_type) == (
+        5,
+        "0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f",
+        "김담당",
+        AccountType.USER,
+    )
+
+
+async def test_verify_login_unknown_email_raises_login_failed(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_by_email.return_value = None
+
+    with pytest.raises(LoginFailedError):
+        await service.verify_login("nobody@kindoc.care", PASSWORD)
+
+
+async def test_verify_login_wrong_password_raises_login_failed(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_by_email.return_value = build_account()
+
+    with pytest.raises(LoginFailedError):
+        await service.verify_login("kim@kindoc.care", "wrong-password")
+
+
+async def test_verify_login_stopped_account_with_right_password_raises_account_stopped(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_by_email.return_value = build_account(is_active=False)
+
+    with pytest.raises(AccountStoppedError):
+        await service.verify_login("kim@kindoc.care", PASSWORD)
+
+
+async def test_verify_login_stopped_account_with_wrong_password_raises_login_failed(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    # 틀린 비밀번호로는 계정이 사용 중지인지 알 수 없어야 한다.
+    repository.get_account_by_email.return_value = build_account(is_active=False)
+
+    with pytest.raises(LoginFailedError):
+        await service.verify_login("kim@kindoc.care", "wrong-password")
+
+
+async def test_record_login_valid_record_passes_to_repository(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    record = AccountLoginRecord(
+        refresh_token_hash="a" * 64,
+        visited_at=datetime(2026, 12, 11, 6, 0, tzinfo=UTC),
+        ip_address="203.0.113.7",
+        user_agent="Mozilla/5.0",
+    )
+
+    await service.record_login(5, record)
+
+    repository.update_login.assert_awaited_once_with(5, record)

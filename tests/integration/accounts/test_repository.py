@@ -1,11 +1,13 @@
 """AccountRepository 통합 테스트 — 실제 MySQL 에서 저장과 고유 제약을 본다."""
 
+from datetime import UTC, datetime
+
 import pytest
 from fastapi import FastAPI
 from tortoise.exceptions import IntegrityError
 
 from app.accounts.repository import AccountRepository
-from app.accounts.schemas import AccountCreateData
+from app.accounts.schemas import AccountCreateData, AccountLoginRecord
 from app.db.models import Account
 from app.enums.accounts import AccountType
 from tests.factories.accounts import PASSWORD_HASH, create_account
@@ -69,3 +71,50 @@ async def test_create_account_duplicated_user_key_raises_integrity_error(
 
     with pytest.raises(IntegrityError):
         await repository.create_account(_create_data("lee@kindoc.care", user_key="same-key"))
+
+
+async def test_get_account_by_email_differs_only_in_case_returns_account(
+    repository: AccountRepository,
+) -> None:
+    created = await create_account(email="kim@kindoc.care")
+
+    account = await repository.get_account_by_email("Kim@kindoc.care")
+
+    assert account is not None
+    assert account.id == created.id
+
+
+async def test_get_account_by_email_unknown_email_returns_none(
+    repository: AccountRepository,
+) -> None:
+    await create_account(email="kim@kindoc.care")
+
+    assert await repository.get_account_by_email("lee@kindoc.care") is None
+
+
+async def test_update_login_valid_record_saves_only_that_account(
+    repository: AccountRepository,
+) -> None:
+    target = await create_account()
+    other = await create_account()
+    visited_at = datetime(2026, 12, 11, 6, 0, tzinfo=UTC)
+
+    await repository.update_login(
+        target.id,
+        AccountLoginRecord(
+            refresh_token_hash="a" * 64,
+            visited_at=visited_at,
+            ip_address="2001:db8::1",
+            user_agent="Mozilla/5.0",
+        ),
+    )
+
+    saved = await Account.get(id=target.id)
+    assert saved.refresh_token_hash == "a" * 64
+    assert saved.last_visit_at == visited_at
+    assert (saved.last_visit_ip_address, saved.last_visit_user_agent) == (
+        "2001:db8::1",
+        "Mozilla/5.0",
+    )
+    untouched = await Account.get(id=other.id)
+    assert (untouched.refresh_token_hash, untouched.last_visit_at) == ("", None)

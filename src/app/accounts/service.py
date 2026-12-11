@@ -3,10 +3,20 @@ import uuid
 
 from tortoise.exceptions import IntegrityError
 
-from app.accounts.exceptions import AccountEmailDuplicatedError
+from app.accounts.exceptions import (
+    AccountEmailDuplicatedError,
+    AccountStoppedError,
+    LoginFailedError,
+)
 from app.accounts.repository import AccountRepository
-from app.accounts.schemas import AccountCreateData, AccountCreateRequest, AccountResponse
-from app.lib.passwords import hash_password
+from app.accounts.schemas import (
+    AccountCreateData,
+    AccountCreateRequest,
+    AccountLoginRecord,
+    AccountResponse,
+    LoginAccount,
+)
+from app.lib.passwords import hash_password, verify_password
 
 
 class AccountService:
@@ -35,3 +45,23 @@ class AccountService:
             # 먼저 조회해서 확인하면 동시에 들어온 두 요청이 모두 통과할 수 있다.
             raise AccountEmailDuplicatedError() from error
         return AccountResponse.model_validate(account)
+
+    async def verify_login(self, email: str, password: str) -> LoginAccount:
+        """이메일 → 비밀번호 → 사용 여부 순서로 확인한다.
+
+        없는 이메일이나 틀린 비밀번호는 LoginFailedError, 사용 안 함 계정은 AccountStoppedError.
+        사용 여부를 비밀번호 뒤에 보아, 틀린 비밀번호로는 계정 상태를 알 수 없게 한다.
+        """
+        account = await self.repository.get_account_by_email(email)
+        if account is None:
+            raise LoginFailedError()
+        # bcrypt 는 CPU 를 오래 쓰므로 다른 스레드에서 돌려 다른 요청을 막지 않는다.
+        if not await asyncio.to_thread(verify_password, password, account.password_hash):
+            raise LoginFailedError()
+        if not account.is_active:
+            raise AccountStoppedError()
+        return LoginAccount.model_validate(account)
+
+    async def record_login(self, account_id: int, record: AccountLoginRecord) -> None:
+        """로그인에 성공한 계정에 리프레시 토큰 해시와 마지막 접속 정보를 남긴다."""
+        await self.repository.update_login(account_id, record)
