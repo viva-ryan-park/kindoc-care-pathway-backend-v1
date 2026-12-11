@@ -7,12 +7,13 @@ import pytest
 from pydantic import SecretStr
 from pytest_mock import MockerFixture
 
-from app.accounts.exceptions import AccountStoppedError, LoginFailedError
+from app.accounts.exceptions import LoginFailedError
 from app.accounts.schemas import LoginAccount
 from app.accounts.service import AccountService
 from app.auth.exceptions import (
     AdminRequiredError,
     DuplicateSessionError,
+    RefreshAccountStoppedError,
     SessionExpiredError,
     SessionReplacedError,
     SessionTokenInvalidError,
@@ -262,9 +263,8 @@ async def test_refresh_stopped_account_raises_account_stopped(
 ) -> None:
     current = _refresh_token()
     _with_session_account(account_service, hash_token(current), is_active=False)
-    account_service.ensure_active.side_effect = AccountStoppedError()
 
-    with pytest.raises(AccountStoppedError):
+    with pytest.raises(RefreshAccountStoppedError):
         await service.refresh(current)
 
     account_service.replace_refresh_token.assert_not_awaited()

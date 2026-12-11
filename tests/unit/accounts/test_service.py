@@ -23,7 +23,7 @@ from app.accounts.schemas import (
 from app.accounts.service import AccountService
 from app.enums.accounts import AccountType
 from app.lib.passwords import verify_password
-from tests.factories.accounts import PASSWORD, build_account, build_session_account
+from tests.factories.accounts import PASSWORD, build_account
 
 
 @pytest.fixture
@@ -232,19 +232,6 @@ async def test_get_session_account_unknown_user_key_returns_none(
     repository.get_account_by_user_key.return_value = None
 
     assert await service.get_session_account("unknown") is None
-
-
-def test_ensure_active_stopped_account_raises_account_stopped(service: AccountService) -> None:
-    account = build_session_account(is_active=False)
-
-    with pytest.raises(AccountStoppedError):
-        service.ensure_active(account)
-
-
-def test_ensure_active_active_account_passes(service: AccountService) -> None:
-    account = build_session_account(is_active=True)
-
-    service.ensure_active(account)
 
 
 async def test_replace_refresh_token_returns_repository_result(

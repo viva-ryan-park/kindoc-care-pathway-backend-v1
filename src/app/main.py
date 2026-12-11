@@ -8,6 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from tortoise.contrib.fastapi import RegisterTortoise
 
 from app.api import api_router
+from app.auth.exceptions import RefreshCookieClearedError
+from app.auth.router import handle_refresh_cookie_cleared
 from app.core.config import get_settings
 from app.core.exceptions import REQUEST_ID_HEADER, register_exception_handlers
 from app.core.logging import configure_logging
@@ -46,6 +48,8 @@ def create_app() -> FastAPI:
     app.add_middleware(RequestContextMiddleware)
 
     register_exception_handlers(app)
+    # 공통 핸들러보다 좁은 예외라 이 예외에는 이 핸들러가 쓰인다.
+    app.add_exception_handler(RefreshCookieClearedError, handle_refresh_cookie_cleared)
 
     app.include_router(health_router)
     app.include_router(api_router)

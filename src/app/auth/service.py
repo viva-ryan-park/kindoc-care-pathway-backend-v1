@@ -4,6 +4,7 @@ from app.accounts.service import AccountService
 from app.auth.exceptions import (
     AdminRequiredError,
     DuplicateSessionError,
+    RefreshAccountStoppedError,
     SessionExpiredError,
     SessionReplacedError,
     SessionTokenInvalidError,
@@ -114,7 +115,8 @@ class AuthService:
         current_hash = hash_token(refresh_token)
         if account.refresh_token_hash != current_hash:
             raise SessionReplacedError()
-        self.account_service.ensure_active(account)
+        if not account.is_active:
+            raise RefreshAccountStoppedError()
 
         # 토큰의 만료 시각(exp)은 초 단위라, 응답에 주는 시각과 맞도록 초 아래를 버린다.
         refreshed_at = datetime.now(UTC).replace(microsecond=0)

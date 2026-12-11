@@ -192,6 +192,15 @@ async def _refresh(client: AsyncClient, refresh_token: str | None) -> Response:
     return await client.post(_REFRESH_URL, headers=headers)
 
 
+def _assert_refresh_cookie_cleared(response: Response) -> None:
+    cookie = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME]
+    assert cookie.value == ""
+    # 넣을 때와 이름·경로·속성이 같아야 브라우저가 지운다.
+    assert (cookie["max-age"], cookie["path"]) == ("0", "/api/v1/auth")
+    assert (cookie["httponly"], cookie["secure"]) == (True, True)
+    assert cookie["samesite"].lower() == "strict"
+
+
 async def test_refresh_valid_cookie_returns_new_tokens_and_cookie(client: AsyncClient) -> None:
     account = await create_account(email="kim@kindoc.care")
     current = await _login(client)
@@ -227,6 +236,8 @@ async def test_refresh_used_cookie_again_returns_401_session_replaced(client: As
 
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "SESSION_REPLACED"
+    # 다른 탭이 먼저 갱신했다면 브라우저에 새 쿠키가 있으므로 지우지 않는다.
+    assert "set-cookie" not in response.headers
 
 
 async def test_refresh_no_cookie_returns_401_session_expired(client: AsyncClient) -> None:
@@ -234,6 +245,7 @@ async def test_refresh_no_cookie_returns_401_session_expired(client: AsyncClient
 
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "SESSION_EXPIRED"
+    _assert_refresh_cookie_cleared(response)
 
 
 async def test_refresh_wrong_cookie_returns_401_invalid_token(client: AsyncClient) -> None:
@@ -241,6 +253,7 @@ async def test_refresh_wrong_cookie_returns_401_invalid_token(client: AsyncClien
 
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "INVALID_TOKEN"
+    _assert_refresh_cookie_cleared(response)
 
 
 async def test_refresh_after_logout_returns_401_session_expired(client: AsyncClient) -> None:
@@ -253,6 +266,7 @@ async def test_refresh_after_logout_returns_401_session_expired(client: AsyncCli
 
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "SESSION_EXPIRED"
+    _assert_refresh_cookie_cleared(response)
 
 
 async def test_refresh_stopped_account_returns_403_account_stopped(client: AsyncClient) -> None:
@@ -265,6 +279,20 @@ async def test_refresh_stopped_account_returns_403_account_stopped(client: Async
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "ACCOUNT_STOPPED"
     assert (await Account.get(id=account.id)).refresh_token_hash == hash_token(current)
+    _assert_refresh_cookie_cleared(response)
+
+
+async def test_login_stopped_account_does_not_touch_cookie(client: AsyncClient) -> None:
+    # 로그인의 사용 중지는 쿠키를 지우는 오류가 아니다. 갱신에서만 지운다.
+    await create_account(email="kim@kindoc.care", is_active=False)
+
+    response = await client.post(
+        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ACCOUNT_STOPPED"
+    assert "set-cookie" not in response.headers
 
 
 async def _login_with_access_token(client: AsyncClient) -> tuple[str, str]:

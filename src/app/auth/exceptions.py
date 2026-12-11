@@ -1,4 +1,4 @@
-from app.core.exceptions import ConflictError, ForbiddenError, UnauthorizedError
+from app.core.exceptions import ApiError, ConflictError, ForbiddenError, UnauthorizedError
 
 
 class DuplicateSessionError(ConflictError):
@@ -8,14 +8,25 @@ class DuplicateSessionError(ConflictError):
     message = "이미 로그인된 세션이 존재합니다."
 
 
-class SessionExpiredError(UnauthorizedError):
+class RefreshCookieClearedError(ApiError):
+    """토큰 갱신이 실패했고, 이 리프레시 토큰으로는 다시 해도 되지 않는다.
+
+    이 예외의 응답은 리프레시 토큰 쿠키를 지운다 (router.py 의 handle_refresh_cookie_cleared).
+    화면 스크립트는 HttpOnly 쿠키를 지울 수 없어서, 서버가 지우지 않으면
+    새로고침할 때마다 같은 쿠키로 갱신해 같은 오류를 받는다.
+
+    직접 raise 하지 않는다. 코드·문구는 함께 상속한 예외의 것을 쓴다.
+    """
+
+
+class SessionExpiredError(RefreshCookieClearedError, UnauthorizedError):
     """리프레시 토큰이 끝났거나, 쿠키가 없거나, 로그아웃한 뒤다. 다시 로그인해야 한다."""
 
     code = "SESSION_EXPIRED"
     message = "세션이 만료되었습니다. 다시 로그인해 주세요."
 
 
-class SessionTokenInvalidError(UnauthorizedError):
+class SessionTokenInvalidError(RefreshCookieClearedError, UnauthorizedError):
     """리프레시 토큰의 서명이나 형식이 틀렸거나, 토큰의 계정이 없다."""
 
     code = "INVALID_TOKEN"
@@ -27,10 +38,23 @@ class SessionReplacedError(UnauthorizedError):
 
     다른 곳에서 is_force 로 로그인했거나, 같은 브라우저의 다른 탭이 먼저 갱신했다.
     화면은 한 번 더 갱신해 본다. 다른 탭이 먼저 갱신한 경우라면 새 쿠키로 성공한다.
+
+    쿠키를 지우지 않는다. 두 경우를 서버가 구분할 수 없는데, 다른 탭이 먼저 갱신했다면
+    브라우저에는 그 탭이 받은 새 쿠키가 있어 지우면 멀쩡한 로그인이 끊긴다.
     """
 
     code = "SESSION_REPLACED"
     message = "다른 기기에서 로그인되어 로그아웃되었습니다."
+
+
+class RefreshAccountStoppedError(RefreshCookieClearedError, ForbiddenError):
+    """갱신하려는 계정의 사용이 중지됐다. 맞는 리프레시 토큰을 가진 사람에게만 알린다.
+
+    로그인의 사용 중지(accounts 의 AccountStoppedError)와 코드·문구가 같다.
+    """
+
+    code = "ACCOUNT_STOPPED"
+    message = "사용이 중지된 계정입니다. 관리자에게 문의해 주세요."
 
 
 class UnauthenticatedError(UnauthorizedError):

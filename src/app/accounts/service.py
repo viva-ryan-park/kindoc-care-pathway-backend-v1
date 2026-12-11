@@ -97,11 +97,6 @@ class AccountService:
         account = await self.repository.get_account_by_user_key(user_key)
         return SessionAccount.model_validate(account) if account else None
 
-    def ensure_active(self, account: SessionAccount) -> None:
-        """사용이 중지된 계정이면 AccountStoppedError."""
-        if not account.is_active:
-            raise AccountStoppedError()
-
     async def replace_refresh_token(
         self,
         account_id: int,

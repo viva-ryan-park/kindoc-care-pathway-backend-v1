@@ -1,8 +1,9 @@
-from typing import Annotated
+from typing import Annotated, cast
 
-from fastapi import APIRouter, Cookie, Depends, Response, status
+from fastapi import APIRouter, Cookie, Depends, Request, Response, status
 
 from app.auth.dependencies import get_auth_service, get_client_info, get_current_account
+from app.auth.exceptions import RefreshCookieClearedError
 from app.auth.schemas import (
     ClientInfo,
     CurrentAccount,
@@ -12,6 +13,7 @@ from app.auth.schemas import (
 )
 from app.auth.service import AuthService
 from app.core.config import Settings, get_settings
+from app.core.exceptions import api_error_response
 from app.core.responses import ApiResponse, ok
 
 router = APIRouter(prefix="/auth", tags=["로그인"])
@@ -65,6 +67,8 @@ async def refresh(
     - 401 INVALID_TOKEN: 리프레시 토큰이 틀림
     - 401 SESSION_REPLACED: 다른 곳에서 로그인했거나 다른 탭이 먼저 갱신함. 한 번 더 갱신해 본다
     - 403 ACCOUNT_STOPPED: 사용이 중지된 계정
+
+    SESSION_REPLACED 를 뺀 실패 응답은 리프레시 토큰 쿠키를 지운다.
     """
     result = await service.refresh(refresh_token)
     _set_refresh_cookie(response, result.refresh_token, result.refresh_cookie_max_age, settings)
@@ -90,6 +94,18 @@ async def logout(
     await service.logout(current_account)
     _delete_refresh_cookie(response, settings)
     return ok(None)
+
+
+async def handle_refresh_cookie_cleared(_request: Request, error: Exception) -> Response:
+    """갱신이 다시 해도 되지 않게 실패하면 리프레시 토큰 쿠키를 지운다.
+
+    예외가 라우터를 빠져나가면 라우터의 response 는 버려지므로 예외 핸들러에서 지운다.
+    main.py 에서 RefreshCookieClearedError 에만 등록한다.
+    """
+    # 등록한 예외로만 불린다. Starlette 의 핸들러 타입이 Exception 이라 여기서 좁힌다.
+    response = api_error_response(cast(RefreshCookieClearedError, error))
+    _delete_refresh_cookie(response, get_settings())
+    return response
 
 
 def _set_refresh_cookie(
