@@ -8,8 +8,10 @@ from app.enums.accounts import AccountType
 class Account(Model, BaseMixin):
     """Pathway 로그인 계정 (관리자, 병원 담당자)."""
 
-    # 입력한 모양 그대로 저장한다. DB 정렬 규칙이 대소문자를 구분하지 않아
-    # 대소문자만 다른 주소는 고유 제약에 걸린다.
+    # 토큰과 API 에서 계정을 가리키는 값. 계정을 만들 때 UUID 를 넣는다.
+    user_key = fields.CharField(max_length=100, unique=True, description="계정 키 (UUID)")
+    # @ 앞은 입력한 그대로, @ 뒤 도메인은 소문자로 저장된다 (요청 스키마의 EmailStr).
+    # DB 정렬 규칙이 대소문자를 구분하지 않아 대소문자만 다른 주소는 고유 제약에 걸린다.
     email = fields.CharField(max_length=255, unique=True, description="로그인 아이디 (이메일)")
     password_hash = fields.TextField(description="비밀번호 해시")
     # 비어 있으면 로그인한 세션이 없다. 원문이 아니라 해시를 넣는다 (보안 점검표 IA-04).

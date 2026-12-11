@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from itertools import count
+from uuid import uuid4
 
 from app.db.models import Account
 from app.enums.accounts import AccountType
@@ -24,6 +25,7 @@ async def create_account(
 ) -> Account:
     """DB 에 저장한다 (통합 테스트용). 이메일을 주지 않으면 겹치지 않는 주소를 붙인다."""
     return await Account.create(
+        user_key=str(uuid4()),
         email=email or f"account{next(_sequence)}@kindoc.care",
         password_hash=PASSWORD_HASH,
         name="홍길동",
@@ -36,6 +38,7 @@ async def create_account(
 def build_account(
     *,
     id: int = 1,
+    user_key: str = "0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f",
     email: str = "kim@kindoc.care",
     name: str = "홍길동",
     phone_number: str = "",
@@ -47,6 +50,7 @@ def build_account(
     now = datetime.now(UTC)
     return Account(
         id=id,
+        user_key=user_key,
         email=email,
         password_hash=PASSWORD_HASH,
         name=name,

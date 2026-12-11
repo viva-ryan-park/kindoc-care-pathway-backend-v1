@@ -25,6 +25,7 @@ class AccountCreateRequest(RequestSchema):
 
 class AccountResponse(Schema):
     id: int = Field(description="계정 번호")
+    user_key: str = Field(description="계정 키 (UUID)")
     email: str = Field(description="로그인 아이디 (이메일)")
     name: str = Field(description="이름")
     phone_number: str = Field(description="전화번호")
@@ -38,6 +39,7 @@ class AccountResponse(Schema):
 class AccountCreateData:
     """service → repository 전달용."""
 
+    user_key: str
     email: str
     password_hash: str
     name: str

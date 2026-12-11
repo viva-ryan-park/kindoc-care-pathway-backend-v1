@@ -1,6 +1,7 @@
 """AccountService 단위 테스트 — repository 를 mock 으로 바꿔 업무 규칙만 본다."""
 
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 from pytest_mock import MockerFixture
@@ -75,3 +76,17 @@ async def test_create_account_duplicated_email_raises_duplicated_error(
 
     with pytest.raises(AccountEmailDuplicatedError):
         await service.create_account(_create_request())
+
+
+async def test_create_account_valid_request_saves_uuid_user_key_without_prefix(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.create_account.return_value = build_account(id=5)
+
+    await service.create_account(_create_request())
+    await service.create_account(_create_request())
+
+    first, second = (call.args[0].user_key for call in repository.create_account.await_args_list)
+    # 접두어 없이 UUID 문자열 그대로다. UUID 가 아니면 UUID() 가 ValueError 를 낸다.
+    assert str(UUID(first)) == first
+    assert first != second

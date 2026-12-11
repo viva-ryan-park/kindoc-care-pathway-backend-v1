@@ -13,6 +13,7 @@ class Migration(migrations.Migration):
                 ('id', fields.BigIntField(generated=True, primary_key=True, unique=True, db_index=True)),
                 ('created_at', fields.DatetimeField(auto_now=False, auto_now_add=True)),
                 ('updated_at', fields.DatetimeField(auto_now=True, auto_now_add=False)),
+                ('user_key', fields.CharField(unique=True, description='계정 키 (UUID)', max_length=100)),
                 ('email', fields.CharField(unique=True, description='로그인 아이디 (이메일)', max_length=255)),
                 ('password_hash', fields.TextField(description='비밀번호 해시', unique=False)),
                 ('refresh_token_hash', fields.TextField(default='', description='리프레시 토큰 해시', unique=False)),

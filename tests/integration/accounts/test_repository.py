@@ -17,8 +17,11 @@ def repository(app: FastAPI) -> AccountRepository:
     return AccountRepository()
 
 
-def _create_data(email: str) -> AccountCreateData:
+def _create_data(
+    email: str, user_key: str = "0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f"
+) -> AccountCreateData:
     return AccountCreateData(
+        user_key=user_key,
         email=email,
         password_hash=PASSWORD_HASH,
         name="김담당",
@@ -33,6 +36,7 @@ async def test_create_account_valid_data_saves_all_fields(repository: AccountRep
     account = await repository.create_account(_create_data("kim@kindoc.care"))
 
     saved = await Account.get(id=account.id)
+    assert saved.user_key == "0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f"
     assert (saved.email, saved.password_hash, saved.name) == (
         "kim@kindoc.care",
         PASSWORD_HASH,
@@ -56,3 +60,12 @@ async def test_create_account_email_differs_only_in_case_raises_integrity_error(
 
     with pytest.raises(IntegrityError):
         await repository.create_account(_create_data("Kim@kindoc.care"))
+
+
+async def test_create_account_duplicated_user_key_raises_integrity_error(
+    repository: AccountRepository,
+) -> None:
+    await repository.create_account(_create_data("kim@kindoc.care", user_key="same-key"))
+
+    with pytest.raises(IntegrityError):
+        await repository.create_account(_create_data("lee@kindoc.care", user_key="same-key"))

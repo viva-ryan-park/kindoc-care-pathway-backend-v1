@@ -1,4 +1,5 @@
 import asyncio
+import uuid
 
 from tortoise.exceptions import IntegrityError
 
@@ -17,6 +18,8 @@ class AccountService:
         # bcrypt 는 CPU 를 오래 쓰므로 다른 스레드에서 돌려 다른 요청을 막지 않는다.
         password_hash = await asyncio.to_thread(hash_password, request.password)
         data = AccountCreateData(
+            # UUID4 가 겹칠 확률은 무시할 만큼 작다. 겹치면 DB 고유 제약이 막는다.
+            user_key=str(uuid.uuid4()),
             email=request.email,
             password_hash=password_hash,
             name=request.name,
