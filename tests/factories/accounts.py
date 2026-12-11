@@ -1,0 +1,59 @@
+"""계정 테스트 데이터."""
+
+from datetime import UTC, datetime
+from itertools import count
+
+from app.db.models import Account
+from app.enums.accounts import AccountType
+
+_sequence = count(1)
+
+# 테스트에서 쓰는 비밀번호와 그 bcrypt 해시 (rounds=4). 테스트마다 해시를 새로 만들지 않는다.
+PASSWORD = "Password1!"  # pragma: allowlist secret (테스트 전용 값)
+PASSWORD_HASH = (
+    "$2b$04$LeShabqvLWm5ac7wv090i./Q3udNE9hvVkDHJpoZgfJ3pfh5cvzeW"  # pragma: allowlist secret
+)
+
+
+async def create_account(
+    *,
+    email: str | None = None,
+    account_type: AccountType = AccountType.ADMIN,
+    center_id: int | None = None,
+    is_active: bool = True,
+) -> Account:
+    """DB 에 저장한다 (통합 테스트용). 이메일을 주지 않으면 겹치지 않는 주소를 붙인다."""
+    return await Account.create(
+        email=email or f"account{next(_sequence)}@kindoc.care",
+        password_hash=PASSWORD_HASH,
+        name="홍길동",
+        account_type=account_type,
+        center_id=center_id,
+        is_active=is_active,
+    )
+
+
+def build_account(
+    *,
+    id: int = 1,
+    email: str = "kim@kindoc.care",
+    name: str = "홍길동",
+    phone_number: str = "",
+    account_type: AccountType = AccountType.ADMIN,
+    center_id: int | None = None,
+    is_active: bool = True,
+) -> Account:
+    """DB 에 저장하지 않은 모델 객체 (단위 테스트용)."""
+    now = datetime.now(UTC)
+    return Account(
+        id=id,
+        email=email,
+        password_hash=PASSWORD_HASH,
+        name=name,
+        phone_number=phone_number,
+        account_type=account_type,
+        center_id=center_id,
+        is_active=is_active,
+        created_at=now,
+        updated_at=now,
+    )
