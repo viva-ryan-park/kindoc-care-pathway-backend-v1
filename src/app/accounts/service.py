@@ -1,6 +1,6 @@
 import asyncio
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from tortoise.exceptions import IntegrityError
 
@@ -17,6 +17,7 @@ from app.accounts.schemas import (
     AccountResponse,
     LoginAccount,
 )
+from app.db.models import Account
 from app.lib.passwords import hash_password, verify_password
 
 
@@ -61,13 +62,20 @@ class AccountService:
             raise LoginFailedError()
         if not account.is_active:
             raise AccountStoppedError()
-        return LoginAccount.model_validate(account)
+        return LoginAccount(
+            id=account.id,
+            user_key=account.user_key,
+            name=account.name,
+            account_type=account.account_type,
+            has_active_session=_has_active_session(account),
+        )
 
     async def record_login(
         self,
         account_id: int,
         *,
         refresh_token_hash: str,
+        refresh_token_expires_at: datetime,
         visited_at: datetime,
         ip_address: str | None,
         user_agent: str | None,
@@ -75,8 +83,19 @@ class AccountService:
         """로그인에 성공한 계정에 리프레시 토큰 해시와 마지막 접속 정보를 남긴다."""
         record = AccountLoginRecord(
             refresh_token_hash=refresh_token_hash,
+            refresh_token_expires_at=refresh_token_expires_at,
             visited_at=visited_at,
             ip_address=ip_address,
             user_agent=user_agent,
         )
         await self.repository.update_login(account_id, record)
+
+
+def _has_active_session(account: Account) -> bool:
+    """리프레시 토큰 해시가 있고 그 토큰이 아직 끝나지 않았으면 로그인된 곳이 있다."""
+    expires_at = account.refresh_token_expires_at
+    return (
+        bool(account.refresh_token_hash)
+        and expires_at is not None
+        and expires_at > datetime.now(UTC)
+    )

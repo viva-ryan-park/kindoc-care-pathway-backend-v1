@@ -16,6 +16,10 @@ class Account(Model, BaseMixin):
     password_hash = fields.TextField(description="비밀번호 해시")
     # 비어 있으면 로그인한 세션이 없다. 원문이 아니라 해시를 넣는다 (보안 점검표 IA-04).
     refresh_token_hash = fields.TextField(default="", description="리프레시 토큰 해시")
+    # 해시는 토큰을 되살릴 수 없어 만료 시각을 따로 둔다. 해시와 함께 넣고 함께 비운다.
+    refresh_token_expires_at = fields.DatetimeField(
+        null=True, description="리프레시 토큰이 끝나는 시각"
+    )
     name = fields.CharField(max_length=30, description="이름")
     phone_number = fields.CharField(max_length=100, default="", description="전화번호")
     account_type = fields.CharEnumField(AccountType, max_length=20, description="계정 유형")

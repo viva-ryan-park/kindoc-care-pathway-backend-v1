@@ -1,5 +1,6 @@
 """로그인 API 통합 테스트 — HTTP 요청부터 DB 저장까지."""
 
+from datetime import UTC, datetime, timedelta
 from http.cookies import SimpleCookie
 
 from httpx import AsyncClient
@@ -111,3 +112,66 @@ async def test_login_invalid_email_returns_400_validation_error(client: AsyncCli
 
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_login_active_session_without_force_returns_409_duplicate_session(
+    client: AsyncClient,
+) -> None:
+    expires_at = datetime.now(UTC).replace(microsecond=0) + timedelta(minutes=30)
+    account = await create_account(
+        email="kim@kindoc.care", refresh_token_hash="a" * 64, refresh_token_expires_at=expires_at
+    )
+
+    response = await client.post(
+        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "DUPLICATE_SESSION"
+    assert "set-cookie" not in response.headers
+    saved = await Account.get(id=account.id)
+    assert (saved.refresh_token_hash, saved.refresh_token_expires_at) == ("a" * 64, expires_at)
+
+
+async def test_login_active_session_with_force_replaces_refresh_token(client: AsyncClient) -> None:
+    account = await create_account(
+        email="kim@kindoc.care",
+        refresh_token_hash="a" * 64,
+        refresh_token_expires_at=datetime.now(UTC) + timedelta(minutes=30),
+    )
+
+    response = await client.post(
+        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD, "is_force": True}
+    )
+
+    assert response.status_code == 200
+    refresh_token = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME].value
+    saved = await Account.get(id=account.id)
+    assert saved.refresh_token_hash == hash_token(refresh_token)
+
+
+async def test_login_expired_session_logs_in_without_force(client: AsyncClient) -> None:
+    await create_account(
+        email="kim@kindoc.care",
+        refresh_token_hash="a" * 64,
+        refresh_token_expires_at=datetime.now(UTC) - timedelta(minutes=1),
+    )
+
+    response = await client.post(
+        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
+    )
+
+    assert response.status_code == 200
+
+
+async def test_login_twice_without_force_returns_409_duplicate_session(
+    client: AsyncClient,
+) -> None:
+    await create_account(email="kim@kindoc.care")
+    body = {"email": "kim@kindoc.care", "password": PASSWORD}
+    await client.post(_LOGIN_URL, json=body)
+
+    response = await client.post(_LOGIN_URL, json=body)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "DUPLICATE_SESSION"

@@ -10,6 +10,7 @@ from pytest_mock import MockerFixture
 from app.accounts.exceptions import LoginFailedError
 from app.accounts.schemas import LoginAccount
 from app.accounts.service import AccountService
+from app.auth.exceptions import DuplicateSessionError
 from app.auth.schemas import ClientInfo, LoginRequest
 from app.auth.service import AuthService
 from app.core.config import Settings
@@ -26,7 +27,11 @@ _CLIENT = ClientInfo(ip_address="203.0.113.7", user_agent="Mozilla/5.0")
 def account_service(mocker: MockerFixture) -> AsyncMock:
     mock: AsyncMock = mocker.create_autospec(AccountService, instance=True)
     mock.verify_login.return_value = LoginAccount(
-        id=5, user_key=_USER_KEY, name="김담당", account_type=AccountType.USER
+        id=5,
+        user_key=_USER_KEY,
+        name="김담당",
+        account_type=AccountType.USER,
+        has_active_session=False,
     )
     return mock
 
@@ -41,8 +46,15 @@ def service(account_service: AsyncMock) -> AuthService:
     return AuthService(account_service, settings)
 
 
-def _request() -> LoginRequest:
-    return LoginRequest(email="kim@kindoc.care", password=PASSWORD)
+def _request(*, is_force: bool = False) -> LoginRequest:
+    return LoginRequest(email="kim@kindoc.care", password=PASSWORD, is_force=is_force)
+
+
+def _with_active_session(account_service: AsyncMock) -> None:
+    account = account_service.verify_login.return_value
+    account_service.verify_login.return_value = account.model_copy(
+        update={"has_active_session": True}
+    )
 
 
 async def test_login_valid_credentials_issues_tokens_for_account(
@@ -67,6 +79,7 @@ async def test_login_valid_credentials_expires_both_tokens_after_login_seconds(
     expires_at = visited_at + timedelta(seconds=3600)
     assert decode_access_token(result.response.access_token, _JWT_SECRET).expires_at == expires_at
     assert decode_refresh_token(result.refresh_token, _JWT_SECRET).expires_at == expires_at
+    assert account_service.record_login.await_args.kwargs["refresh_token_expires_at"] == expires_at
     assert result.response.access_token_expires_at == expires_at
     assert result.response.refresh_token_expires_at == expires_at
     assert result.refresh_cookie_max_age == 3600
@@ -101,3 +114,25 @@ async def test_login_failed_verification_does_not_record_login(
         await service.login(_request(), _CLIENT)
 
     account_service.record_login.assert_not_awaited()
+
+
+async def test_login_active_session_without_force_raises_duplicate_session(
+    service: AuthService, account_service: AsyncMock
+) -> None:
+    _with_active_session(account_service)
+
+    with pytest.raises(DuplicateSessionError):
+        await service.login(_request(), _CLIENT)
+
+    account_service.record_login.assert_not_awaited()
+
+
+async def test_login_active_session_with_force_issues_new_tokens(
+    service: AuthService, account_service: AsyncMock
+) -> None:
+    _with_active_session(account_service)
+
+    result = await service.login(_request(is_force=True), _CLIENT)
+
+    args = account_service.record_login.await_args
+    assert args.kwargs["refresh_token_hash"] == hash_token(result.refresh_token)

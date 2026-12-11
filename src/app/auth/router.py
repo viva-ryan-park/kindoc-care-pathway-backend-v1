@@ -33,6 +33,8 @@ async def login(
 
     사용이 중지된 계정이면 403 ACCOUNT_STOPPED.
 
+    이미 로그인된 곳이 있으면 409 DUPLICATE_SESSION. 사용자가 확인하면 is_force=true 로 다시 보낸다.
+
     리프레시 토큰은 Set-Cookie 로 준다.
     """
     result = await service.login(request, _client_info(http_request))

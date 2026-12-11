@@ -22,6 +22,8 @@ async def create_account(
     account_type: AccountType = AccountType.ADMIN,
     center_id: int | None = None,
     is_active: bool = True,
+    refresh_token_hash: str = "",
+    refresh_token_expires_at: datetime | None = None,
 ) -> Account:
     """DB 에 저장한다 (통합 테스트용). 이메일을 주지 않으면 겹치지 않는 주소를 붙인다."""
     return await Account.create(
@@ -32,6 +34,8 @@ async def create_account(
         account_type=account_type,
         center_id=center_id,
         is_active=is_active,
+        refresh_token_hash=refresh_token_hash,
+        refresh_token_expires_at=refresh_token_expires_at,
     )
 
 
@@ -45,6 +49,8 @@ def build_account(
     account_type: AccountType = AccountType.ADMIN,
     center_id: int | None = None,
     is_active: bool = True,
+    refresh_token_hash: str = "",
+    refresh_token_expires_at: datetime | None = None,
 ) -> Account:
     """DB 에 저장하지 않은 모델 객체 (단위 테스트용)."""
     now = datetime.now(UTC)
@@ -58,6 +64,8 @@ def build_account(
         account_type=account_type,
         center_id=center_id,
         is_active=is_active,
+        refresh_token_hash=refresh_token_hash,
+        refresh_token_expires_at=refresh_token_expires_at,
         created_at=now,
         updated_at=now,
     )

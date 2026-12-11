@@ -57,6 +57,9 @@ class LoginAccount(Schema):
     user_key: str = Field(description="계정 키 (UUID)")
     name: str = Field(description="이름")
     account_type: AccountType = Field(description="계정 유형")
+    has_active_session: bool = Field(
+        description="이미 로그인된 곳이 있는지. 리프레시 토큰이 아직 끝나지 않았으면 참"
+    )
 
 
 @dataclass(frozen=True)
@@ -64,6 +67,7 @@ class AccountLoginRecord:
     """로그인에 성공했을 때 계정에 남기는 값. service → repository 전달용."""
 
     refresh_token_hash: str
+    refresh_token_expires_at: datetime
     visited_at: datetime
     ip_address: str | None
     user_agent: str | None

@@ -13,6 +13,12 @@ class LoginRequest(RequestSchema):
     # EmailStr 는 앞뒤 공백을 지우고 @ 뒤 도메인을 소문자로 바꾼다. @ 앞은 입력한 그대로 둔다.
     email: EmailStr = Field(max_length=_EMAIL_MAX_LENGTH, description="로그인 아이디 (이메일)")
     password: str = Field(description="비밀번호")
+    is_force: bool = Field(
+        default=False,
+        description="참이면 이미 로그인된 곳이 있어도 로그인하고, 그 로그인은 끝난다. "
+        "처음에는 거짓으로 보내고, DUPLICATE_SESSION 을 받은 뒤 "
+        "사용자가 확인하면 참으로 다시 보낸다",
+    )
 
 
 class LoginResponse(Schema):

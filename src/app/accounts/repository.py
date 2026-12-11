@@ -22,6 +22,7 @@ class AccountRepository:
     async def update_login(self, account_id: int, record: AccountLoginRecord) -> None:
         await Account.filter(id=account_id).update(
             refresh_token_hash=record.refresh_token_hash,
+            refresh_token_expires_at=record.refresh_token_expires_at,
             last_visit_at=record.visited_at,
             last_visit_ip_address=record.ip_address,
             last_visit_user_agent=record.user_agent,

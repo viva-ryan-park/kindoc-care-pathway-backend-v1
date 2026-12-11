@@ -1,6 +1,6 @@
 """AccountRepository 통합 테스트 — 실제 MySQL 에서 저장과 고유 제약을 본다."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -51,6 +51,7 @@ async def test_create_account_valid_data_saves_all_fields(repository: AccountRep
     )
     assert saved.is_active is True
     assert saved.refresh_token_hash == ""
+    assert saved.refresh_token_expires_at is None
     assert saved.last_visit_at is None
 
 
@@ -103,6 +104,7 @@ async def test_update_login_valid_record_saves_only_that_account(
         target.id,
         AccountLoginRecord(
             refresh_token_hash="a" * 64,
+            refresh_token_expires_at=visited_at + timedelta(hours=1),
             visited_at=visited_at,
             ip_address="2001:db8::1",
             user_agent="Mozilla/5.0",
@@ -111,6 +113,7 @@ async def test_update_login_valid_record_saves_only_that_account(
 
     saved = await Account.get(id=target.id)
     assert saved.refresh_token_hash == "a" * 64
+    assert saved.refresh_token_expires_at == visited_at + timedelta(hours=1)
     assert saved.last_visit_at == visited_at
     assert (saved.last_visit_ip_address, saved.last_visit_user_agent) == (
         "2001:db8::1",

@@ -41,6 +41,8 @@ async def app(database_url: str) -> AsyncIterator[FastAPI]:
     os.environ["DATABASE_URL"] = database_url
     os.environ["ENVIRONMENT"] = "test"
     os.environ["JWT_SECRET"] = TEST_JWT_SECRET
+    # 로컬 .env 는 Secure 를 끄므로, 운영과 같은 값으로 고정한다.
+    os.environ["REFRESH_COOKIE_SECURE"] = "true"
     get_settings.cache_clear()
 
     await migrate(config=build_tortoise_config(database_url))

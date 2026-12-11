@@ -1,6 +1,6 @@
 """AccountService 단위 테스트 — repository 를 mock 으로 바꿔 업무 규칙만 본다."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import UUID
 
@@ -113,6 +113,7 @@ async def test_verify_login_valid_credentials_returns_login_account(
         "김담당",
         AccountType.USER,
     )
+    assert account.has_active_session is False
 
 
 async def test_verify_login_unknown_email_raises_login_failed(
@@ -156,10 +157,12 @@ async def test_record_login_valid_record_passes_to_repository(
     service: AccountService, repository: AsyncMock
 ) -> None:
     visited_at = datetime(2026, 12, 11, 6, 0, tzinfo=UTC)
+    expires_at = visited_at + timedelta(hours=1)
 
     await service.record_login(
         5,
         refresh_token_hash="a" * 64,
+        refresh_token_expires_at=expires_at,
         visited_at=visited_at,
         ip_address="203.0.113.7",
         user_agent="Mozilla/5.0",
@@ -169,8 +172,37 @@ async def test_record_login_valid_record_passes_to_repository(
         5,
         AccountLoginRecord(
             refresh_token_hash="a" * 64,
+            refresh_token_expires_at=expires_at,
             visited_at=visited_at,
             ip_address="203.0.113.7",
             user_agent="Mozilla/5.0",
         ),
     )
+
+
+@pytest.mark.parametrize(
+    ("refresh_token_hash", "expires_in", "expected"),
+    [
+        ("a" * 64, timedelta(minutes=30), True),
+        # 토큰이 이미 끝났다.
+        ("a" * 64, timedelta(minutes=-1), False),
+        # 로그아웃 등으로 해시가 비었다.
+        ("", timedelta(minutes=30), False),
+        ("a" * 64, None, False),
+    ],
+)
+async def test_verify_login_refresh_token_state_sets_has_active_session(
+    service: AccountService,
+    repository: AsyncMock,
+    refresh_token_hash: str,
+    expires_in: timedelta | None,
+    expected: bool,
+) -> None:
+    expires_at = datetime.now(UTC) + expires_in if expires_in is not None else None
+    repository.get_account_by_email.return_value = build_account(
+        refresh_token_hash=refresh_token_hash, refresh_token_expires_at=expires_at
+    )
+
+    account = await service.verify_login("kim@kindoc.care", PASSWORD)
+
+    assert account.has_active_session is expected
