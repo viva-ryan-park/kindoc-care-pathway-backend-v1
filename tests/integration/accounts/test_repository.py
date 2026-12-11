@@ -217,3 +217,17 @@ async def test_clear_refresh_token_empties_only_that_account(
         "b" * 64,
         expires_at,
     )
+
+
+async def test_get_account_known_id_returns_account(repository: AccountRepository) -> None:
+    account = await create_account()
+    await create_account()
+
+    found = await repository.get_account(account.id)
+
+    assert found is not None
+    assert found.id == account.id
+
+
+async def test_get_account_unknown_id_returns_none(repository: AccountRepository) -> None:
+    assert await repository.get_account(999_999) is None

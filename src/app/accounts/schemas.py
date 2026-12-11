@@ -29,11 +29,10 @@ class AccountResponse(Schema):
     user_key: str = Field(description="계정 키 (UUID)")
     email: str = Field(description="로그인 아이디 (이메일)")
     name: str = Field(description="이름")
-    phone_number: str = Field(description="전화번호")
     account_type: AccountType = Field(description="계정 유형")
     center_id: int | None = Field(description="소속 센터 번호 (병원 담당자)")
     is_active: bool = Field(description="사용 여부")
-    created_at: KstDatetime = Field(description="만든 시각")
+    last_visit_at: KstDatetime | None = Field(description="마지막 접속 시각")
 
 
 @dataclass(frozen=True)

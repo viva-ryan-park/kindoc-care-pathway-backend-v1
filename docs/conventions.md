@@ -227,6 +227,9 @@ router  →  service  →  repository  →  db.models
 - 다른 도메인의 schemas 는 그 도메인 service 가 돌려준 값의 타입 힌트로만 쓴다. 자기 요청·응답 스키마에
   품거나 상속하지 않고, 필요한 필드만 가진 자기 스키마를 만든다 (`OrderUserSummary`).
   이유: 스키마는 그 도메인 API 의 외부 계약이다. 품으면 다른 도메인 API 가 바뀔 때 내 API 응답도 말없이 바뀐다.
+- **예외: 로그인 확인.** 어느 도메인의 router 든 `auth/dependencies.py` 의 `get_current_account`·`get_current_admin` 과
+  그 타입 `auth/schemas.py` 의 `CurrentAccount` 를 바로 쓴다. `auth` 의 service·repository 는 여전히 쓰지 않는다.
+  이유: 로그인 확인은 모든 API 가 거치는 입구다. 도메인마다 service 를 거쳐 감싸면 같은 코드만 늘어난다.
 - 패키지별로 import 할 수 있는 것의 전체 표와 각 규칙의 이유는 ADR 0008 (`docs/decisions/0008-모듈-경계와-의존-방향.md`).
 - ORM 모델은 응답으로 바로 내보내지 않는다. 항상 `XxxResponse` 로 바꾼다.
   이유: 컬럼을 추가했을 때 API 응답이 함께 바뀌는 사고를 막는다.

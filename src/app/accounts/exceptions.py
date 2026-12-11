@@ -1,4 +1,4 @@
-from app.core.exceptions import ConflictError, ForbiddenError, UnauthorizedError
+from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
 
 
 class AccountEmailDuplicatedError(ConflictError):
@@ -18,3 +18,8 @@ class AccountStoppedError(ForbiddenError):
 
     code = "ACCOUNT_STOPPED"
     message = "사용이 중지된 계정입니다. 관리자에게 문의해 주세요."
+
+
+class AccountNotFoundError(NotFoundError):
+    code = "ACCOUNT_NOT_FOUND"
+    message = "계정을 찾을 수 없습니다."

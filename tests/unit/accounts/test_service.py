@@ -10,6 +10,7 @@ from tortoise.exceptions import IntegrityError
 
 from app.accounts.exceptions import (
     AccountEmailDuplicatedError,
+    AccountNotFoundError,
     AccountStoppedError,
     LoginFailedError,
 )
@@ -299,3 +300,37 @@ async def test_clear_refresh_token_passes_to_repository(
     await service.clear_refresh_token(5)
 
     repository.clear_refresh_token.assert_awaited_once_with(5)
+
+
+async def test_get_account_known_id_returns_response(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    visited_at = datetime(2026, 12, 11, 6, 0, tzinfo=UTC)
+    account = build_account(
+        id=5, email="kim@kindoc.care", account_type=AccountType.USER, center_id=7
+    )
+    account.last_visit_at = visited_at
+    repository.get_account.return_value = account
+
+    response = await service.get_account(5)
+
+    repository.get_account.assert_awaited_once_with(5)
+    assert response.model_dump() == {
+        "id": 5,
+        "user_key": account.user_key,
+        "email": "kim@kindoc.care",
+        "name": "홍길동",
+        "account_type": AccountType.USER,
+        "center_id": 7,
+        "is_active": True,
+        "last_visit_at": visited_at,
+    }
+
+
+async def test_get_account_unknown_id_raises_not_found(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = None
+
+    with pytest.raises(AccountNotFoundError):
+        await service.get_account(5)

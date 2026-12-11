@@ -30,6 +30,9 @@ class AccountRepository:
             last_visit_user_agent=record.user_agent,
         )
 
+    async def get_account(self, account_id: int) -> Account | None:
+        return await Account.get_or_none(id=account_id)
+
     async def get_account_by_user_key(self, user_key: str) -> Account | None:
         return await Account.get_or_none(user_key=user_key)
 

@@ -6,6 +6,7 @@ from tortoise.exceptions import IntegrityError
 
 from app.accounts.exceptions import (
     AccountEmailDuplicatedError,
+    AccountNotFoundError,
     AccountStoppedError,
     LoginFailedError,
 )
@@ -130,6 +131,12 @@ class AccountService:
     async def clear_refresh_token(self, account_id: int) -> None:
         """리프레시 토큰 해시와 만료 시각을 비운다. 그 로그인의 토큰을 더 쓸 수 없다."""
         await self.repository.clear_refresh_token(account_id)
+
+    async def get_account(self, account_id: int) -> AccountResponse:
+        account = await self.repository.get_account(account_id)
+        if account is None:
+            raise AccountNotFoundError()
+        return AccountResponse.model_validate(account)
 
 
 def _has_active_session(account: Account) -> bool:

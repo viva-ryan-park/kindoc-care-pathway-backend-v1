@@ -101,7 +101,7 @@ import 는 바깥에서 안쪽으로만 한다. `core` 가 도메인을 import �
 | 규칙 | 도구 | 실패하는 곳 |
 |---|---|---|
 | 패키지 방향 (`lib`·`enums`·`core`·`db.models`·`integrations` 가 바깥을 import 하지 않음), router 가 repository·모델을 직접 import 하지 않음 | import-linter (`pyproject.toml`) | `make lint` |
-| 다른 도메인은 dependencies·service 로만, 다른 도메인의 repository·router 금지 | 아키텍처 테스트 (`tests/architecture/`) | `make test` |
+| 다른 도메인은 dependencies·service 로만, 다른 도메인의 repository·router 금지 (router 가 `auth` 의 로그인 확인을 쓰는 것만 예외) | 아키텍처 테스트 (`tests/architecture/`) | `make test` |
 
 예를 들어 `products/service.py` 에 `from app.product_categories.repository import ...` 를 쓰면 이렇게 실패한다.
 

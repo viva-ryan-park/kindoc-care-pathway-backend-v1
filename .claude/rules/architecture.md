@@ -22,6 +22,7 @@ paths:
 ## 다른 도메인
 
 - 동작·확인이 필요하면 그 도메인의 service 를 `dependencies.py` 로 주입받는다. 다른 도메인의 repository 는 import 하지 않는다.
+- 예외: 로그인 확인은 router 에서 `auth/dependencies.py` 의 `get_current_account`·`get_current_admin` 과 `auth/schemas.py` 의 `CurrentAccount` 를 바로 쓴다.
 - 목록에 다른 테이블 값을 붙일 때는 내 repository 에서 조인(`select_related`)한다. 건마다 service 를 부르지 않는다 (N+1).
 
 ## 도구가 못 잡아 리뷰로 지키는 규칙 — 코드를 쓰거나 리뷰할 때 확인한다
