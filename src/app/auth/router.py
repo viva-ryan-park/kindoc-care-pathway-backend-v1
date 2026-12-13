@@ -59,6 +59,7 @@ async def refresh(
     response: Response,
     service: Annotated[AuthService, Depends(get_auth_service)],
     settings: Annotated[Settings, Depends(get_settings)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
     refresh_token: Annotated[str | None, Cookie(alias=REFRESH_COOKIE_NAME)] = None,
 ) -> ApiResponse[TokenRefreshResponse]:
     """본문 없이 보낸다. 리프레시 토큰은 쿠키로 받고, 새 리프레시 토큰도 Set-Cookie 로 준다.
@@ -70,7 +71,7 @@ async def refresh(
 
     SESSION_REPLACED 를 뺀 실패 응답은 리프레시 토큰 쿠키를 지운다.
     """
-    result = await service.refresh(refresh_token)
+    result = await service.refresh(refresh_token, client)
     _set_refresh_cookie(response, result.refresh_token, result.refresh_cookie_max_age, settings)
     return ok(result.response)
 
@@ -84,6 +85,7 @@ async def refresh(
 async def logout(
     response: Response,
     current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
     service: Annotated[AuthService, Depends(get_auth_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ApiResponse[None]:
@@ -91,7 +93,7 @@ async def logout(
 
     액세스 토큰이 맞지 않으면 401 UNAUTHENTICATED.
     """
-    await service.logout(current_account)
+    await service.logout(current_account, client)
     _delete_refresh_cookie(response, settings)
     return ok(None)
 

@@ -1,5 +1,6 @@
 """AccountService 단위 테스트 — repository 를 mock 으로 바꿔 업무 규칙만 본다."""
 
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -8,20 +9,20 @@ import pytest
 from pytest_mock import MockerFixture
 from tortoise.exceptions import IntegrityError
 
-from app.accounts.exceptions import (
-    AccountEmailDuplicatedError,
-    AccountNotFoundError,
-    AccountStoppedError,
-    LoginFailedError,
-)
+from app.accounts.exceptions import AccountEmailDuplicatedError, AccountNotFoundError
 from app.accounts.repository import AccountRepository
 from app.accounts.schemas import (
     AccountCreateData,
     AccountCreateRequest,
     AccountLoginRecord,
+    LoginCheck,
+    LoginCheckOutcome,
 )
 from app.accounts.service import AccountService
+from app.audit_logs.schemas import SYSTEM_ACTOR, AuditEntry
+from app.audit_logs.service import AuditLogService
 from app.enums.accounts import AccountType
+from app.enums.audit_logs import AuditAction, AuditReason, AuditTargetType
 from app.lib.passwords import verify_password
 from tests.factories.accounts import PASSWORD, build_account
 
@@ -34,8 +35,20 @@ def repository(mocker: MockerFixture) -> AsyncMock:
 
 
 @pytest.fixture
-def service(repository: AsyncMock) -> AccountService:
-    return AccountService(repository)
+def audit_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(AuditLogService, instance=True)
+    return mock
+
+
+@pytest.fixture(autouse=True)
+def _no_transaction(mocker: MockerFixture) -> None:
+    # 단위 테스트에는 DB 연결이 없다. 트랜잭션은 통합 테스트에서 본다.
+    mocker.patch("app.accounts.service.in_transaction", return_value=nullcontext())
+
+
+@pytest.fixture
+def service(repository: AsyncMock, audit_service: AsyncMock) -> AccountService:
+    return AccountService(repository, audit_service)
 
 
 def _create_request() -> AccountCreateRequest:
@@ -54,7 +67,7 @@ async def test_create_account_valid_request_saves_hashed_password_and_active(
 ) -> None:
     repository.create_account.return_value = build_account(id=5)
 
-    await service.create_account(_create_request())
+    await service.create_account(_create_request(), SYSTEM_ACTOR)
 
     data: AccountCreateData = repository.create_account.await_args.args[0]
     assert (data.email, data.name, data.phone_number) == (
@@ -73,19 +86,21 @@ async def test_create_account_valid_request_returns_response_without_password(
 ) -> None:
     repository.create_account.return_value = build_account(id=5, email="kim@kindoc.care")
 
-    response = await service.create_account(_create_request())
+    response = await service.create_account(_create_request(), SYSTEM_ACTOR)
 
     assert (response.id, response.email) == (5, "kim@kindoc.care")
     assert "password_hash" not in response.model_dump()
 
 
 async def test_create_account_duplicated_email_raises_duplicated_error(
-    service: AccountService, repository: AsyncMock
+    service: AccountService, repository: AsyncMock, audit_service: AsyncMock
 ) -> None:
     repository.create_account.side_effect = IntegrityError("Duplicate entry")
 
     with pytest.raises(AccountEmailDuplicatedError):
-        await service.create_account(_create_request())
+        await service.create_account(_create_request(), SYSTEM_ACTOR)
+
+    audit_service.record.assert_not_awaited()
 
 
 async def test_create_account_valid_request_saves_uuid_user_key_without_prefix(
@@ -93,8 +108,8 @@ async def test_create_account_valid_request_saves_uuid_user_key_without_prefix(
 ) -> None:
     repository.create_account.return_value = build_account(id=5)
 
-    await service.create_account(_create_request())
-    await service.create_account(_create_request())
+    await service.create_account(_create_request(), SYSTEM_ACTOR)
+    await service.create_account(_create_request(), SYSTEM_ACTOR)
 
     first, second = (call.args[0].user_key for call in repository.create_account.await_args_list)
     # 접두어 없이 UUID 문자열 그대로다. UUID 가 아니면 UUID() 가 ValueError 를 낸다.
@@ -102,60 +117,74 @@ async def test_create_account_valid_request_saves_uuid_user_key_without_prefix(
     assert first != second
 
 
-async def test_verify_login_valid_credentials_returns_login_account(
+async def test_verify_login_valid_credentials_returns_passed_with_account(
     service: AccountService, repository: AsyncMock
 ) -> None:
     repository.get_account_by_email.return_value = build_account(
-        id=5, name="김담당", account_type=AccountType.USER
+        id=5, name="김담당", account_type=AccountType.USER, center_id=7
     )
 
-    account = await service.verify_login("kim@kindoc.care", PASSWORD)
+    check = await service.verify_login("kim@kindoc.care", PASSWORD)
 
     repository.get_account_by_email.assert_awaited_once_with("kim@kindoc.care")
+    assert (check.outcome, check.account_id) == (LoginCheckOutcome.PASSED, 5)
+    account = check.account
+    assert account is not None
     assert (account.id, account.user_key, account.name, account.account_type) == (
         5,
         "0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f",
         "김담당",
         AccountType.USER,
     )
+    assert account.center_id == 7
     assert account.has_active_session is False
 
 
-async def test_verify_login_unknown_email_raises_login_failed(
+async def test_verify_login_unknown_email_returns_unknown_email(
     service: AccountService, repository: AsyncMock
 ) -> None:
     repository.get_account_by_email.return_value = None
 
-    with pytest.raises(LoginFailedError):
-        await service.verify_login("nobody@kindoc.care", PASSWORD)
+    check = await service.verify_login("nobody@kindoc.care", PASSWORD)
+
+    assert check == LoginCheck(outcome=LoginCheckOutcome.UNKNOWN_EMAIL)
 
 
-async def test_verify_login_wrong_password_raises_login_failed(
+async def test_verify_login_wrong_password_returns_wrong_credential_with_account_id(
     service: AccountService, repository: AsyncMock
 ) -> None:
-    repository.get_account_by_email.return_value = build_account()
+    repository.get_account_by_email.return_value = build_account(id=5)
 
-    with pytest.raises(LoginFailedError):
-        await service.verify_login("kim@kindoc.care", "wrong-password")
+    check = await service.verify_login(
+        "kim@kindoc.care",
+        "wrong-password",  # pragma: allowlist secret
+    )
+
+    assert check == LoginCheck(outcome=LoginCheckOutcome.WRONG_CREDENTIAL, account_id=5)
 
 
-async def test_verify_login_stopped_account_with_right_password_raises_account_stopped(
+async def test_verify_login_stopped_account_with_right_password_returns_stopped(
     service: AccountService, repository: AsyncMock
 ) -> None:
-    repository.get_account_by_email.return_value = build_account(is_active=False)
+    repository.get_account_by_email.return_value = build_account(id=5, is_active=False)
 
-    with pytest.raises(AccountStoppedError):
-        await service.verify_login("kim@kindoc.care", PASSWORD)
+    check = await service.verify_login("kim@kindoc.care", PASSWORD)
+
+    assert check == LoginCheck(outcome=LoginCheckOutcome.STOPPED, account_id=5)
 
 
-async def test_verify_login_stopped_account_with_wrong_password_raises_login_failed(
+async def test_verify_login_stopped_account_with_wrong_password_returns_wrong_credential(
     service: AccountService, repository: AsyncMock
 ) -> None:
     # 틀린 비밀번호로는 계정이 사용 중지인지 알 수 없어야 한다.
-    repository.get_account_by_email.return_value = build_account(is_active=False)
+    repository.get_account_by_email.return_value = build_account(id=5, is_active=False)
 
-    with pytest.raises(LoginFailedError):
-        await service.verify_login("kim@kindoc.care", "wrong-password")
+    check = await service.verify_login(
+        "kim@kindoc.care",
+        "wrong-password",  # pragma: allowlist secret
+    )
+
+    assert check.outcome == LoginCheckOutcome.WRONG_CREDENTIAL
 
 
 async def test_record_login_valid_record_passes_to_repository(
@@ -208,9 +237,10 @@ async def test_verify_login_refresh_token_state_sets_has_active_session(
         refresh_token_hash=refresh_token_hash, refresh_token_expires_at=expires_at
     )
 
-    account = await service.verify_login("kim@kindoc.care", PASSWORD)
+    check = await service.verify_login("kim@kindoc.care", PASSWORD)
 
-    assert account.has_active_session is expected
+    assert check.account is not None
+    assert check.account.has_active_session is expected
 
 
 async def test_get_session_account_known_user_key_returns_hash_and_state(
@@ -321,3 +351,21 @@ async def test_get_account_unknown_id_raises_not_found(
 
     with pytest.raises(AccountNotFoundError):
         await service.get_account(5)
+
+
+async def test_create_account_valid_request_records_account_created(
+    service: AccountService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.create_account.return_value = build_account(id=5)
+
+    await service.create_account(_create_request(), SYSTEM_ACTOR, reason=AuditReason.SERVER_COMMAND)
+
+    audit_service.record.assert_awaited_once_with(
+        AuditEntry(
+            action=AuditAction.ACCOUNT_CREATED,
+            actor=SYSTEM_ACTOR,
+            target_type=AuditTargetType.ACCOUNT,
+            target_id="5",
+            reason=AuditReason.SERVER_COMMAND,
+        )
+    )

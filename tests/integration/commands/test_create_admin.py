@@ -4,10 +4,13 @@ from collections.abc import Callable, Iterator
 
 import pytest
 from fastapi import FastAPI
+from pytest_mock import MockerFixture
 
+from app.audit_logs.repository import AuditLogRepository
 from app.commands.create_admin import create_admin
-from app.db.models import Account
+from app.db.models import Account, AuditLog
 from app.enums.accounts import AccountType
+from app.enums.audit_logs import AuditAction, AuditActorType
 from app.lib.passwords import verify_password
 from tests.factories.accounts import PASSWORD
 
@@ -52,3 +55,28 @@ async def test_create_admin_existing_email_returns_failure(app: FastAPI) -> None
 
     assert exit_code == 1
     assert await Account.all().count() == 1
+
+
+async def test_create_admin_valid_input_saves_system_log(app: FastAPI) -> None:
+    await create_admin("admin@kindoc.care", "홍길동", _answers(PASSWORD, PASSWORD))
+
+    account = await Account.get(email="admin@kindoc.care")
+    [log] = await AuditLog.all()
+    assert (log.action, log.actor_type, log.actor_account_id) == (
+        AuditAction.ACCOUNT_CREATED,
+        AuditActorType.SYSTEM,
+        None,
+    )
+    assert (log.target_id, log.reason) == (str(account.id), "SERVER_COMMAND")
+
+
+async def test_create_admin_log_save_fails_saves_no_account(
+    app: FastAPI, mocker: MockerFixture
+) -> None:
+    # 기록 없이 계정이 생기면 안 된다.
+    mocker.patch.object(AuditLogRepository, "create_audit_log", side_effect=RuntimeError("db down"))
+
+    with pytest.raises(RuntimeError):
+        await create_admin("admin@kindoc.care", "홍길동", _answers(PASSWORD, PASSWORD))
+
+    assert await Account.filter(email="admin@kindoc.care").count() == 0

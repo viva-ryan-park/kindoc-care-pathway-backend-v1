@@ -6,7 +6,7 @@ from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
 
 @dataclass(frozen=True)
 class AuditActor:
-    """사건을 일으킨 사람. 로그인 전 사건이나 서버 명령이면 SYSTEM_ACTOR 를 쓴다."""
+    """사건을 일으킨 사람. 로그인 전 요청은 ANONYMOUS_ACTOR, 서버 명령은 SYSTEM_ACTOR 를 쓴다."""
 
     account_id: int | None
     name: str | None
@@ -14,6 +14,9 @@ class AuditActor:
     center_id: int | None
 
 
+ANONYMOUS_ACTOR = AuditActor(
+    account_id=None, name=None, actor_type=AuditActorType.ANONYMOUS, center_id=None
+)
 SYSTEM_ACTOR = AuditActor(
     account_id=None, name=None, actor_type=AuditActorType.SYSTEM, center_id=None
 )

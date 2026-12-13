@@ -3,13 +3,9 @@ import uuid
 from datetime import UTC, datetime
 
 from tortoise.exceptions import IntegrityError
+from tortoise.transactions import in_transaction
 
-from app.accounts.exceptions import (
-    AccountEmailDuplicatedError,
-    AccountNotFoundError,
-    AccountStoppedError,
-    LoginFailedError,
-)
+from app.accounts.exceptions import AccountEmailDuplicatedError, AccountNotFoundError
 from app.accounts.repository import AccountRepository
 from app.accounts.schemas import (
     AccountCreateData,
@@ -17,18 +13,29 @@ from app.accounts.schemas import (
     AccountLoginRecord,
     AccountResponse,
     LoginAccount,
+    LoginCheck,
+    LoginCheckOutcome,
     SessionAccount,
 )
+from app.audit_logs.schemas import AuditActor, AuditEntry
+from app.audit_logs.service import AuditLogService
 from app.db.models import Account
+from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.lib.passwords import hash_password, verify_password
 
 
 class AccountService:
-    def __init__(self, repository: AccountRepository) -> None:
+    def __init__(self, repository: AccountRepository, audit_service: AuditLogService) -> None:
         self.repository = repository
+        self.audit_service = audit_service
 
-    async def create_account(self, request: AccountCreateRequest) -> AccountResponse:
-        """계정을 만든다. 이메일이 이미 있으면 AccountEmailDuplicatedError."""
+    async def create_account(
+        self, request: AccountCreateRequest, actor: AuditActor, *, reason: str | None = None
+    ) -> AccountResponse:
+        """계정을 만들고 감사 기록을 남긴다. 이메일이 이미 있으면 AccountEmailDuplicatedError.
+
+        actor 는 만든 사람이다 (서버 명령이면 SYSTEM_ACTOR). 계정과 기록은 함께 저장된다.
+        """
         # bcrypt 는 CPU 를 오래 쓰므로 다른 스레드에서 돌려 다른 요청을 막지 않는다.
         password_hash = await asyncio.to_thread(hash_password, request.password)
         data = AccountCreateData(
@@ -43,33 +50,47 @@ class AccountService:
             is_active=True,
         )
         try:
-            account = await self.repository.create_account(data)
+            async with in_transaction():
+                account = await self.repository.create_account(data)
+                await self.audit_service.record(
+                    AuditEntry(
+                        action=AuditAction.ACCOUNT_CREATED,
+                        actor=actor,
+                        target_type=AuditTargetType.ACCOUNT,
+                        target_id=str(account.id),
+                        reason=reason,
+                    )
+                )
         except IntegrityError as error:
             # 이메일 중복은 DB 고유 제약으로 막는다.
             # 먼저 조회해서 확인하면 동시에 들어온 두 요청이 모두 통과할 수 있다.
             raise AccountEmailDuplicatedError() from error
         return AccountResponse.model_validate(account)
 
-    async def verify_login(self, email: str, password: str) -> LoginAccount:
-        """이메일 → 비밀번호 → 사용 여부 순서로 확인한다.
+    async def verify_login(self, email: str, password: str) -> LoginCheck:
+        """이메일 → 비밀번호 → 사용 여부 순서로 확인하고 처음 걸린 것을 돌려준다.
 
-        없는 이메일이나 틀린 비밀번호는 LoginFailedError, 사용 안 함 계정은 AccountStoppedError.
+        오류를 내지 않는다. 오류와 감사 기록은 로그인을 맡은 쪽(auth)이 결과를 보고 한다.
         사용 여부를 비밀번호 뒤에 보아, 틀린 비밀번호로는 계정 상태를 알 수 없게 한다.
         """
         account = await self.repository.get_account_by_email(email)
         if account is None:
-            raise LoginFailedError()
+            return LoginCheck(outcome=LoginCheckOutcome.UNKNOWN_EMAIL)
         # bcrypt 는 CPU 를 오래 쓰므로 다른 스레드에서 돌려 다른 요청을 막지 않는다.
         if not await asyncio.to_thread(verify_password, password, account.password_hash):
-            raise LoginFailedError()
+            return LoginCheck(outcome=LoginCheckOutcome.WRONG_CREDENTIAL, account_id=account.id)
         if not account.is_active:
-            raise AccountStoppedError()
-        return LoginAccount(
+            return LoginCheck(outcome=LoginCheckOutcome.STOPPED, account_id=account.id)
+        login_account = LoginAccount(
             id=account.id,
             user_key=account.user_key,
             name=account.name,
             account_type=account.account_type,
+            center_id=account.center_id,
             has_active_session=_has_active_session(account),
+        )
+        return LoginCheck(
+            outcome=LoginCheckOutcome.PASSED, account_id=account.id, account=login_account
         )
 
     async def record_login(

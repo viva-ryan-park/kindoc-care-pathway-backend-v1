@@ -5,6 +5,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.accounts.dependencies import get_account_service
 from app.accounts.service import AccountService
+from app.audit_logs.dependencies import get_audit_log_service
+from app.audit_logs.service import AuditLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.auth.service import AuthService
 from app.core.config import Settings, get_settings
@@ -16,9 +18,10 @@ _bearer = HTTPBearer(auto_error=False, description="로그인으로 받은 액�
 
 def get_auth_service(
     account_service: Annotated[AccountService, Depends(get_account_service)],
+    audit_service: Annotated[AuditLogService, Depends(get_audit_log_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AuthService:
-    return AuthService(account_service, settings)
+    return AuthService(account_service, audit_service, settings)
 
 
 def get_client_info(request: Request) -> ClientInfo:

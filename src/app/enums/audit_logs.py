@@ -2,10 +2,13 @@ from enum import StrEnum
 
 
 class AuditActorType(StrEnum):
-    """한 사람의 유형. 로그인 전 사건이나 서버 명령은 SYSTEM 이다."""
+    """한 사람의 유형."""
 
     USER = "USER"
     ADMIN = "ADMIN"
+    # 로그인 전 요청자 (로그인 실패·거절, 토큰 갱신 실패). 계정 주인인지 알 수 없다.
+    ANONYMOUS = "ANONYMOUS"
+    # 서버에서 실행한 명령
     SYSTEM = "SYSTEM"
 
 

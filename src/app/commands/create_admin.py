@@ -18,10 +18,14 @@ from tortoise import Tortoise
 from app.accounts.repository import AccountRepository
 from app.accounts.schemas import AccountCreateRequest
 from app.accounts.service import AccountService
+from app.audit_logs.repository import AuditLogRepository
+from app.audit_logs.schemas import SYSTEM_ACTOR
+from app.audit_logs.service import AuditLogService
 from app.core.config import get_settings
 from app.core.exceptions import ApiError
 from app.db.config import build_tortoise_config
 from app.enums.accounts import AccountType
+from app.enums.audit_logs import AuditReason
 
 type PasswordReader = Callable[[str], str]
 
@@ -36,7 +40,10 @@ async def create_admin(email: str, name: str, read_password: PasswordReader = ge
         request = AccountCreateRequest(
             email=email, name=name, account_type=AccountType.ADMIN, password=password
         )
-        account = await AccountService(AccountRepository()).create_account(request)
+        service = AccountService(AccountRepository(), AuditLogService(AuditLogRepository()))
+        account = await service.create_account(
+            request, SYSTEM_ACTOR, reason=AuditReason.SERVER_COMMAND
+        )
     except ValidationError:
         print("아이디(이메일) 또는 이름의 형식이 맞지 않습니다.", file=sys.stderr)
         return 1

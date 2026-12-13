@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 
 from pydantic import EmailStr, Field
 
@@ -56,6 +57,7 @@ class LoginAccount(Schema):
     user_key: str = Field(description="계정 키 (UUID)")
     name: str = Field(description="이름")
     account_type: AccountType = Field(description="계정 유형")
+    center_id: int | None = Field(description="소속 센터 번호 (병원 담당자)")
     has_active_session: bool = Field(
         description="이미 로그인된 곳이 있는지. 리프레시 토큰이 아직 끝나지 않았으면 참"
     )
@@ -82,3 +84,26 @@ class AccountLoginRecord:
     visited_at: datetime
     ip_address: str | None
     user_agent: str | None
+
+
+class LoginCheckOutcome(StrEnum):
+    """로그인 확인 결과. 이메일 → 비밀번호 → 사용 여부 순서로 보고 처음 걸린 것을 돌려준다."""
+
+    PASSED = "PASSED"
+    UNKNOWN_EMAIL = "UNKNOWN_EMAIL"
+    # 이름에 password 를 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
+    WRONG_CREDENTIAL = "WRONG_CREDENTIAL"
+    STOPPED = "STOPPED"
+
+
+@dataclass(frozen=True)
+class LoginCheck:
+    """로그인 확인 결과와 찾은 계정. 오류를 내고 기록하는 일은 부르는 쪽이 한다.
+
+    account_id: 이메일로 계정을 찾았으면 그 번호 (없는 이메일이면 None)
+    account: 확인을 모두 통과했을 때만 있다
+    """
+
+    outcome: LoginCheckOutcome
+    account_id: int | None = None
+    account: LoginAccount | None = None

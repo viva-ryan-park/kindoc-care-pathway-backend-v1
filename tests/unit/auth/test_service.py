@@ -1,5 +1,6 @@
 """AuthService 단위 테스트 — 계정 서비스를 mock 으로 바꿔 토큰 발급과 로그인 기록만 본다."""
 
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
@@ -7,12 +8,15 @@ import pytest
 from pydantic import SecretStr
 from pytest_mock import MockerFixture
 
-from app.accounts.exceptions import LoginFailedError
-from app.accounts.schemas import LoginAccount
+from app.accounts.schemas import LoginAccount, LoginCheck, LoginCheckOutcome
 from app.accounts.service import AccountService
+from app.audit_logs.schemas import ANONYMOUS_ACTOR, AuditActor, AuditEntry
+from app.audit_logs.service import AuditLogService
 from app.auth.exceptions import (
+    AccountStoppedError,
     AdminRequiredError,
     DuplicateSessionError,
+    LoginFailedError,
     RefreshAccountStoppedError,
     SessionExpiredError,
     SessionReplacedError,
@@ -23,6 +27,7 @@ from app.auth.schemas import ClientInfo, CurrentAccount, LoginRequest
 from app.auth.service import AuthService
 from app.core.config import Settings
 from app.enums.accounts import AccountType
+from app.enums.audit_logs import AuditAction, AuditActorType, AuditReason, AuditTargetType
 from app.lib.tokens import (
     decode_access_token,
     decode_refresh_token,
@@ -40,18 +45,35 @@ _CLIENT = ClientInfo(ip_address="203.0.113.7", user_agent="Mozilla/5.0")
 @pytest.fixture
 def account_service(mocker: MockerFixture) -> AsyncMock:
     mock: AsyncMock = mocker.create_autospec(AccountService, instance=True)
-    mock.verify_login.return_value = LoginAccount(
-        id=5,
-        user_key=_USER_KEY,
-        name="김담당",
-        account_type=AccountType.USER,
-        has_active_session=False,
+    mock.verify_login.return_value = LoginCheck(
+        outcome=LoginCheckOutcome.PASSED,
+        account_id=5,
+        account=LoginAccount(
+            id=5,
+            user_key=_USER_KEY,
+            name="김담당",
+            account_type=AccountType.USER,
+            center_id=7,
+            has_active_session=False,
+        ),
     )
     return mock
 
 
 @pytest.fixture
-def service(account_service: AsyncMock) -> AuthService:
+def audit_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(AuditLogService, instance=True)
+    return mock
+
+
+@pytest.fixture(autouse=True)
+def _no_transaction(mocker: MockerFixture) -> None:
+    # 단위 테스트에는 DB 연결이 없다. 트랜잭션은 통합 테스트에서 본다.
+    mocker.patch("app.auth.service.in_transaction", return_value=nullcontext())
+
+
+@pytest.fixture
+def service(account_service: AsyncMock, audit_service: AsyncMock) -> AuthService:
     settings = Settings(
         database_url="mysql://unit:unit@127.0.0.1:1/unit",  # pragma: allowlist secret
         jwt_secret=SecretStr(_JWT_SECRET),
@@ -59,7 +81,7 @@ def service(account_service: AsyncMock) -> AuthService:
         refreshed_access_token_seconds=10800,
         refreshed_refresh_token_seconds=7200,
     )
-    return AuthService(account_service, settings)
+    return AuthService(account_service, audit_service, settings)
 
 
 def _request(*, is_force: bool = False) -> LoginRequest:
@@ -67,10 +89,15 @@ def _request(*, is_force: bool = False) -> LoginRequest:
 
 
 def _with_active_session(account_service: AsyncMock) -> None:
-    account = account_service.verify_login.return_value
-    account_service.verify_login.return_value = account.model_copy(
-        update={"has_active_session": True}
+    check: LoginCheck = account_service.verify_login.return_value
+    assert check.account is not None
+    account = check.account.model_copy(update={"has_active_session": True})
+    account_service.verify_login.return_value = LoginCheck(
+        outcome=LoginCheckOutcome.PASSED, account_id=5, account=account
     )
+
+
+_USER_ACTOR = AuditActor(account_id=5, name="김담당", actor_type=AuditActorType.USER, center_id=7)
 
 
 async def test_login_valid_credentials_issues_tokens_for_account(
@@ -121,19 +148,98 @@ async def test_login_valid_credentials_returns_name_and_account_type(
     assert (result.response.name, result.response.account_type) == ("김담당", AccountType.USER)
 
 
-async def test_login_failed_verification_does_not_record_login(
-    service: AuthService, account_service: AsyncMock
+@pytest.mark.parametrize(
+    ("check", "error", "action", "reason", "target_id"),
+    [
+        (
+            LoginCheck(outcome=LoginCheckOutcome.UNKNOWN_EMAIL),
+            LoginFailedError,
+            AuditAction.LOGIN_FAILED,
+            AuditReason.UNKNOWN_EMAIL,
+            None,
+        ),
+        (
+            LoginCheck(outcome=LoginCheckOutcome.WRONG_CREDENTIAL, account_id=5),
+            LoginFailedError,
+            AuditAction.LOGIN_FAILED,
+            AuditReason.WRONG_CREDENTIAL,
+            "5",
+        ),
+        (
+            LoginCheck(outcome=LoginCheckOutcome.STOPPED, account_id=5),
+            AccountStoppedError,
+            AuditAction.LOGIN_REJECTED,
+            AuditReason.ACCOUNT_STOPPED,
+            "5",
+        ),
+    ],
+)
+async def test_login_failed_check_records_anonymous_and_raises(
+    service: AuthService,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+    check: LoginCheck,
+    error: type[Exception],
+    action: AuditAction,
+    reason: AuditReason,
+    target_id: str | None,
 ) -> None:
-    account_service.verify_login.side_effect = LoginFailedError()
+    account_service.verify_login.return_value = check
 
-    with pytest.raises(LoginFailedError):
+    with pytest.raises(error):
         await service.login(_request(), _CLIENT)
 
     account_service.record_login.assert_not_awaited()
+    audit_service.record.assert_awaited_once_with(
+        AuditEntry(
+            action=action,
+            actor=ANONYMOUS_ACTOR,
+            target_type=AuditTargetType.ACCOUNT,
+            target_id=target_id,
+            reason=reason,
+            login_email="kim@kindoc.care",
+            ip_address="203.0.113.7",
+            user_agent="Mozilla/5.0",
+        )
+    )
+
+
+async def test_login_valid_credentials_records_login_succeeded_by_account(
+    service: AuthService, audit_service: AsyncMock
+) -> None:
+    await service.login(_request(), _CLIENT)
+
+    audit_service.record.assert_awaited_once_with(
+        AuditEntry(
+            action=AuditAction.LOGIN_SUCCEEDED,
+            actor=_USER_ACTOR,
+            target_type=AuditTargetType.ACCOUNT,
+            target_id="5",
+            login_email="kim@kindoc.care",
+            ip_address="203.0.113.7",
+            user_agent="Mozilla/5.0",
+        )
+    )
+
+
+async def test_login_admin_records_admin_actor(
+    service: AuthService, account_service: AsyncMock, audit_service: AsyncMock
+) -> None:
+    check: LoginCheck = account_service.verify_login.return_value
+    assert check.account is not None
+    admin = check.account.model_copy(update={"account_type": AccountType.ADMIN, "center_id": None})
+    account_service.verify_login.return_value = LoginCheck(
+        outcome=LoginCheckOutcome.PASSED, account_id=5, account=admin
+    )
+
+    await service.login(_request(), _CLIENT)
+
+    entry: AuditEntry = audit_service.record.await_args.args[0]
+    assert (entry.actor.actor_type, entry.actor.center_id) == (AuditActorType.ADMIN, None)
 
 
 async def test_login_active_session_without_force_raises_duplicate_session(
-    service: AuthService, account_service: AsyncMock
+    service: AuthService, account_service: AsyncMock, audit_service: AsyncMock
 ) -> None:
     _with_active_session(account_service)
 
@@ -141,10 +247,17 @@ async def test_login_active_session_without_force_raises_duplicate_session(
         await service.login(_request(), _CLIENT)
 
     account_service.record_login.assert_not_awaited()
+    entry: AuditEntry = audit_service.record.await_args.args[0]
+    assert (entry.action, entry.reason, entry.actor, entry.target_id) == (
+        AuditAction.LOGIN_REJECTED,
+        AuditReason.DUPLICATE_SESSION,
+        ANONYMOUS_ACTOR,
+        "5",
+    )
 
 
 async def test_login_active_session_with_force_issues_new_tokens(
-    service: AuthService, account_service: AsyncMock
+    service: AuthService, account_service: AsyncMock, audit_service: AsyncMock
 ) -> None:
     _with_active_session(account_service)
 
@@ -152,6 +265,9 @@ async def test_login_active_session_with_force_issues_new_tokens(
 
     args = account_service.record_login.await_args
     assert args.kwargs["refresh_token_hash"] == hash_token(result.refresh_token)
+    # 이전 로그인을 끝내고 들어왔다.
+    entry: AuditEntry = audit_service.record.await_args.args[0]
+    assert (entry.action, entry.reason) == (AuditAction.LOGIN_SUCCEEDED, AuditReason.NEW_LOGIN)
 
 
 def _refresh_token(*, expires_in: timedelta = timedelta(hours=1), secret: str = _JWT_SECRET) -> str:
@@ -175,7 +291,7 @@ async def test_refresh_valid_token_issues_tokens_with_refreshed_seconds(
     current = _refresh_token()
     _with_session_account(account_service, hash_token(current))
 
-    result = await service.refresh(current)
+    result = await service.refresh(current, _CLIENT)
 
     access = decode_access_token(result.response.access_token, _JWT_SECRET)
     refresh = decode_refresh_token(result.refresh_token, _JWT_SECRET)
@@ -193,7 +309,7 @@ async def test_refresh_valid_token_replaces_only_if_current_hash_unchanged(
     current = _refresh_token()
     _with_session_account(account_service, hash_token(current))
 
-    result = await service.refresh(current)
+    result = await service.refresh(current, _CLIENT)
 
     account_service.get_session_account.assert_awaited_once_with(_USER_KEY)
     account_service.replace_refresh_token.assert_awaited_once_with(
@@ -210,12 +326,12 @@ async def test_refresh_no_cookie_raises_session_expired(
     service: AuthService, refresh_token: str | None
 ) -> None:
     with pytest.raises(SessionExpiredError):
-        await service.refresh(refresh_token)
+        await service.refresh(refresh_token, _CLIENT)
 
 
 async def test_refresh_expired_token_raises_session_expired(service: AuthService) -> None:
     with pytest.raises(SessionExpiredError):
-        await service.refresh(_refresh_token(expires_in=timedelta(seconds=-1)))
+        await service.refresh(_refresh_token(expires_in=timedelta(seconds=-1)), _CLIENT)
 
 
 @pytest.mark.parametrize(
@@ -226,7 +342,7 @@ async def test_refresh_invalid_token_raises_invalid_token(
     service: AuthService, refresh_token: str
 ) -> None:
     with pytest.raises(SessionTokenInvalidError):
-        await service.refresh(refresh_token)
+        await service.refresh(refresh_token, _CLIENT)
 
 
 async def test_refresh_unknown_account_raises_invalid_token(
@@ -235,7 +351,7 @@ async def test_refresh_unknown_account_raises_invalid_token(
     account_service.get_session_account.return_value = None
 
     with pytest.raises(SessionTokenInvalidError):
-        await service.refresh(_refresh_token())
+        await service.refresh(_refresh_token(), _CLIENT)
 
 
 async def test_refresh_logged_out_account_raises_session_expired(
@@ -244,7 +360,7 @@ async def test_refresh_logged_out_account_raises_session_expired(
     _with_session_account(account_service, "")
 
     with pytest.raises(SessionExpiredError):
-        await service.refresh(_refresh_token())
+        await service.refresh(_refresh_token(), _CLIENT)
 
 
 async def test_refresh_other_stored_hash_raises_session_replaced(
@@ -253,7 +369,7 @@ async def test_refresh_other_stored_hash_raises_session_replaced(
     _with_session_account(account_service, "a" * 64)
 
     with pytest.raises(SessionReplacedError):
-        await service.refresh(_refresh_token())
+        await service.refresh(_refresh_token(), _CLIENT)
 
     account_service.replace_refresh_token.assert_not_awaited()
 
@@ -265,7 +381,7 @@ async def test_refresh_stopped_account_raises_account_stopped(
     _with_session_account(account_service, hash_token(current), is_active=False)
 
     with pytest.raises(RefreshAccountStoppedError):
-        await service.refresh(current)
+        await service.refresh(current, _CLIENT)
 
     account_service.replace_refresh_token.assert_not_awaited()
 
@@ -278,7 +394,7 @@ async def test_refresh_hash_changed_before_saving_raises_session_replaced(
     account_service.replace_refresh_token.return_value = False
 
     with pytest.raises(SessionReplacedError):
-        await service.refresh(current)
+        await service.refresh(current, _CLIENT)
 
 
 def _access_token(
@@ -400,6 +516,112 @@ async def test_logout_clears_refresh_token_of_current_account(
         id=5, user_key=_USER_KEY, name="김담당", account_type=AccountType.USER, center_id=7
     )
 
-    await service.logout(account)
+    await service.logout(account, _CLIENT)
 
     account_service.clear_refresh_token.assert_awaited_once_with(5)
+
+
+async def test_logout_records_logout_by_account(
+    service: AuthService, audit_service: AsyncMock
+) -> None:
+    account = CurrentAccount(
+        id=5, user_key=_USER_KEY, name="김담당", account_type=AccountType.USER, center_id=7
+    )
+
+    await service.logout(account, _CLIENT)
+
+    audit_service.record.assert_awaited_once_with(
+        AuditEntry(
+            action=AuditAction.LOGOUT,
+            actor=_USER_ACTOR,
+            target_type=AuditTargetType.ACCOUNT,
+            target_id="5",
+            ip_address="203.0.113.7",
+            user_agent="Mozilla/5.0",
+        )
+    )
+
+
+async def test_refresh_valid_token_records_nothing(
+    service: AuthService, account_service: AsyncMock, audit_service: AsyncMock
+) -> None:
+    current = _refresh_token()
+    _with_session_account(account_service, hash_token(current))
+
+    await service.refresh(current, _CLIENT)
+
+    audit_service.record.assert_not_awaited()
+
+
+def _refresh_failure_entry(reason: AuditReason, target_id: str | None) -> AuditEntry:
+    return AuditEntry(
+        action=AuditAction.REFRESH_FAILED,
+        actor=ANONYMOUS_ACTOR,
+        target_type=AuditTargetType.ACCOUNT,
+        target_id=target_id,
+        reason=reason,
+        ip_address="203.0.113.7",
+        user_agent="Mozilla/5.0",
+    )
+
+
+@pytest.mark.parametrize(
+    ("refresh_token", "reason"),
+    [
+        (None, AuditReason.SESSION_EXPIRED),
+        (_refresh_token(expires_in=timedelta(seconds=-1)), AuditReason.SESSION_EXPIRED),
+        ("not-a-jwt", AuditReason.INVALID_SESSION),
+    ],
+)
+async def test_refresh_unreadable_token_records_failure_without_target(
+    service: AuthService, audit_service: AsyncMock, refresh_token: str | None, reason: AuditReason
+) -> None:
+    with pytest.raises((SessionExpiredError, SessionTokenInvalidError)):
+        await service.refresh(refresh_token, _CLIENT)
+
+    audit_service.record.assert_awaited_once_with(_refresh_failure_entry(reason, None))
+
+
+async def test_refresh_unknown_account_records_invalid_session_without_target(
+    service: AuthService, account_service: AsyncMock, audit_service: AsyncMock
+) -> None:
+    account_service.get_session_account.return_value = None
+
+    with pytest.raises(SessionTokenInvalidError):
+        await service.refresh(_refresh_token(), _CLIENT)
+
+    audit_service.record.assert_awaited_once_with(
+        _refresh_failure_entry(AuditReason.INVALID_SESSION, None)
+    )
+
+
+@pytest.mark.parametrize(
+    ("stored", "is_active", "is_replaced", "reason"),
+    [
+        # 로그아웃해서 비었다.
+        ("", True, True, AuditReason.SESSION_EXPIRED),
+        # 다른 곳의 로그인이나 다른 탭의 갱신으로 바뀌었다.
+        ("other", True, True, AuditReason.SESSION_REPLACED),
+        ("current", False, True, AuditReason.ACCOUNT_STOPPED),
+        # 확인한 뒤 저장하기 전에 다른 요청이 먼저 바꿨다.
+        ("current", True, False, AuditReason.SESSION_REPLACED),
+    ],
+)
+async def test_refresh_known_account_failure_records_reason_with_target(
+    service: AuthService,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+    stored: str,
+    is_active: bool,
+    is_replaced: bool,
+    reason: AuditReason,
+) -> None:
+    current = _refresh_token()
+    stored_hash = {"": "", "other": "a" * 64, "current": hash_token(current)}[stored]
+    _with_session_account(account_service, stored_hash, is_active=is_active)
+    account_service.replace_refresh_token.return_value = is_replaced
+
+    with pytest.raises((SessionExpiredError, SessionReplacedError, RefreshAccountStoppedError)):
+        await service.refresh(current, _CLIENT)
+
+    audit_service.record.assert_awaited_once_with(_refresh_failure_entry(reason, "5"))
