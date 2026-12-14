@@ -21,7 +21,7 @@ async def _login(client: AsyncClient) -> tuple[str, str]:
         _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
     )
     refresh_token = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME].value
-    return response.json()["data"]["access_token"], refresh_token
+    return response.json()["data"]["accessToken"], refresh_token
 
 
 def _bearer(access_token: str) -> dict[str, str]:
@@ -36,7 +36,7 @@ async def test_login_change_required_succeeds_with_change_required(client: Async
     )
 
     assert response.status_code == 200
-    assert response.json()["data"]["is_password_change_required"] is True
+    assert response.json()["data"]["isPasswordChangeRequired"] is True
 
 
 async def test_me_change_required_returns_change_required(client: AsyncClient) -> None:
@@ -46,7 +46,7 @@ async def test_me_change_required_returns_change_required(client: AsyncClient) -
     response = await client.get(_ME_URL, headers=_bearer(access_token))
 
     assert response.status_code == 200
-    assert response.json()["data"]["is_password_change_required"] is True
+    assert response.json()["data"]["isPasswordChangeRequired"] is True
 
 
 async def test_logout_change_required_succeeds(client: AsyncClient) -> None:
@@ -78,11 +78,11 @@ async def test_change_password_change_required_then_me_shows_not_required(
 
     response = await client.post(
         "/api/v1/auth/password",
-        json={"current_password": PASSWORD, "new_password": _NEW_PASSWORD},
+        json={"currentPassword": PASSWORD, "newPassword": _NEW_PASSWORD},
         headers=_bearer(access_token),
     )
 
     assert response.status_code == 200
-    new_access_token = response.json()["data"]["access_token"]
+    new_access_token = response.json()["data"]["accessToken"]
     me = await client.get(_ME_URL, headers=_bearer(new_access_token))
-    assert me.json()["data"]["is_password_change_required"] is False
+    assert me.json()["data"]["isPasswordChangeRequired"] is False

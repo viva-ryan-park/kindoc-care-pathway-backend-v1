@@ -20,7 +20,7 @@ async def _admin_headers(client: AsyncClient) -> dict[str, str]:
     response = await client.post(
         "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
     )
-    return {"Authorization": f"Bearer {response.json()['data']['access_token']}"}
+    return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
 
 
 async def test_list_checkup_centers_returns_page(client: AsyncClient) -> None:
@@ -48,12 +48,45 @@ async def test_list_checkup_centers_returns_page(client: AsyncClient) -> None:
                 "category": "종합병원",
                 "tel": "0212345678",
                 "address": "서울 강남구 테헤란로 123, 5층",
-                "group_name": "KMI",
-                "is_operation": True,
+                "groupName": "KMI",
+                "isOperation": True,
             }
         ],
-        "page_data": {"page": 1, "pages": 1, "size": 20, "total": 1},
+        "pageData": {"page": 1, "pages": 1, "size": 20, "total": 1},
     }
+
+
+async def test_list_checkup_centers_camel_case_query_filters_and_pages(client: AsyncClient) -> None:
+    headers = await _admin_headers(client)
+    group = await create_center_group(group_name="KMI")
+    expected = await create_checkup_center(group=group, is_operation=False)
+    await create_checkup_center(group=group, is_operation=True)
+    await create_checkup_center(is_operation=False)
+
+    response = await client.get(
+        _CENTERS_URL,
+        params={"isOperation": "false", "groupId": group.id, "page": 1, "size": 1},
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert [item["id"] for item in data["items"]] == [expected.id]
+    assert data["pageData"] == {"page": 1, "pages": 1, "size": 1, "total": 1}
+
+
+@pytest.mark.parametrize("name", ["is_operation", "group_id", "unknown"])
+async def test_list_checkup_centers_unknown_query_name_returns_400(
+    client: AsyncClient, name: str
+) -> None:
+    headers = await _admin_headers(client)
+
+    response = await client.get(_CENTERS_URL, params={name: "1"}, headers=headers)
+
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR"
+    assert [item["location"] for item in error["details"]] == [["query", name]]
 
 
 async def test_list_checkup_centers_unknown_category_returns_404(client: AsyncClient) -> None:
@@ -79,9 +112,9 @@ async def test_get_checkup_center_returns_detail(client: AsyncClient) -> None:
         "category": "종합병원",
         "tel": "0212345678",
         "address": "서울 강남구 테헤란로 123, 5층",
-        "is_group": False,
-        "group_name": "",
-        "is_operation": False,
+        "isGroup": False,
+        "groupName": "",
+        "isOperation": False,
     }
 
 
@@ -92,6 +125,19 @@ async def test_get_checkup_center_unknown_id_returns_404(client: AsyncClient) ->
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "CENTER_NOT_FOUND"
+
+
+async def test_get_checkup_center_non_number_id_returns_400_with_camel_case_location(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+
+    response = await client.get(f"{_CENTERS_URL}/abc", headers=headers)
+
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR"
+    assert [item["location"] for item in error["details"]] == [["path", "centerId"]]
 
 
 async def test_check_center_code_new_code_returns_200(client: AsyncClient) -> None:
@@ -157,7 +203,7 @@ async def test_center_apis_hospital_account_returns_403(client: AsyncClient, url
     login = await client.post(
         "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
     )
-    headers = {"Authorization": f"Bearer {login.json()['data']['access_token']}"}
+    headers = {"Authorization": f"Bearer {login.json()['data']['accessToken']}"}
 
     response = await client.get(url, headers=headers)
 

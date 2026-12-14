@@ -6,7 +6,7 @@ import pytest
 from tortoise.exceptions import IntegrityError
 
 from app.checkup_centers.repository import CheckupCenterRepository
-from app.core.pagination import PageParams
+from app.core.pagination import PageQuery
 from app.db.models import CheckupCenter
 from tests.factories.checkup_centers import (
     create_center_group,
@@ -50,7 +50,9 @@ async def test_find_checkup_centers_paged_orders_by_updated_at_then_id() -> None
     await CheckupCenter.filter(id=third.id).update(updated_at=same_time - timedelta(days=1))
     await CheckupCenter.filter(id=first.id).update(updated_at=same_time + timedelta(days=1))
 
-    page = await repository.find_checkup_centers_paged(PageParams(page=1, size=20))
+    page = await repository.find_checkup_centers_paged(
+        PageQuery.model_validate({"page": 1, "size": 20})
+    )
 
     assert [center.id for center in page.items] == [first.id, second.id, third.id]
     assert page.total == 3
@@ -63,10 +65,10 @@ async def test_find_checkup_centers_paged_search_matches_name_or_tel() -> None:
     await create_checkup_center(name_kor="부산센터", tel="0515556666")
 
     name_page = await repository.find_checkup_centers_paged(
-        PageParams(page=1, size=20), search="강남"
+        PageQuery.model_validate({"page": 1, "size": 20}), search="강남"
     )
     tel_page = await repository.find_checkup_centers_paged(
-        PageParams(page=1, size=20), search="3333"
+        PageQuery.model_validate({"page": 1, "size": 20}), search="3333"
     )
 
     assert [center.id for center in name_page.items] == [by_name.id]
@@ -85,7 +87,7 @@ async def test_find_checkup_centers_paged_filters_combine() -> None:
     await create_checkup_center(hospital_category=category, is_operation=False)
 
     page = await repository.find_checkup_centers_paged(
-        PageParams(page=1, size=20),
+        PageQuery.model_validate({"page": 1, "size": 20}),
         hospital_category_id=category.id,
         is_operation=False,
         group_id=group.id,
@@ -103,7 +105,9 @@ async def test_find_checkup_centers_paged_pages() -> None:
     for _ in range(3):
         await create_checkup_center()
 
-    page = await repository.find_checkup_centers_paged(PageParams(page=2, size=2))
+    page = await repository.find_checkup_centers_paged(
+        PageQuery.model_validate({"page": 2, "size": 2})
+    )
 
     assert len(page.items) == 1
     assert (page.page, page.size, page.total, page.pages) == (2, 2, 3, 2)

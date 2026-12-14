@@ -34,6 +34,18 @@ async def test_api_docs_are_closed_only_in_prod(
         assert (await client.get(path)).status_code == status_code
 
 
+async def test_api_docs_show_camel_case_names(make_app: MakeApp, make_client: AppClient) -> None:
+    client = make_client(make_app(ENVIRONMENT="dev"))
+
+    document = (await client.get("/openapi.json")).json()
+
+    list_parameters = document["paths"]["/api/v1/checkup-centers"]["get"]["parameters"]
+    assert {parameter["name"] for parameter in list_parameters} >= {"isOperation", "groupId"}
+    assert "/api/v1/checkup-centers/{centerId}" in document["paths"]
+    meta_properties = document["components"]["schemas"]["Meta"]["properties"]
+    assert list(meta_properties) == ["requestId"]
+
+
 async def test_cors_allowed_origin_can_read_request_id(
     make_app: MakeApp, make_client: AppClient
 ) -> None:

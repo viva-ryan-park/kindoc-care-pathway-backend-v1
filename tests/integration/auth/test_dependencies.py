@@ -62,7 +62,7 @@ async def _login(client: AsyncClient, email: str = "kim@kindoc.care") -> tuple[s
     """로그인하고 액세스 토큰과 리프레시 토큰 쿠키 값을 돌려준다."""
     response = await client.post("/api/v1/auth/login", json={"email": email, "password": PASSWORD})
     refresh_token = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME].value
-    return response.json()["data"]["access_token"], refresh_token
+    return response.json()["data"]["accessToken"], refresh_token
 
 
 def _bearer(access_token: str) -> dict[str, str]:
@@ -89,11 +89,11 @@ async def test_current_account_valid_token_returns_account_and_records_visit(
     assert response.status_code == 200
     assert response.json() == {
         "id": account.id,
-        "user_key": account.user_key,
+        "userKey": account.user_key,
         "name": "홍길동",
-        "account_type": "USER",
-        "center_id": account.center_id,
-        "is_password_change_required": False,
+        "accountType": "USER",
+        "centerId": account.center_id,
+        "isPasswordChangeRequired": False,
     }
     saved = await Account.get(id=account.id)
     assert saved.last_visit_at is not None
@@ -168,7 +168,7 @@ async def test_current_admin_admin_account_returns_account(client: AsyncClient) 
     response = await client.get(_ADMIN_URL, headers=_bearer(access_token))
 
     assert response.status_code == 200
-    assert response.json()["account_type"] == "ADMIN"
+    assert response.json()["accountType"] == "ADMIN"
 
 
 async def test_current_admin_ended_session_returns_401_before_admin_check(
@@ -220,7 +220,7 @@ async def test_current_account_before_password_change_change_required_returns_ac
     response = await client.get(_BEFORE_CHANGE_URL, headers=_bearer(access_token))
 
     assert response.status_code == 200
-    assert response.json()["is_password_change_required"] is True
+    assert response.json()["isPasswordChangeRequired"] is True
 
 
 async def test_current_account_before_password_change_without_token_returns_401(

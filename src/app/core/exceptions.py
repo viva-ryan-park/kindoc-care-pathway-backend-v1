@@ -150,8 +150,9 @@ async def _handle_validation_error(
     _request: Request, error: RequestValidationError
 ) -> JSONResponse:
     # 요청 값(input)은 응답에 되돌려 보내지 않는다 — 위치, 메시지, 종류만.
+    # pydantic 의 키 이름(loc, msg)은 약어라 풀어 쓴다 (규약 §7.1). 위치의 칸 이름은 camelCase 다.
     details = [
-        {"loc": list(item["loc"]), "msg": item["msg"], "type": item["type"]}
+        {"location": list(item["loc"]), "message": item["msg"], "type": item["type"]}
         for item in error.errors()
     ]
     body = ErrorBody(code=VALIDATION_ERROR_CODE, message=BadRequestError.message, details=details)

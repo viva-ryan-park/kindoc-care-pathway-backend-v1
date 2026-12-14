@@ -22,6 +22,10 @@ class _Body(RequestSchema):
     count: int
 
 
+class _NamedBody(RequestSchema):
+    item_count: int
+
+
 def _add_test_routes(app: FastAPI) -> FastAPI:
     async def unhandled() -> None:
         raise RuntimeError("내부 정보가 담긴 메시지")
@@ -35,10 +39,14 @@ def _add_test_routes(app: FastAPI) -> FastAPI:
     async def validate(body: _Body) -> int:
         return body.count
 
+    async def validate_named(body: _NamedBody) -> int:
+        return body.item_count
+
     app.add_api_route("/test/unhandled", unhandled)
     app.add_api_route("/test/bad-gateway", bad_gateway)
     app.add_api_route("/test/teapot", teapot)
     app.add_api_route("/test/validate", validate, methods=["POST"])
+    app.add_api_route("/test/validate-named", validate_named, methods=["POST"])
     return app
 
 
@@ -104,7 +112,7 @@ async def test_validation_error_details_do_not_echo_input(client: AsyncClient) -
     assert response.status_code == 400
     [detail] = response.json()["error"]["details"]
     # 요청 값(input)은 응답에 되돌려 보내지 않는다 — 위치, 메시지, 종류만.
-    assert set(detail) == {"loc", "msg", "type"}
+    assert set(detail) == {"location", "message", "type"}
     assert "secret-value" not in response.text
 
 
@@ -172,3 +180,17 @@ async def test_server_error_is_logged_with_code_and_request_id(
     assert errors[0]["extra"]["code"] == response.json()["error"]["code"]
     assert errors[0]["extra"]["request_id"] == response.headers["X-Request-ID"]
     assert errors[0]["exception"] is not None
+
+
+async def test_validation_error_snake_case_body_returns_400_with_camel_case_location(
+    client: AsyncClient,
+) -> None:
+    response = await client.post("/test/validate-named", json={"item_count": 1})
+
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR"
+    assert {(tuple(item["location"]), item["type"]) for item in error["details"]} == {
+        (("body", "itemCount"), "missing"),
+        (("body", "item_count"), "extra_forbidden"),
+    }

@@ -24,7 +24,7 @@ async def _login(
 ) -> Response:
     return await client.post(
         _LOGIN_URL,
-        json={"email": "kim@kindoc.care", "password": password, "is_force": is_force},
+        json={"email": "kim@kindoc.care", "password": password, "isForce": is_force},
         headers=_HEADERS,
     )
 
@@ -123,7 +123,7 @@ async def test_login_force_saves_new_login_reason(client: AsyncClient) -> None:
 
 async def test_logout_saves_log_by_account(client: AsyncClient) -> None:
     account = await create_account(email="kim@kindoc.care")
-    access_token = (await _login(client)).json()["data"]["access_token"]
+    access_token = (await _login(client)).json()["data"]["accessToken"]
 
     await client.post(
         "/api/v1/auth/logout", headers=_HEADERS | {"Authorization": f"Bearer {access_token}"}
@@ -188,7 +188,7 @@ async def test_logout_log_save_fails_keeps_refresh_token(
     client: AsyncClient, mocker: MockerFixture
 ) -> None:
     account = await create_account(email="kim@kindoc.care")
-    access_token = (await _login(client)).json()["data"]["access_token"]
+    access_token = (await _login(client)).json()["data"]["accessToken"]
     logged_in = await Account.get(id=account.id)
     mocker.patch.object(AuditLogRepository, "create_audit_log", side_effect=RuntimeError("db down"))
 

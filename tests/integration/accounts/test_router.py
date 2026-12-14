@@ -14,7 +14,7 @@ _ME_URL = "/api/v1/accounts/me"
 
 async def _login(client: AsyncClient, email: str) -> str:
     response = await client.post("/api/v1/auth/login", json={"email": email, "password": PASSWORD})
-    access_token: str = response.json()["data"]["access_token"]
+    access_token: str = response.json()["data"]["accessToken"]
     return access_token
 
 
@@ -36,16 +36,16 @@ async def test_get_my_account_valid_token_returns_my_account(client: AsyncClient
 
     assert response.status_code == 200
     data = response.json()["data"]
-    last_visit_at = data.pop("last_visit_at")
+    last_visit_at = data.pop("lastVisitAt")
     assert data == {
         "id": account.id,
-        "user_key": account.user_key,
+        "userKey": account.user_key,
         "email": "kim@kindoc.care",
         "name": "홍길동",
-        "account_type": "USER",
-        "center_id": account.center_id,
-        "is_active": True,
-        "is_password_change_required": False,
+        "accountType": "USER",
+        "centerId": account.center_id,
+        "isActive": True,
+        "isPasswordChangeRequired": False,
     }
     # 이 요청의 접속 기록이 먼저 저장되므로 지금 시각이 나온다. 응답은 KST 다.
     assert last_visit_at.endswith("+09:00")

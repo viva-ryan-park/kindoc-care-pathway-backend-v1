@@ -1,7 +1,7 @@
 from fastapi_pagination import Page
 from tortoise.expressions import Q
 
-from app.core.pagination import PageParams, paginate
+from app.core.pagination import PageQuery, paginate
 from app.db.models import CenterGroup, CheckupCenter, HospitalCategory
 
 
@@ -14,7 +14,7 @@ class CheckupCenterRepository:
 
     async def find_checkup_centers_paged(
         self,
-        params: PageParams,
+        page_query: PageQuery,
         *,
         search: str | None = None,
         hospital_category_id: int | None = None,
@@ -22,20 +22,20 @@ class CheckupCenterRepository:
         group_id: int | None = None,
     ) -> Page[CheckupCenter]:
         # 기존과 같이 최근에 고친 순서. 같은 시각이면 번호가 큰 순서로 고정한다.
-        query = (
+        queryset = (
             CheckupCenter.all()
             .select_related("hospital_category", "group")
             .order_by("-updated_at", "-id")
         )
         if search is not None:
-            query = query.filter(Q(name_kor__icontains=search) | Q(tel__icontains=search))
+            queryset = queryset.filter(Q(name_kor__icontains=search) | Q(tel__icontains=search))
         if hospital_category_id is not None:
-            query = query.filter(hospital_category_id=hospital_category_id)
+            queryset = queryset.filter(hospital_category_id=hospital_category_id)
         if is_operation is not None:
-            query = query.filter(is_operation=is_operation)
+            queryset = queryset.filter(is_operation=is_operation)
         if group_id is not None:
-            query = query.filter(group_id=group_id)
-        return await paginate(query, params)
+            queryset = queryset.filter(group_id=group_id)
+        return await paginate(queryset, page_query)
 
     async def exists_checkup_center_code(self, code: str) -> bool:
         return await CheckupCenter.filter(code=code).exists()

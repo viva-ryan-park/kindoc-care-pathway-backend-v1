@@ -13,8 +13,8 @@
 - 주요 규칙에는 ❌(하지 않는 코드)와 ✅(하는 코드) 예시를 붙였다.
 - 규칙은 두 종류다.
   - **[팀 계약](guide/glossary.md#team-contract)** — API 응답 모양처럼 서비스 밖에서 보이는 규칙.
-    팀의 앱·웹·어드민 클라이언트가 어느 서비스든 같은 방식으로 처리할 수 있도록 **모든 서비스가 똑같이** 지킨다.
-    한 서비스에서만 바꾸지 않는다. 문서에서 `[팀 계약]` 으로 표시한다.
+    Pathway 웹이 이 규칙에 맞춰 만들어지므로, 바꾸면 웹도 함께 고친다. 문서에서 `[팀 계약]` 으로 표시한다.
+    이 서비스는 다른 서비스와 연동하지 않으므로 다른 서비스와 모양을 맞추지 않아도 된다.
   - **내부 규칙** — 코드 안에서만 보인다. 서비스 사이 일관성을 위한 것으로, 바꿀 때는 ADR 로 팀 전체 규칙을 바꾼다.
 - 가능한 규칙은 도구가 검사한다(§14). 도구가 못 잡는 규칙은 리뷰와 `.claude/rules/` 로 지킨다.
 - 규칙을 바꾸려면 `docs/decisions/` 에 [ADR](guide/glossary.md#adr) 을 쓰고 이 문서를 같은 PR 에서 고친다.
@@ -83,7 +83,7 @@ src/app/
     exceptions.py      # ApiError 계층 + 예외 핸들러
     responses.py       # ApiResponse, PageData, PageResponse, ok()
     schemas.py         # Schema, RequestSchema 베이스
-    pagination.py      # PageParams, paginate(), to_page_response()
+    pagination.py      # PageQuery, paginate(), to_page_response()
     constants.py       # 앱 전체에서 쓰는 고정 값
     security.py        # (자리만) 인증
   db/
@@ -328,7 +328,9 @@ class OrderResponse(Schema):
 - 생성·조회·수정·삭제로 표현되지 않는 동작(취소, 승인, 재발송)은 **그 동작의 결과를 리소스로** 보고 `POST` 한다:
   주문 취소 → `POST /api/v1/orders/{order_id}/cancellations`.
   이유: 동사를 경로에 넣기 시작하면 `/cancel`, `/doCancel`, `/cancelOrder` 처럼 사람마다 다르게 짓는다.
-- 경로·쿼리 파라미터 이름은 snake_case (`?page=1&size=20&sort_by=created_at`).
+- 경로·쿼리 파라미터 이름은 camelCase (`/checkup-centers/{centerId}`, `?page=1&size=20&isOperation=true`).
+  쿼리 값에 칸 이름이 들어가면(정렬 기준 등) 값도 camelCase 로 받는다 (`?sortBy=createdAt`).
+  모르는 쿼리 이름(snake_case 포함)이 오면 400 `VALIDATION_ERROR` 로 거절한다 (§4 키 이름).
 
 ```
 ❌ POST /api/v1/getCoupon            동사 + camelCase
@@ -354,7 +356,8 @@ class OrderResponse(Schema):
 
 - `PUT` 은 리소스를 통째로 바꾸는 경우에만 쓴다. 일반적인 수정은 `PATCH`.
 - `PATCH` 는 값이 있는 필드만 바꾼다. 보내지 않거나 `null` 인 필드는 그대로 둔다
-  (service 에서 `request.model_dump(exclude_none=True)`). 값을 비워야 하는 필드가 생기면 그 API 에서 따로 정한다.
+  (service 에서 `request.model_dump(by_alias=False, exclude_none=True)`). 값을 비워야 하는 필드가 생기면 그 API 에서 따로 정한다.
+  코드 안에서 스키마를 dict 로 바꿀 때는 `by_alias=False` 를 준다. 주지 않으면 camelCase 키가 나온다 (§4 키 이름).
 - 모든 라우트에 `response_model`, `status_code`, `summary` 를 명시한다. `tags` 는 라우터 단위로 지정한다.
   이유: Swagger 가 프론트와의 계약서다. 빠진 라우트는 문서에서 응답 모양을 알 수 없다.
 
@@ -368,21 +371,27 @@ class OrderResponse(Schema):
   "version": "KindocCarePathwayApi/1",
   "meta": {"requestId": "c0a8…"},
   "success": true,
-  "data": {"id": 1, "name": "…", "created_at": "2026-10-27T15:00:00+09:00"},
+  "data": {"id": 1, "name": "…", "createdAt": "2026-10-27T15:00:00+09:00"},
   "error": null
 }
 ```
 
-- envelope 키(`requestId`)만 camelCase, **`data` 안은 snake_case** 다.
-  이유: 팀의 앱·웹·어드민이 모든 서비스의 응답을 이 모양 하나로 파싱한다. 서비스마다 모양이 다르면
-  클라이언트가 서비스별 처리 코드를 따로 가져야 한다.
+- **키 이름: 밖은 camelCase, 안은 snake_case.** 응답(envelope, `data` 안), 요청 본문, 쿼리·경로 파라미터 이름,
+  검증 오류의 칸 위치, API 문서(Swagger)는 camelCase 다. 파이썬 코드와 DB 는 snake_case 를 그대로 쓴다.
+  이유: 화면(JavaScript)의 이름 규칙과 같아 화면 코드에서 키를 바꾸지 않아도 된다.
+  - 바꾸는 곳은 스키마 베이스 한 곳이다: `core/schemas.py` 의 `Schema` 가 camelCase 별칭을 자동으로 만든다
+    (`alias_generator=to_camel`). 필드마다 `alias` 를 적지 않는다.
+  - 요청 본문·쿼리 스키마(`RequestSchema`)는 camelCase 이름만 받고, snake_case 나 정의하지 않은 이름이 오면 400 이다.
+    코드 안에서 만들 때는 `XxxRequest.model_validate({...}, by_name=True)` 로 snake_case 이름을 넘긴다.
+  - 스키마가 아닌 dict(에러 `details` 등)는 자동으로 바뀌지 않는다. 키를 camelCase 로 적는다.
+  - 경로 파라미터는 스키마가 아니라서 `Path(alias="centerId")` 로 이름을 정하고 경로에도 같은 이름을 쓴다.
 - `version` 은 `<서비스 이름>Api/<메이저 버전>` 이다. 서비스마다 `Settings.api_version` 으로 정한다.
 - router 는 `ApiResponse[ItemResponse]` 를 `response_model` 로 쓰고 `ok(data)` 헬퍼로 감싼다.
   `meta.requestId` 는 헬퍼가 채운다 — 라우터가 직접 넣지 않는다.
 - 목록 응답의 `data` `[팀 계약]`:
 
   ```json
-  {"items": [...], "page_data": {"page": 1, "pages": 5, "size": 20, "total": 93}}
+  {"items": [...], "pageData": {"page": 1, "pages": 5, "size": 20, "total": 93}}
   ```
 
   이유: 목록 화면의 페이지 처리를 클라이언트가 한 가지 코드로 하기 위해서다.
@@ -390,8 +399,10 @@ class OrderResponse(Schema):
   `{"groups": [...]}` 처럼 이름 있는 칸으로 감싸지 않는다.
   이유: 기존 서비스가 감싼 것은 응답 도구(`ApiResponseBuilder.data(**kwargs)`)가 배열을 받지 못해서였다. `ok()` 는 배열을 받는다.
 - 페이지 파라미터는 `?page=1&size=20`, size 최대 100. `core/pagination.py` 를 쓴다:
-  router 는 `Annotated[PageParams, Depends()]` 로 받고, repository 는 `paginate(queryset, params)`,
+  목록 쿼리 스키마는 `PageQuery` 를 상속해 검색 조건과 페이지 칸을 한 스키마로 받는다.
+  router 는 `Annotated[XxxListQuery, Query()]` 로 받고, repository 는 `paginate(queryset, query)`,
   service 는 `to_page_response(page, XxxResponse)` 로 응답을 만든다.
+  이유: 페이지 칸을 따로 받으면, 모르는 쿼리 이름을 거절하는 쿼리 스키마가 `page`·`size` 도 거절한다.
 
 ## 5. 에러
 
@@ -444,6 +455,8 @@ class OrderResponse(Schema):
   422 는 Pydantic 의 `ValidationError` 와 헷갈리지 않도록 `BusinessRuleError` 라고 부른다 (ADR 0005).
 
 - 요청 검증 실패(`RequestValidationError`)는 **400**, `code: "VALIDATION_ERROR"`, `details` 에 필드 오류 `[팀 계약]`.
+  `details` 의 한 줄은 `{"location": ["body", "groupName"], "message": "…", "type": "string_too_long"}` 이다.
+  위치의 칸 이름은 camelCase, 요청 값은 되돌려 보내지 않는다. pydantic 의 키 이름(`loc`, `msg`)은 약어라 풀어 쓴다 (§7.1).
 - 도메인 예외는 도메인의 `exceptions.py` 에서 위 클래스를 상속해 만들고, `code` 와 `message` 를 클래스 속성으로 고정한다.
 
   ```python

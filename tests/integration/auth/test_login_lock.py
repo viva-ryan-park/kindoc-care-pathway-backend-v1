@@ -23,7 +23,7 @@ async def _login(
 ) -> Response:
     return await client.post(
         "/api/v1/auth/login",
-        json={"email": email, "password": password, "is_force": True},
+        json={"email": email, "password": password, "isForce": True},
         headers={"X-Forwarded-For": ip},
     )
 
@@ -49,7 +49,7 @@ async def test_login_fifth_failure_same_ip_returns_422_login_locked(client: Asyn
 
     assert (fourth.status_code, fourth.json()["error"]["code"]) == (401, "LOGIN_FAILED")
     assert fourth.json()["error"]["details"] is None
-    assert _error(fifth) == (422, "LOGIN_LOCKED", [{"retry_after_minutes": 10}])
+    assert _error(fifth) == (422, "LOGIN_LOCKED", [{"retryAfterMinutes": 10}])
 
 
 async def test_login_ip_locked_rejects_correct_password_only_from_that_ip(
@@ -74,7 +74,7 @@ async def test_login_tenth_failure_any_ip_locks_everywhere(client: AsyncClient) 
     tenth = await _fail(client, 1, ip="192.0.2.3")
     elsewhere = await _login(client, ip="192.0.2.99")
 
-    assert _error(tenth) == (422, "LOGIN_LOCKED", [{"retry_after_minutes": 30}])
+    assert _error(tenth) == (422, "LOGIN_LOCKED", [{"retryAfterMinutes": 30}])
     assert _error(elsewhere)[:2] == (422, "LOGIN_LOCKED")
 
 
@@ -94,7 +94,7 @@ async def test_login_unknown_email_locks_same_as_existing(client: AsyncClient) -
 
     fifth = await _fail(client, 1, email="nobody@kindoc.care")
 
-    assert _error(fifth) == (422, "LOGIN_LOCKED", [{"retry_after_minutes": 10}])
+    assert _error(fifth) == (422, "LOGIN_LOCKED", [{"retryAfterMinutes": 10}])
 
 
 async def test_login_lock_ended_allows_login(client: AsyncClient) -> None:

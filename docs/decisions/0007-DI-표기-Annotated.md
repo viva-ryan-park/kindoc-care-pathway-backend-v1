@@ -31,7 +31,7 @@
 - 의존성은 `Annotated[X, Depends(get_x)]` 로 시그니처에 바로 쓴다. router 와 `dependencies.py` 모두 같다.
 - `XDep = Annotated[...]` 같은 타입 별칭을 만들지 않는다.
 - 기본값 방식(`x: X = Depends(...)`)은 쓰지 않는다.
-- 쿼리 파라미터 묶음도 같은 방식이다: `params: Annotated[PageParams, Depends()]`.
+- 쿼리 파라미터 묶음은 스키마로 받는다: `query: Annotated[XxxListQuery, Query()]` (ADR 0021).
 
 ## 결과
 

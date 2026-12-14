@@ -62,13 +62,16 @@ def service(repository: AsyncMock, audit_service: AsyncMock) -> AccountService:
 
 
 def _create_request() -> AccountCreateRequest:
-    return AccountCreateRequest(
-        email="kim@kindoc.care",
-        password=PASSWORD,
-        name="김담당",
-        phone_number="010-1234-5678",
-        account_type=AccountType.USER,
-        center_id=7,
+    return AccountCreateRequest.model_validate(
+        {
+            "email": "kim@kindoc.care",
+            "password": PASSWORD,
+            "name": "김담당",
+            "phone_number": "010-1234-5678",
+            "account_type": AccountType.USER,
+            "center_id": 7,
+        },
+        by_name=True,
     )
 
 
@@ -102,7 +105,7 @@ async def test_create_account_valid_request_returns_response_without_password(
     )
 
     assert (response.id, response.email) == (5, "kim@kindoc.care")
-    assert "password_hash" not in response.model_dump()
+    assert "password_hash" not in response.model_dump(by_alias=False)
 
 
 async def test_create_account_duplicated_email_raises_duplicated_error(
@@ -353,7 +356,7 @@ async def test_get_account_known_id_returns_response(
     response = await service.get_account(5)
 
     repository.get_account.assert_awaited_once_with(5)
-    assert response.model_dump() == {
+    assert response.model_dump(by_alias=False) == {
         "id": 5,
         "user_key": account.user_key,
         "email": "kim@kindoc.care",
@@ -442,11 +445,14 @@ def test_account_create_request_password_breaking_rule_raises_validation_error(
     password: str,
 ) -> None:
     with pytest.raises(ValidationError) as error:
-        AccountCreateRequest(
-            email="kim@kindoc.care",
-            password=password,
-            name="김담당",
-            account_type=AccountType.USER,
+        AccountCreateRequest.model_validate(
+            {
+                "email": "kim@kindoc.care",
+                "password": password,
+                "name": "김담당",
+                "account_type": AccountType.USER,
+            },
+            by_name=True,
         )
 
     assert [item["loc"] for item in error.value.errors()] == [("password",)]

@@ -11,19 +11,21 @@ paths:
 
 ## API
 
-- 경로 `/api/v1/<복수형-kebab-case>`. 동사를 경로에 넣지 않는다. 생성·조회·수정·삭제가 아닌 동작은 결과를 리소스로 보고 POST.
+- 경로 `/api/v1/<복수형-kebab-case>`. 경로·쿼리 파라미터 이름은 camelCase (`Path(alias="centerId")`). 동사를 경로에 넣지 않는다. 생성·조회·수정·삭제가 아닌 동작은 결과를 리소스로 보고 POST.
 - 목록 200, 단건 200, 생성 201, 수정 PATCH 200, 삭제 204(본문 없음).
-- PATCH 는 값이 있는 필드만 바꾼다 (`request.model_dump(exclude_none=True)`).
+- PATCH 는 값이 있는 필드만 바꾼다 (`request.model_dump(by_alias=False, exclude_none=True)`). 코드 안의 dict 는 항상 `by_alias=False`.
 - 모든 라우트에 `response_model`, `status_code`, `summary`. `tags` 는 라우터 단위.
 
 ## 응답 `[팀 계약]`
 
-- 성공·실패 모두 `ApiResponse`. router 는 `ok(data)` 로 감싼다. `data` 안은 snake_case.
-- 목록은 `PageResponse` (`{items, page_data}`). 페이지는 `core/pagination.py` 의 `PageParams`, `paginate()`, `to_page_response()`.
+- 성공·실패 모두 `ApiResponse`. router 는 `ok(data)` 로 감싼다.
+- 키 이름: 밖(응답·요청 본문·쿼리·검증 오류 위치·Swagger)은 camelCase, 안은 snake_case. `Schema` 가 별칭을 자동으로 만든다. 필드마다 `alias` 를 적지 않는다.
+- 요청 본문·쿼리는 `RequestSchema` 상속: snake_case·모르는 이름은 400. 코드 안에서 만들 때는 `model_validate({...}, by_name=True)`. 에러 `details` dict 키는 camelCase 로 적는다.
+- 목록은 `PageResponse` (`{items, pageData}`). 목록 쿼리 스키마는 `core/pagination.py` 의 `PageQuery` 상속, `paginate()`, `to_page_response()`.
 
 ## 스키마 (Pydantic v2)
 
-- 요청 본문은 `RequestSchema`(정의하지 않은 필드 거절), 그 밖은 `Schema` 상속. 모든 필드에 `Field(description=...)`.
+- 요청 본문·쿼리는 `RequestSchema`(정의하지 않은 필드 거절), 그 밖은 `Schema` 상속. 모든 필드에 `Field(description=...)`.
 - 금액은 `Decimal`(JSON 에서 문자열), `float` 금지. 시각은 `KstDatetime`(안에서는 UTC, JSON 은 KST). 날짜만 있으면 `date`.
 - 이름: `XxxCreateRequest`, `XxxUpdateRequest`, `XxxListQuery`, `XxxResponse`, 전달용 `XxxCreateData`(frozen dataclass). `DTO` 접미어 금지.
 

@@ -140,14 +140,15 @@ async def create_product(self, data: ProductCreateData) -> Product:
     "id": 1,
     "category": {"id": 5, "name": "암검진"},
     "price": "150000",
-    "sale_start_date": "2026-11-01",
-    "created_at": "2026-11-05T09:22:07+09:00"
+    "saleStartDate": "2026-11-01",
+    "createdAt": "2026-11-05T09:22:07+09:00"
   },
   "error": null
 }
 ```
 
-- 시각은 JSON 으로 나갈 때만 KST(`+09:00`, 초 단위)로 바뀐다. 날짜만 있는 값(`sale_start_date`)은 바꾸지 않는다.
+- 시각은 JSON 으로 나갈 때만 KST(`+09:00`, 초 단위)로 바뀐다. 날짜만 있는 값(`saleStartDate`)은 바꾸지 않는다.
+- 키 이름은 나갈 때 camelCase 가 된다. 코드 안에서는 `sale_start_date` 처럼 snake_case 다 (규약 §4).
 - 금액(`Decimal`)은 정밀도를 지키려고 문자열로 나간다.
 - 미들웨어가 응답 헤더에 `X-Request-ID` 를 붙이고, 접근 로그를 남긴다.
 

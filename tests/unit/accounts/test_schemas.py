@@ -9,8 +9,9 @@ from tests.factories.accounts import PASSWORD
 
 
 def _request(email: str) -> AccountCreateRequest:
-    return AccountCreateRequest(
-        email=email, password=PASSWORD, name="홍길동", account_type=AccountType.ADMIN
+    return AccountCreateRequest.model_validate(
+        {"email": email, "password": PASSWORD, "name": "홍길동", "account_type": AccountType.ADMIN},
+        by_name=True,
     )
 
 

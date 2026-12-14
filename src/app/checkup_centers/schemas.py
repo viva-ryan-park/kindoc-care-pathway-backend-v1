@@ -1,5 +1,6 @@
 from pydantic import Field
 
+from app.core.pagination import PageQuery
 from app.core.schemas import Schema
 
 # 병원코드: H 뒤에 숫자. DB 칸(50자)보다 짧게 둔다.
@@ -10,8 +11,8 @@ _SEARCH_MAX_LENGTH = 100
 _HOSPITAL_CATEGORY_CODE_MAX_LENGTH = 10
 
 
-class CheckupCenterListQuery(Schema):
-    """센터 목록 검색 조건 (쿼리 파라미터). 모두 선택."""
+class CheckupCenterListQuery(PageQuery):
+    """센터 목록 검색 조건과 페이지 (쿼리 파라미터). 모두 선택."""
 
     search: str | None = Field(
         default=None,

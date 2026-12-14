@@ -112,7 +112,9 @@ def service(
 
 
 def _request(*, is_force: bool = False) -> LoginRequest:
-    return LoginRequest(email="kim@kindoc.care", password=PASSWORD, is_force=is_force)
+    return LoginRequest.model_validate(
+        {"email": "kim@kindoc.care", "password": PASSWORD, "is_force": is_force}, by_name=True
+    )
 
 
 def _with_active_session(account_service: AsyncMock) -> None:
@@ -764,7 +766,7 @@ async def test_login_locked_unknown_email_records_without_target(
     with pytest.raises(LoginLockedError) as caught:
         await service.login(_request(), _CLIENT)
 
-    assert caught.value.details == [{"retry_after_minutes": 7}]
+    assert caught.value.details == [{"retryAfterMinutes": 7}]
     assert _recorded(audit_service)[0].target_id is None
 
 
@@ -883,7 +885,9 @@ _NEW_PASSWORD = "NewPassword2@"  # pragma: allowlist secret (테스트 전용 �
 
 
 def _password_change_request() -> PasswordChangeRequest:
-    return PasswordChangeRequest(current_password=PASSWORD, new_password=_NEW_PASSWORD)
+    return PasswordChangeRequest.model_validate(
+        {"current_password": PASSWORD, "new_password": _NEW_PASSWORD}, by_name=True
+    )
 
 
 def _with_password_check(

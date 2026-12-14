@@ -28,10 +28,10 @@ _FOURTH_PASSWORD = "Fourth4$pass"  # pragma: allowlist secret
 async def _login(client: AsyncClient, password: str = PASSWORD) -> tuple[str, str]:
     """로그인하고 액세스 토큰과 리프레시 토큰 쿠키 값을 돌려준다."""
     response = await client.post(
-        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": password, "is_force": True}
+        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": password, "isForce": True}
     )
     refresh_token = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME].value
-    return response.json()["data"]["access_token"], refresh_token
+    return response.json()["data"]["accessToken"], refresh_token
 
 
 async def _change(
@@ -39,7 +39,7 @@ async def _change(
 ) -> Response:
     return await client.post(
         _PASSWORD_URL,
-        json={"current_password": current_password, "new_password": new_password},
+        json={"currentPassword": current_password, "newPassword": new_password},
         headers={"Authorization": f"Bearer {access_token}", **_HEADERS},
     )
 
@@ -60,16 +60,16 @@ async def test_change_password_valid_returns_new_tokens_and_cookie(client: Async
     assert response.status_code == 200
     data = response.json()["data"]
     assert set(data) == {
-        "access_token",
-        "access_token_expires_at",
-        "refresh_token_expires_at",
+        "accessToken",
+        "accessTokenExpiresAt",
+        "refreshTokenExpiresAt",
         "name",
-        "account_type",
-        "is_password_change_required",
+        "accountType",
+        "isPasswordChangeRequired",
     }
     # 바꾸기 전에는 변경이 필요한 계정이었지만, 바꿨으므로 거짓이다.
-    assert data["is_password_change_required"] is False
-    assert data["access_token"] != access_token
+    assert data["isPasswordChangeRequired"] is False
+    assert data["accessToken"] != access_token
     cookie = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME]
     assert (cookie["path"], cookie["max-age"], cookie["httponly"]) == (
         "/api/v1/auth",
@@ -93,7 +93,7 @@ async def test_change_password_valid_old_tokens_rejected_and_new_tokens_work(
 
     response = await _change(client, access_token, PASSWORD, _SECOND_PASSWORD)
 
-    new_access_token = response.json()["data"]["access_token"]
+    new_access_token = response.json()["data"]["accessToken"]
     new_refresh_token = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME].value
     old_me = await client.get(_ME_URL, headers={"Authorization": f"Bearer {access_token}"})
     assert old_me.status_code == 401
@@ -116,7 +116,7 @@ async def test_change_password_then_login_needs_new_password(client: AsyncClient
     old = await client.post(_LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD})
     new = await client.post(
         _LOGIN_URL,
-        json={"email": "kim@kindoc.care", "password": _SECOND_PASSWORD, "is_force": True},
+        json={"email": "kim@kindoc.care", "password": _SECOND_PASSWORD, "isForce": True},
     )
 
     assert old.status_code == 401
@@ -152,7 +152,7 @@ async def test_change_password_breaking_rule_returns_400_validation_error(
     assert response.status_code == 400
     error = response.json()["error"]
     assert error["code"] == "VALIDATION_ERROR"
-    assert [item["loc"] for item in error["details"]] == [["body", "new_password"]]
+    assert [item["location"] for item in error["details"]] == [["body", "newPassword"]]
     # 규칙 위반은 감사 기록을 남기지 않는다.
     assert await AuditLog.filter(action=AuditAction.CREDENTIAL_CHANGE_FAILED).count() == 0
 
@@ -216,7 +216,7 @@ async def test_change_password_keeps_only_previous_two_histories(client: AsyncCl
 
 async def test_change_password_without_token_returns_401(client: AsyncClient) -> None:
     response = await client.post(
-        _PASSWORD_URL, json={"current_password": PASSWORD, "new_password": _SECOND_PASSWORD}
+        _PASSWORD_URL, json={"currentPassword": PASSWORD, "newPassword": _SECOND_PASSWORD}
     )
 
     assert response.status_code == 401

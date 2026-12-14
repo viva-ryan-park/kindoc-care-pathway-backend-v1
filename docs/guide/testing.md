@@ -97,7 +97,7 @@ async def test_find_products_paged_joins_category_and_orders_newest_first(
     older = await create_product(category)
     newer = await create_product(category)
 
-    page = await repository.find_products_paged(PageParams(page=1, size=20))
+    page = await repository.find_products_paged(PageQuery.model_validate({"page": 1, "size": 20}))
 
     assert [item.id for item in page.items] == [newer.id, older.id]
     for item in page.items:

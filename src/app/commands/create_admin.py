@@ -38,8 +38,15 @@ async def create_admin(email: str, name: str, read_password: PasswordReader = ge
         print("비밀번호가 서로 다릅니다.", file=sys.stderr)
         return 1
     try:
-        request = AccountCreateRequest(
-            email=email, name=name, account_type=AccountType.ADMIN, password=password
+        # 요청 스키마는 HTTP 로는 camelCase 만 받는다. 코드 안에서는 snake_case 이름으로 만든다.
+        request = AccountCreateRequest.model_validate(
+            {
+                "email": email,
+                "name": name,
+                "account_type": AccountType.ADMIN,
+                "password": password,
+            },
+            by_name=True,
         )
         service = AccountService(AccountRepository(), AuditLogService(AuditLogRepository()))
         account = await service.create_account(

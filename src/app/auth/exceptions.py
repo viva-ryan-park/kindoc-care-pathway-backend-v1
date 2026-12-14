@@ -44,7 +44,9 @@ class LoginLockedError(BusinessRuleError):
     message = "로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요."
 
     def __init__(self, retry_after_minutes: int) -> None:
-        super().__init__(details=[{"retry_after_minutes": retry_after_minutes}])
+        # details 는 스키마가 아닌 dict 라 자동으로 camelCase 가 되지 않는다.
+        # 키를 camelCase 로 적는다.
+        super().__init__(details=[{"retryAfterMinutes": retry_after_minutes}])
 
 
 class AccountLockedError(BusinessRuleError):

@@ -27,16 +27,16 @@ async def test_login_valid_credentials_returns_access_token_and_account(
     assert response.status_code == 200
     data = response.json()["data"]
     assert set(data) == {
-        "access_token",
-        "access_token_expires_at",
-        "refresh_token_expires_at",
+        "accessToken",
+        "accessTokenExpiresAt",
+        "refreshTokenExpiresAt",
         "name",
-        "account_type",
-        "is_password_change_required",
+        "accountType",
+        "isPasswordChangeRequired",
     }
-    assert (data["name"], data["account_type"]) == ("홍길동", "ADMIN")
-    assert data["is_password_change_required"] is False
-    assert data["access_token_expires_at"].endswith("+09:00")
+    assert (data["name"], data["accountType"]) == ("홍길동", "ADMIN")
+    assert data["isPasswordChangeRequired"] is False
+    assert data["accessTokenExpiresAt"].endswith("+09:00")
 
 
 async def test_login_valid_credentials_sets_refresh_token_cookie(client: AsyncClient) -> None:
@@ -145,7 +145,7 @@ async def test_login_active_session_with_force_replaces_refresh_token(client: As
     )
 
     response = await client.post(
-        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD, "is_force": True}
+        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD, "isForce": True}
     )
 
     assert response.status_code == 200
@@ -212,9 +212,9 @@ async def test_refresh_valid_cookie_returns_new_tokens_and_cookie(client: AsyncC
 
     assert response.status_code == 200
     assert set(response.json()["data"]) == {
-        "access_token",
-        "access_token_expires_at",
-        "refresh_token_expires_at",
+        "accessToken",
+        "accessTokenExpiresAt",
+        "refreshTokenExpiresAt",
     }
     cookie = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME]
     assert cookie.value != current
@@ -303,7 +303,7 @@ async def _login_with_access_token(client: AsyncClient) -> tuple[str, str]:
         _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
     )
     refresh_token = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME].value
-    return response.json()["data"]["access_token"], refresh_token
+    return response.json()["data"]["accessToken"], refresh_token
 
 
 async def _logout(client: AsyncClient, access_token: str | None) -> Response:

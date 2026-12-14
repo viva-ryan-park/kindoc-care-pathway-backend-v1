@@ -13,7 +13,6 @@ from app.checkup_centers.schemas import (
     CheckupCenterResponse,
 )
 from app.checkup_centers.service import CheckupCenterService
-from app.core.pagination import PageParams
 from app.core.responses import ApiResponse, PageResponse, ok
 
 # 센터·병원대분류 관리는 관리자만 쓴다. 병원 담당자는 403 ADMIN_REQUIRED.
@@ -33,14 +32,13 @@ center_group_router = APIRouter(
 )
 async def list_checkup_centers(
     query: Annotated[CheckupCenterListQuery, Query()],
-    params: Annotated[PageParams, Depends()],
     service: Annotated[CheckupCenterService, Depends(get_checkup_center_service)],
 ) -> ApiResponse[PageResponse[CheckupCenterListItem]]:
     """최근에 고친 순서. 운영 여부와 관계없이 모든 센터를 본다.
 
     - 404 HOSPITAL_CATEGORY_NOT_FOUND: 없는 병원카테고리 코드로 거름
     """
-    return ok(await service.list_checkup_centers(query, params))
+    return ok(await service.list_checkup_centers(query))
 
 
 @router.get(
@@ -70,13 +68,14 @@ async def check_center_code(
 
 
 @router.get(
-    "/{center_id}",
+    "/{centerId}",
     response_model=ApiResponse[CheckupCenterResponse],
     status_code=status.HTTP_200_OK,
     summary="센터 상세",
 )
 async def get_checkup_center(
-    center_id: int,
+    # 경로의 이름도 밖에 보이므로 camelCase 로 둔다 (문서, 검증 오류 위치).
+    center_id: Annotated[int, Path(alias="centerId", description="센터 번호")],
     service: Annotated[CheckupCenterService, Depends(get_checkup_center_service)],
 ) -> ApiResponse[CheckupCenterResponse]:
     """- 404 CENTER_NOT_FOUND: 없는 센터"""

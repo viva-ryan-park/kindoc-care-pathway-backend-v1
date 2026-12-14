@@ -12,7 +12,6 @@ from app.checkup_centers.schemas import (
     CheckupCenterListQuery,
     CheckupCenterResponse,
 )
-from app.core.pagination import PageParams
 from app.core.responses import PageData, PageResponse
 from app.db.models import CheckupCenter
 
@@ -22,7 +21,7 @@ class CheckupCenterService:
         self.repository = repository
 
     async def list_checkup_centers(
-        self, query: CheckupCenterListQuery, params: PageParams
+        self, query: CheckupCenterListQuery
     ) -> PageResponse[CheckupCenterListItem]:
         """센터 목록. 없는 병원카테고리 코드로 거르면 HospitalCategoryNotFoundError (404)."""
         hospital_category_id = None
@@ -32,7 +31,7 @@ class CheckupCenterService:
                 raise HospitalCategoryNotFoundError()
             hospital_category_id = hospital_category.id
         page = await self.repository.find_checkup_centers_paged(
-            params,
+            query,
             search=query.search,
             hospital_category_id=hospital_category_id,
             is_operation=query.is_operation,

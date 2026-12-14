@@ -41,7 +41,7 @@ async def _login(
     client: AsyncClient, password: str = PASSWORD, *, is_force: bool = False
 ) -> Response:
     return await client.post(
-        _LOGIN_URL, json={"email": _EMAIL, "password": password, "is_force": is_force}
+        _LOGIN_URL, json={"email": _EMAIL, "password": password, "isForce": is_force}
     )
 
 
@@ -168,7 +168,7 @@ async def test_authenticated_request_inactive_account_is_not_blocked(
     # 로그인 뒤 요청은 미사용으로 막지 않고, 요청하면 마지막 접속 시각이 바뀐다.
     account = await create_account(email=_EMAIL)
     login = await _login(client)
-    access_token = login.json()["data"]["access_token"]
+    access_token = login.json()["data"]["accessToken"]
     await _set_moments(account, days_ago=91)
 
     response = await client.get(
