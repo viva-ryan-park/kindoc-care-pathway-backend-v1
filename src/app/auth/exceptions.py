@@ -22,6 +22,16 @@ class AccountStoppedError(ForbiddenError):
     message = "사용이 중지된 계정입니다. 관리자에게 문의해 주세요."
 
 
+class AccountInactiveError(ForbiddenError):
+    """오래 접속하지 않아 막힌 계정이다 (보안 점검표 AC-05). 관리자가 풀어야 한다.
+
+    비밀번호가 맞을 때만 알린다. 틀린 비밀번호로 계정 상태를 알 수 없게 한다.
+    """
+
+    code = "ACCOUNT_INACTIVE"
+    message = "장기간 사용하지 않아 이용이 제한된 계정입니다. 관리자에게 문의해 주세요."
+
+
 class LoginLockedError(BusinessRuleError):
     """로그인 실패가 몰려 잠시 잠겼다. 풀릴 때까지 맞는 비밀번호도 거절한다.
 
@@ -101,6 +111,16 @@ class RefreshAccountStoppedError(RefreshCookieClearedError, ForbiddenError):
 
     code = "ACCOUNT_STOPPED"
     message = "사용이 중지된 계정입니다. 관리자에게 문의해 주세요."
+
+
+class RefreshAccountInactiveError(RefreshCookieClearedError, ForbiddenError):
+    """갱신하려는 계정이 오래 접속하지 않아 막혔다. 맞는 리프레시 토큰을 가진 사람에게만 알린다.
+
+    로그인의 미사용 차단(AccountInactiveError)과 코드·문구가 같다.
+    """
+
+    code = "ACCOUNT_INACTIVE"
+    message = "장기간 사용하지 않아 이용이 제한된 계정입니다. 관리자에게 문의해 주세요."
 
 
 class UnauthenticatedError(UnauthorizedError):

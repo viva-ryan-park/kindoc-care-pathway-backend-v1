@@ -36,6 +36,11 @@ class Account(Model, BaseMixin):
     last_visit_at = fields.DatetimeField(null=True, description="마지막 접속 시각")
     last_visit_ip_address = fields.CharField(max_length=45, null=True, description="마지막 접속 IP")
     last_visit_user_agent = fields.TextField(null=True, description="마지막 접속 브라우저 정보")
+    # 미사용 차단(보안 점검표 AC-05)은 저장하지 않고 요청 때 계산한다. 마지막 접속, 만든 시각,
+    # 이 시각 가운데 가장 늦은 것부터 기간(설정 account_inactive_days)을 센다.
+    inactivity_released_at = fields.DatetimeField(
+        null=True, description="관리자가 미사용 차단을 푼 시각"
+    )
 
     class Meta:
         table = "accounts"

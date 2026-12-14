@@ -19,6 +19,7 @@ from app.accounts.service import AccountService
 from app.audit_logs.schemas import ANONYMOUS_ACTOR, AuditActor, AuditEntry
 from app.audit_logs.service import AuditLogService
 from app.auth.exceptions import (
+    AccountInactiveError,
     AccountLockedError,
     AccountStoppedError,
     AdminRequiredError,
@@ -28,6 +29,7 @@ from app.auth.exceptions import (
     LoginLockedError,
     PasswordChangeRequiredError,
     PasswordReusedError,
+    RefreshAccountInactiveError,
     RefreshAccountStoppedError,
     SessionExpiredError,
     SessionReplacedError,
@@ -130,7 +132,10 @@ async def test_login_valid_credentials_issues_tokens_for_account(
 ) -> None:
     result = await service.login(_request(), _CLIENT)
 
-    account_service.verify_login.assert_awaited_once_with("kim@kindoc.care", PASSWORD)
+    # 미사용 기간은 설정 기본값(90일)을 넘긴다.
+    account_service.verify_login.assert_awaited_once_with(
+        "kim@kindoc.care", PASSWORD, inactive_days=90
+    )
     refresh = decode_refresh_token(result.refresh_token, _JWT_SECRET)
     access = decode_access_token(result.response.access_token, _JWT_SECRET)
     assert (refresh.user_key, access.user_key) == (_USER_KEY, _USER_KEY)
@@ -195,6 +200,13 @@ async def test_login_valid_credentials_returns_name_and_account_type(
             AccountStoppedError,
             AuditAction.LOGIN_REJECTED,
             AuditReason.ACCOUNT_STOPPED,
+            "5",
+        ),
+        (
+            LoginCheck(outcome=LoginCheckOutcome.INACTIVE, account_id=5),
+            AccountInactiveError,
+            AuditAction.LOGIN_REJECTED,
+            AuditReason.ACCOUNT_INACTIVE,
             "5",
         ),
     ],
@@ -302,10 +314,17 @@ def _refresh_token(*, expires_in: timedelta = timedelta(hours=1), secret: str = 
 
 
 def _with_session_account(
-    account_service: AsyncMock, refresh_token_hash: str, *, is_active: bool = True
+    account_service: AsyncMock,
+    refresh_token_hash: str,
+    *,
+    is_active: bool = True,
+    is_inactive: bool = False,
 ) -> None:
     account_service.get_session_account.return_value = build_session_account(
-        user_key=_USER_KEY, is_active=is_active, refresh_token_hash=refresh_token_hash
+        user_key=_USER_KEY,
+        is_active=is_active,
+        refresh_token_hash=refresh_token_hash,
+        is_inactive=is_inactive,
     )
     account_service.replace_refresh_token.return_value = True
 
@@ -336,7 +355,7 @@ async def test_refresh_valid_token_replaces_only_if_current_hash_unchanged(
 
     result = await service.refresh(current, _CLIENT)
 
-    account_service.get_session_account.assert_awaited_once_with(_USER_KEY)
+    account_service.get_session_account.assert_awaited_once_with(_USER_KEY, inactive_days=90)
     account_service.replace_refresh_token.assert_awaited_once_with(
         5,
         current_hash=hash_token(current),
@@ -445,7 +464,7 @@ async def test_authenticate_valid_token_returns_current_account(
 
     account = await service.authenticate(_access_token(), _CLIENT)
 
-    account_service.get_session_account.assert_awaited_once_with(_USER_KEY)
+    account_service.get_session_account.assert_awaited_once_with(_USER_KEY, inactive_days=90)
     assert account == CurrentAccount(
         id=5,
         user_key=_USER_KEY,
@@ -1060,3 +1079,85 @@ async def test_change_password_change_required_returns_not_required(
     result = await service.change_password(account, _password_change_request(), _CLIENT)
 
     assert result.response.is_password_change_required is False
+
+
+async def test_login_inactive_account_clears_failures(
+    service: AuthService, account_service: AsyncMock, login_lock_service: AsyncMock
+) -> None:
+    # 비밀번호는 맞았다.
+    account_service.verify_login.return_value = LoginCheck(
+        outcome=LoginCheckOutcome.INACTIVE, account_id=5
+    )
+
+    with pytest.raises(AccountInactiveError):
+        await service.login(_request(), _CLIENT)
+
+    login_lock_service.record_failure.assert_not_awaited()
+    login_lock_service.clear_failures.assert_awaited_once_with("kim@kindoc.care")
+
+
+async def test_refresh_inactive_account_raises_inactive_and_records(
+    service: AuthService, account_service: AsyncMock, audit_service: AsyncMock
+) -> None:
+    current = _refresh_token()
+    _with_session_account(account_service, hash_token(current), is_inactive=True)
+
+    with pytest.raises(RefreshAccountInactiveError):
+        await service.refresh(current, _CLIENT)
+
+    account_service.replace_refresh_token.assert_not_awaited()
+    audit_service.record.assert_awaited_once_with(
+        _refresh_failure_entry(AuditReason.ACCOUNT_INACTIVE, "5")
+    )
+
+
+async def test_refresh_stopped_and_inactive_account_raises_stopped(
+    service: AuthService, account_service: AsyncMock
+) -> None:
+    current = _refresh_token()
+    _with_session_account(account_service, hash_token(current), is_active=False, is_inactive=True)
+
+    with pytest.raises(RefreshAccountStoppedError):
+        await service.refresh(current, _CLIENT)
+
+
+async def test_refresh_other_stored_hash_inactive_raises_session_replaced(
+    service: AuthService, account_service: AsyncMock
+) -> None:
+    # 맞는 리프레시 토큰을 가진 사람에게만 계정 상태를 알린다.
+    _with_session_account(account_service, "a" * 64, is_inactive=True)
+
+    with pytest.raises(SessionReplacedError):
+        await service.refresh(_refresh_token(), _CLIENT)
+
+
+async def test_authenticate_inactive_account_returns_current_account(
+    service: AuthService, account_service: AsyncMock
+) -> None:
+    # 로그인 뒤 요청은 미사용으로 막지 않는다.
+    account_service.get_session_account.return_value = build_session_account(
+        user_key=_USER_KEY, is_inactive=True
+    )
+
+    account = await service.authenticate(_access_token(), _CLIENT)
+
+    assert account.id == 5
+
+
+async def test_login_and_refresh_pass_inactive_days_setting(
+    account_service: AsyncMock, audit_service: AsyncMock, login_lock_service: AsyncMock
+) -> None:
+    settings = Settings(
+        database_url="mysql://unit:unit@127.0.0.1:1/unit",  # pragma: allowlist secret
+        jwt_secret=SecretStr(_JWT_SECRET),
+        account_inactive_days=30,
+    )
+    service = AuthService(account_service, audit_service, login_lock_service, settings)
+    current = _refresh_token()
+    _with_session_account(account_service, hash_token(current))
+
+    await service.login(_request(), _CLIENT)
+    await service.refresh(current, _CLIENT)
+
+    assert account_service.verify_login.await_args.kwargs["inactive_days"] == 30
+    assert account_service.get_session_account.await_args.kwargs["inactive_days"] == 30

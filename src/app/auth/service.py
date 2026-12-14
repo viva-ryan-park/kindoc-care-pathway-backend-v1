@@ -9,6 +9,7 @@ from app.accounts.service import AccountService
 from app.audit_logs.schemas import ANONYMOUS_ACTOR, AuditActor, AuditEntry
 from app.audit_logs.service import AuditLogService
 from app.auth.exceptions import (
+    AccountInactiveError,
     AccountLockedError,
     AccountStoppedError,
     AdminRequiredError,
@@ -18,6 +19,7 @@ from app.auth.exceptions import (
     LoginLockedError,
     PasswordChangeRequiredError,
     PasswordReusedError,
+    RefreshAccountInactiveError,
     RefreshAccountStoppedError,
     SessionExpiredError,
     SessionReplacedError,
@@ -35,6 +37,7 @@ from app.auth.schemas import (
     TokenRefreshResult,
 )
 from app.core.config import Settings
+from app.core.exceptions import ApiError
 from app.enums.accounts import AccountType
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditReason, AuditTargetType
 from app.enums.login_locks import LoginLockScope
@@ -92,20 +95,20 @@ class AuthService:
             )
             raise _lock_error(lock)
 
-        check = await self.account_service.verify_login(request.email, request.password)
+        check = await self.account_service.verify_login(
+            request.email, request.password, inactive_days=self.settings.account_inactive_days
+        )
         if check.outcome in _FAILED_REASONS:
             await self._fail_login(check.outcome, request, client, check.account_id)
         await self.login_lock_service.clear_failures(request.email)
         account = check.account
         if account is None:
+            # 비밀번호는 맞았지만 사용 중지·미사용으로 막힌 계정이다.
+            reason, error = _REJECTED_CHECKS[check.outcome]
             await self._record_login_problem(
-                AuditAction.LOGIN_REJECTED,
-                AuditReason.ACCOUNT_STOPPED,
-                request,
-                client,
-                check.account_id,
+                AuditAction.LOGIN_REJECTED, reason, request, client, check.account_id
             )
-            raise AccountStoppedError()
+            raise error()
         if account.has_active_session and not request.is_force:
             await self._record_login_problem(
                 AuditAction.LOGIN_REJECTED,
@@ -169,7 +172,9 @@ class AuthService:
             await self._fail_refresh(AuditReason.INVALID_SESSION, client, None)
             raise SessionTokenInvalidError() from error
 
-        account = await self.account_service.get_session_account(claims.user_key)
+        account = await self.account_service.get_session_account(
+            claims.user_key, inactive_days=self.settings.account_inactive_days
+        )
         if account is None:
             await self._fail_refresh(AuditReason.INVALID_SESSION, client, None)
             raise SessionTokenInvalidError()
@@ -184,6 +189,9 @@ class AuthService:
         if not account.is_active:
             await self._fail_refresh(AuditReason.ACCOUNT_STOPPED, client, account.id)
             raise RefreshAccountStoppedError()
+        if account.is_inactive:
+            await self._fail_refresh(AuditReason.ACCOUNT_INACTIVE, client, account.id)
+            raise RefreshAccountInactiveError()
 
         # 토큰의 만료 시각(exp)은 초 단위라, 응답에 주는 시각과 맞도록 초 아래를 버린다.
         refreshed_at = datetime.now(UTC).replace(microsecond=0)
@@ -241,7 +249,11 @@ class AuthService:
         except (TokenExpiredError, InvalidTokenError) as error:
             raise UnauthenticatedError() from error
 
-        account = await self.account_service.get_session_account(claims.user_key)
+        # 로그인 뒤 요청은 미사용으로 막지 않는다. 요청마다 마지막 접속 시각이 바뀌어
+        # 쓰고 있는 세션은 미사용 기간에 걸릴 수 없다 (is_inactive 는 보지 않는다).
+        account = await self.account_service.get_session_account(
+            claims.user_key, inactive_days=self.settings.account_inactive_days
+        )
         if account is None:
             raise UnauthenticatedError()
         # 로그아웃해 비었거나, 다른 곳의 로그인·토큰 갱신으로 리프레시 토큰이 바뀌었다.
@@ -508,6 +520,12 @@ class _IssuedTokens:
 _FAILED_REASONS: dict[LoginCheckOutcome, AuditReason] = {
     LoginCheckOutcome.UNKNOWN_EMAIL: AuditReason.UNKNOWN_EMAIL,
     LoginCheckOutcome.WRONG_CREDENTIAL: AuditReason.WRONG_CREDENTIAL,
+}
+
+# 비밀번호는 맞았지만 받지 않는 확인 결과 → 남길 이유, 낼 오류. 비밀번호가 맞을 때만 알린다.
+_REJECTED_CHECKS: dict[LoginCheckOutcome, tuple[AuditReason, type[ApiError]]] = {
+    LoginCheckOutcome.STOPPED: (AuditReason.ACCOUNT_STOPPED, AccountStoppedError),
+    LoginCheckOutcome.INACTIVE: (AuditReason.ACCOUNT_INACTIVE, AccountInactiveError),
 }
 
 # 잠금이 걸릴 때 남기는 이유: 걸린 범위

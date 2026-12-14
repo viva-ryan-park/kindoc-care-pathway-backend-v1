@@ -91,6 +91,9 @@ class SessionAccount(Schema):
         description="비밀번호 변경 필요 여부. 참이면 바꾸기 전까지 다른 기능을 쓸 수 없다"
     )
     refresh_token_hash: str = Field(description="리프레시 토큰 해시. 비어 있으면 로그아웃한 상태")
+    is_inactive: bool = Field(
+        description="오래 접속하지 않아 로그인·토큰 갱신이 막혔는지 (보안 점검표 AC-05)"
+    )
 
 
 @dataclass(frozen=True)
@@ -105,13 +108,15 @@ class AccountLoginRecord:
 
 
 class LoginCheckOutcome(StrEnum):
-    """로그인 확인 결과. 이메일 → 비밀번호 → 사용 여부 순서로 보고 처음 걸린 것을 돌려준다."""
+    """로그인 확인 결과. 이메일 → 비밀번호 → 사용 여부 → 미사용 순서로 보고 처음 걸린 것을 준다."""
 
     PASSED = "PASSED"
     UNKNOWN_EMAIL = "UNKNOWN_EMAIL"
     # 이름에 password 를 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
     WRONG_CREDENTIAL = "WRONG_CREDENTIAL"
     STOPPED = "STOPPED"
+    # 오래 접속하지 않아 막혔다 (보안 점검표 AC-05).
+    INACTIVE = "INACTIVE"
 
 
 @dataclass(frozen=True)

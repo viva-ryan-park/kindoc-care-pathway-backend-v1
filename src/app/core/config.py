@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     login_failure_retention_days: int = Field(default=30, ge=1)
     # 다시 쓰지 못하는 비밀번호 개수. 현재 비밀번호를 포함해 최근 3개 (보안 준수 기준 PW-03).
     password_history_count: int = Field(default=3, ge=1)
+    # 이 날수보다 오래 접속하지 않은 계정은 로그인·토큰 갱신을 막는다 (보안 준수 기준 AC-05).
+    account_inactive_days: int = Field(default=90, ge=1)
     # 리프레시 토큰 쿠키에 Secure 를 붙인다.
     # 로컬은 http 라 Secure 쿠키가 저장되지 않아 로컬에서만 끈다.
     refresh_cookie_secure: bool = True

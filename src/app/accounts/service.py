@@ -1,6 +1,6 @@
 import asyncio
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from tortoise.exceptions import IntegrityError
 from tortoise.transactions import in_transaction
@@ -86,11 +86,12 @@ class AccountService:
         account = await self.repository.get_account_by_email(email)
         return None if account is None else account.id
 
-    async def verify_login(self, email: str, password: str) -> LoginCheck:
-        """이메일 → 비밀번호 → 사용 여부 순서로 확인하고 처음 걸린 것을 돌려준다.
+    async def verify_login(self, email: str, password: str, *, inactive_days: int) -> LoginCheck:
+        """이메일 → 비밀번호 → 사용 여부 → 미사용 순서로 확인하고 처음 걸린 것을 돌려준다.
 
         오류를 내지 않는다. 오류와 감사 기록은 로그인을 맡은 쪽(auth)이 결과를 보고 한다.
-        사용 여부를 비밀번호 뒤에 보아, 틀린 비밀번호로는 계정 상태를 알 수 없게 한다.
+        사용 여부·미사용을 비밀번호 뒤에 보아, 틀린 비밀번호로는 계정 상태를 알 수 없게 한다.
+        inactive_days: 이 날수보다 오래 접속하지 않았으면 미사용이다.
         """
         account = await self.repository.get_account_by_email(email)
         if account is None:
@@ -100,6 +101,8 @@ class AccountService:
             return LoginCheck(outcome=LoginCheckOutcome.WRONG_CREDENTIAL, account_id=account.id)
         if not account.is_active:
             return LoginCheck(outcome=LoginCheckOutcome.STOPPED, account_id=account.id)
+        if _is_inactive(account, datetime.now(UTC), inactive_days):
+            return LoginCheck(outcome=LoginCheckOutcome.INACTIVE, account_id=account.id)
         login_account = LoginAccount(
             id=account.id,
             user_key=account.user_key,
@@ -133,10 +136,27 @@ class AccountService:
         )
         await self.repository.update_login(account_id, record)
 
-    async def get_session_account(self, user_key: str) -> SessionAccount | None:
-        """리프레시 토큰의 계정. 없으면 None."""
+    async def get_session_account(
+        self, user_key: str, *, inactive_days: int
+    ) -> SessionAccount | None:
+        """토큰의 계정. 없으면 None.
+
+        inactive_days: 이 날수보다 오래 접속하지 않았으면 is_inactive 가 참이다.
+        """
         account = await self.repository.get_account_by_user_key(user_key)
-        return SessionAccount.model_validate(account) if account else None
+        if account is None:
+            return None
+        return SessionAccount(
+            id=account.id,
+            user_key=account.user_key,
+            name=account.name,
+            account_type=account.account_type,
+            center_id=account.center_id,
+            is_active=account.is_active,
+            is_password_change_required=account.is_password_change_required,
+            refresh_token_hash=account.refresh_token_hash,
+            is_inactive=_is_inactive(account, datetime.now(UTC), inactive_days),
+        )
 
     async def replace_refresh_token(
         self,
@@ -238,6 +258,20 @@ class AccountService:
         if account is None:
             raise AccountNotFoundError()
         return AccountResponse.model_validate(account)
+
+
+def _is_inactive(account: Account, now: datetime, inactive_days: int) -> bool:
+    """오래 접속하지 않아 막을 계정인지 (보안 점검표 AC-05). 상태를 저장하지 않고 요청 때 계산한다.
+
+    마지막 접속, 만든 시각, 관리자가 차단을 푼 시각 가운데 가장 늦은 것부터
+    inactive_days 일보다 오래 지났으면 막는다. 한 번도 접속하지 않았으면 만든 시각부터 센다.
+    """
+    started_at = max(
+        moment
+        for moment in (account.last_visit_at, account.created_at, account.inactivity_released_at)
+        if moment is not None
+    )
+    return now - started_at > timedelta(days=inactive_days)
 
 
 def _has_active_session(account: Account) -> bool:

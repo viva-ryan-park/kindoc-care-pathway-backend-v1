@@ -85,6 +85,7 @@ def build_session_account(
     is_active: bool = True,
     is_password_change_required: bool = False,
     refresh_token_hash: str = "a" * 64,
+    is_inactive: bool = False,
 ) -> SessionAccount:
     """계정 서비스가 돌려주는 토큰 계정 (단위 테스트용)."""
     return SessionAccount(
@@ -96,4 +97,5 @@ def build_session_account(
         is_active=is_active,
         is_password_change_required=is_password_change_required,
         refresh_token_hash=refresh_token_hash,
+        is_inactive=is_inactive,
     )

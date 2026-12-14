@@ -45,6 +45,8 @@ async def login(
 
     사용이 중지된 계정이면 403 ACCOUNT_STOPPED.
 
+    오래 접속하지 않아 막힌 계정이면 403 ACCOUNT_INACTIVE. 관리자가 풀어야 한다.
+
     이미 로그인된 곳이 있으면 409 DUPLICATE_SESSION. 사용자가 확인하면 is_force=true 로 다시 보낸다.
 
     리프레시 토큰은 Set-Cookie 로 준다.
@@ -73,6 +75,7 @@ async def refresh(
     - 401 INVALID_TOKEN: 리프레시 토큰이 틀림
     - 401 SESSION_REPLACED: 다른 곳에서 로그인했거나 다른 탭이 먼저 갱신함. 한 번 더 갱신해 본다
     - 403 ACCOUNT_STOPPED: 사용이 중지된 계정
+    - 403 ACCOUNT_INACTIVE: 오래 접속하지 않아 막힌 계정
 
     SESSION_REPLACED 를 뺀 실패 응답은 리프레시 토큰 쿠키를 지운다.
     """

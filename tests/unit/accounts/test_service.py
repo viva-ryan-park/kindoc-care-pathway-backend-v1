@@ -1,7 +1,8 @@
 """AccountService 단위 테스트 — repository 를 mock 으로 바꿔 업무 규칙만 본다."""
 
 from contextlib import nullcontext
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
+from typing import Self
 from unittest.mock import AsyncMock
 from uuid import UUID
 
@@ -26,10 +27,14 @@ from app.accounts.schemas import (
 from app.accounts.service import AccountService
 from app.audit_logs.schemas import SYSTEM_ACTOR, AuditEntry
 from app.audit_logs.service import AuditLogService
+from app.db.models import Account
 from app.enums.accounts import AccountType
 from app.enums.audit_logs import AuditAction, AuditReason, AuditTargetType
 from app.lib.passwords import verify_password
 from tests.factories.accounts import PASSWORD, build_account
+
+# 미사용 차단 기간 (설정 기본값과 같다)
+_INACTIVE_DAYS = 90
 
 
 @pytest.fixture
@@ -134,7 +139,7 @@ async def test_verify_login_valid_credentials_returns_passed_with_account(
         id=5, name="김담당", account_type=AccountType.USER, center_id=7
     )
 
-    check = await service.verify_login("kim@kindoc.care", PASSWORD)
+    check = await service.verify_login("kim@kindoc.care", PASSWORD, inactive_days=_INACTIVE_DAYS)
 
     repository.get_account_by_email.assert_awaited_once_with("kim@kindoc.care")
     assert (check.outcome, check.account_id) == (LoginCheckOutcome.PASSED, 5)
@@ -155,7 +160,7 @@ async def test_verify_login_unknown_email_returns_unknown_email(
 ) -> None:
     repository.get_account_by_email.return_value = None
 
-    check = await service.verify_login("nobody@kindoc.care", PASSWORD)
+    check = await service.verify_login("nobody@kindoc.care", PASSWORD, inactive_days=_INACTIVE_DAYS)
 
     assert check == LoginCheck(outcome=LoginCheckOutcome.UNKNOWN_EMAIL)
 
@@ -168,6 +173,7 @@ async def test_verify_login_wrong_password_returns_wrong_credential_with_account
     check = await service.verify_login(
         "kim@kindoc.care",
         "wrong-password",  # pragma: allowlist secret
+        inactive_days=_INACTIVE_DAYS,
     )
 
     assert check == LoginCheck(outcome=LoginCheckOutcome.WRONG_CREDENTIAL, account_id=5)
@@ -178,7 +184,7 @@ async def test_verify_login_stopped_account_with_right_password_returns_stopped(
 ) -> None:
     repository.get_account_by_email.return_value = build_account(id=5, is_active=False)
 
-    check = await service.verify_login("kim@kindoc.care", PASSWORD)
+    check = await service.verify_login("kim@kindoc.care", PASSWORD, inactive_days=_INACTIVE_DAYS)
 
     assert check == LoginCheck(outcome=LoginCheckOutcome.STOPPED, account_id=5)
 
@@ -192,6 +198,7 @@ async def test_verify_login_stopped_account_with_wrong_password_returns_wrong_cr
     check = await service.verify_login(
         "kim@kindoc.care",
         "wrong-password",  # pragma: allowlist secret
+        inactive_days=_INACTIVE_DAYS,
     )
 
     assert check.outcome == LoginCheckOutcome.WRONG_CREDENTIAL
@@ -247,7 +254,7 @@ async def test_verify_login_refresh_token_state_sets_has_active_session(
         refresh_token_hash=refresh_token_hash, refresh_token_expires_at=expires_at
     )
 
-    check = await service.verify_login("kim@kindoc.care", PASSWORD)
+    check = await service.verify_login("kim@kindoc.care", PASSWORD, inactive_days=_INACTIVE_DAYS)
 
     assert check.account is not None
     assert check.account.has_active_session is expected
@@ -260,7 +267,9 @@ async def test_get_session_account_known_user_key_returns_hash_and_state(
         id=5, refresh_token_hash="a" * 64, is_active=False
     )
 
-    account = await service.get_session_account("0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f")
+    account = await service.get_session_account(
+        "0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f", inactive_days=_INACTIVE_DAYS
+    )
 
     assert account is not None
     assert (account.id, account.refresh_token_hash, account.is_active) == (5, "a" * 64, False)
@@ -271,7 +280,7 @@ async def test_get_session_account_unknown_user_key_returns_none(
 ) -> None:
     repository.get_account_by_user_key.return_value = None
 
-    assert await service.get_session_account("unknown") is None
+    assert await service.get_session_account("unknown", inactive_days=_INACTIVE_DAYS) is None
 
 
 async def test_replace_refresh_token_returns_repository_result(
@@ -311,7 +320,9 @@ async def test_get_session_account_known_user_key_returns_name_type_and_center(
         id=5, name="김담당", account_type=AccountType.USER, center_id=7
     )
 
-    account = await service.get_session_account("0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f")
+    account = await service.get_session_account(
+        "0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f", inactive_days=_INACTIVE_DAYS
+    )
 
     assert account is not None
     assert (account.name, account.account_type, account.center_id) == (
@@ -580,7 +591,136 @@ async def test_verify_login_change_required_account_returns_change_required(
         id=5, is_password_change_required=True
     )
 
-    check = await service.verify_login("kim@kindoc.care", PASSWORD)
+    check = await service.verify_login("kim@kindoc.care", PASSWORD, inactive_days=_INACTIVE_DAYS)
 
     assert check.account is not None
     assert check.account.is_password_change_required is True
+
+
+# 미사용 차단 계산은 지금 시각을 고정해 경계를 본다.
+_NOW = datetime(2026, 12, 14, 3, 0, tzinfo=UTC)
+_DAY = timedelta(days=1)
+
+
+@pytest.fixture
+def _fixed_now(mocker: MockerFixture) -> None:
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            return cls.fromtimestamp(_NOW.timestamp(), UTC)
+
+    mocker.patch("app.accounts.service.datetime", _FixedDatetime)
+
+
+def _account_with_moments(
+    *,
+    last_visit_at: datetime | None,
+    created_at: datetime,
+    inactivity_released_at: datetime | None = None,
+    is_active: bool = True,
+) -> Account:
+    account = build_account(id=5, is_active=is_active)
+    account.last_visit_at = last_visit_at
+    account.created_at = created_at
+    account.inactivity_released_at = inactivity_released_at
+    return account
+
+
+@pytest.mark.usefixtures("_fixed_now")
+@pytest.mark.parametrize(
+    ("last_visit_at", "created_at", "released_at", "outcome"),
+    [
+        # 정확히 90일 지난 시각까지는 통과한다.
+        (_NOW - 90 * _DAY, _NOW - 400 * _DAY, None, LoginCheckOutcome.PASSED),
+        (
+            _NOW - 90 * _DAY - timedelta(seconds=1),
+            _NOW - 400 * _DAY,
+            None,
+            LoginCheckOutcome.INACTIVE,
+        ),
+        # 한 번도 접속하지 않았으면 만든 시각부터 센다.
+        (None, _NOW - 91 * _DAY, None, LoginCheckOutcome.INACTIVE),
+        (None, _NOW - 10 * _DAY, None, LoginCheckOutcome.PASSED),
+        # 셋 가운데 가장 늦은 시각부터 센다.
+        (_NOW - 200 * _DAY, _NOW - 10 * _DAY, None, LoginCheckOutcome.PASSED),
+        (_NOW - 200 * _DAY, _NOW - 300 * _DAY, _NOW - 1 * _DAY, LoginCheckOutcome.PASSED),
+        (_NOW - 100 * _DAY, _NOW - 300 * _DAY, _NOW - 91 * _DAY, LoginCheckOutcome.INACTIVE),
+    ],
+)
+async def test_verify_login_inactivity_counts_from_latest_moment(
+    service: AccountService,
+    repository: AsyncMock,
+    last_visit_at: datetime | None,
+    created_at: datetime,
+    released_at: datetime | None,
+    outcome: LoginCheckOutcome,
+) -> None:
+    repository.get_account_by_email.return_value = _account_with_moments(
+        last_visit_at=last_visit_at, created_at=created_at, inactivity_released_at=released_at
+    )
+
+    check = await service.verify_login("kim@kindoc.care", PASSWORD, inactive_days=90)
+
+    assert (check.outcome, check.account_id) == (outcome, 5)
+    assert (check.account is None) is (outcome is LoginCheckOutcome.INACTIVE)
+
+
+@pytest.mark.usefixtures("_fixed_now")
+async def test_verify_login_inactivity_uses_given_days(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_by_email.return_value = _account_with_moments(
+        last_visit_at=_NOW - 31 * _DAY, created_at=_NOW - 400 * _DAY
+    )
+
+    check = await service.verify_login("kim@kindoc.care", PASSWORD, inactive_days=30)
+
+    assert check.outcome is LoginCheckOutcome.INACTIVE
+
+
+@pytest.mark.usefixtures("_fixed_now")
+async def test_verify_login_inactive_with_wrong_password_returns_wrong_credential(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    # 틀린 비밀번호로는 계정 상태를 알 수 없다.
+    repository.get_account_by_email.return_value = _account_with_moments(
+        last_visit_at=None, created_at=_NOW - 400 * _DAY
+    )
+
+    check = await service.verify_login("kim@kindoc.care", "Wrong1234!", inactive_days=90)
+
+    assert check.outcome is LoginCheckOutcome.WRONG_CREDENTIAL
+
+
+@pytest.mark.usefixtures("_fixed_now")
+async def test_verify_login_stopped_and_inactive_returns_stopped(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_by_email.return_value = _account_with_moments(
+        last_visit_at=None, created_at=_NOW - 400 * _DAY, is_active=False
+    )
+
+    check = await service.verify_login("kim@kindoc.care", PASSWORD, inactive_days=90)
+
+    assert check.outcome is LoginCheckOutcome.STOPPED
+
+
+@pytest.mark.usefixtures("_fixed_now")
+@pytest.mark.parametrize(
+    ("last_visit_at", "is_inactive"),
+    [(_NOW - 90 * _DAY, False), (_NOW - 91 * _DAY, True)],
+)
+async def test_get_session_account_returns_inactivity(
+    service: AccountService,
+    repository: AsyncMock,
+    last_visit_at: datetime,
+    is_inactive: bool,
+) -> None:
+    repository.get_account_by_user_key.return_value = _account_with_moments(
+        last_visit_at=last_visit_at, created_at=_NOW - 400 * _DAY
+    )
+
+    account = await service.get_session_account("0b8f5c1e", inactive_days=90)
+
+    assert account is not None
+    assert account.is_inactive is is_inactive
