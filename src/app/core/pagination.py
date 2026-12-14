@@ -4,9 +4,11 @@
   ?page=1&size=20 과 검색 조건을 한 스키마로 받는다.
 - router: `query: Annotated[XxxListQuery, Query()]` 로 받는다. 모르는 쿼리 이름이 오면 400 이다.
 - repository: `paginate(queryset, page_query)` 로 한 페이지를 조회한다.
-- service: `to_page_response(page, XxxResponse)` 로 응답 스키마 목록으로 바꾼다.
+- service: `to_page_response(page, XxxResponse.model_validate)` 로 응답 스키마 목록으로 바꾼다.
+  응답 칸 이름이 모델과 다르면 한 건을 바꾸는 함수를 넘긴다 (`_to_list_item` 등).
 """
 
+from collections.abc import Callable
 from typing import cast
 
 from fastapi_pagination import Page, Params
@@ -42,10 +44,15 @@ async def paginate[M: Model](queryset: QuerySet[M], page_query: PageQuery) -> Pa
 
 
 def to_page_response[M: Model, T: BaseModel](
-    page: Page[M], item_schema: type[T]
+    page: Page[M], to_item: Callable[[M], T]
 ) -> PageResponse[T]:
-    """모델 페이지를 응답 스키마 페이지로 바꾼다. 모델은 그대로 내보내지 않는다 (규약 §2)."""
+    """모델 페이지를 응답 스키마 페이지로 바꾼다. 모델은 그대로 내보내지 않는다 (규약 §2).
+
+    to_item 은 모델 한 건을 응답 스키마 한 건으로 바꾸는 함수다.
+    응답 칸 이름이 모델과 같으면 `XxxResponse.model_validate` 를,
+    다르면(기존 API 와 이름을 맞출 때 등) service 의 변환 함수를 넘긴다.
+    """
     return PageResponse[T](
-        items=[item_schema.model_validate(item) for item in page.items],
+        items=[to_item(item) for item in page.items],
         page_data=PageData(page=page.page, pages=page.pages, size=page.size, total=page.total or 0),
     )

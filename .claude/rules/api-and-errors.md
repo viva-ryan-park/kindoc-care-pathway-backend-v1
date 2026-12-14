@@ -21,7 +21,7 @@ paths:
 - 성공·실패 모두 `ApiResponse`. router 는 `ok(data)` 로 감싼다.
 - 키 이름: 밖(응답·요청 본문·쿼리·검증 오류 위치·Swagger)은 camelCase, 안은 snake_case. `Schema` 가 별칭을 자동으로 만든다. 필드마다 `alias` 를 적지 않는다.
 - 요청 본문·쿼리는 `RequestSchema` 상속: snake_case·모르는 이름은 400. 코드 안에서 만들 때는 `model_validate({...}, by_name=True)`. 에러 `details` dict 키는 camelCase 로 적는다.
-- 목록은 `PageResponse` (`{items, pageData}`). 목록 쿼리 스키마는 `core/pagination.py` 의 `PageQuery` 상속, `paginate()`, `to_page_response()`.
+- 목록은 `PageResponse` (`{items, pageData}`). 목록 쿼리 스키마는 `core/pagination.py` 의 `PageQuery` 상속, `paginate()`, `to_page_response(page, XxxResponse.model_validate)`. 응답 칸 이름이 모델과 다르면 한 건을 바꾸는 함수를 넘긴다.
 
 ## 스키마 (Pydantic v2)
 

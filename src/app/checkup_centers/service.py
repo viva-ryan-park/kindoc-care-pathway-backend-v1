@@ -1,5 +1,3 @@
-from fastapi_pagination import Page
-
 from app.checkup_centers.exceptions import (
     CenterCodeDuplicatedError,
     CheckupCenterNotFoundError,
@@ -12,7 +10,8 @@ from app.checkup_centers.schemas import (
     CheckupCenterListQuery,
     CheckupCenterResponse,
 )
-from app.core.responses import PageData, PageResponse
+from app.core.pagination import to_page_response
+from app.core.responses import PageResponse
 from app.db.models import CheckupCenter
 
 
@@ -37,7 +36,7 @@ class CheckupCenterService:
             is_operation=query.is_operation,
             group_id=query.group_id,
         )
-        return _to_list_page(page)
+        return to_page_response(page, _to_list_item)
 
     async def get_checkup_center(self, center_id: int) -> CheckupCenterResponse:
         center = await self.repository.get_checkup_center(center_id)
@@ -73,21 +72,15 @@ def _group_name(center: CheckupCenter) -> str:
     return center.group.group_name if center.group is not None else ""
 
 
-def _to_list_page(page: Page[CheckupCenter]) -> PageResponse[CheckupCenterListItem]:
-    # 응답 칸 이름이 모델 칸 이름과 달라(name_kor → name 등) to_page_response 대신 직접 바꾼다.
-    return PageResponse[CheckupCenterListItem](
-        items=[
-            CheckupCenterListItem(
-                id=center.id,
-                name=center.name_kor,
-                code=center.code,
-                category=center.hospital_category.name,
-                tel=center.tel,
-                address=center.address_full,
-                group_name=_group_name(center),
-                is_operation=center.is_operation,
-            )
-            for center in page.items
-        ],
-        page_data=PageData(page=page.page, pages=page.pages, size=page.size, total=page.total or 0),
+def _to_list_item(center: CheckupCenter) -> CheckupCenterListItem:
+    # 응답 칸 이름이 모델 칸 이름과 달라(name_kor → name 등) model_validate 대신 직접 바꾼다.
+    return CheckupCenterListItem(
+        id=center.id,
+        name=center.name_kor,
+        code=center.code,
+        category=center.hospital_category.name,
+        tel=center.tel,
+        address=center.address_full,
+        group_name=_group_name(center),
+        is_operation=center.is_operation,
     )

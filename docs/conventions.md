@@ -401,7 +401,9 @@ class OrderResponse(Schema):
 - 페이지 파라미터는 `?page=1&size=20`, size 최대 100. `core/pagination.py` 를 쓴다:
   목록 쿼리 스키마는 `PageQuery` 를 상속해 검색 조건과 페이지 칸을 한 스키마로 받는다.
   router 는 `Annotated[XxxListQuery, Query()]` 로 받고, repository 는 `paginate(queryset, query)`,
-  service 는 `to_page_response(page, XxxResponse)` 로 응답을 만든다.
+  service 는 `to_page_response(page, XxxResponse.model_validate)` 로 응답을 만든다.
+  응답 칸 이름이 모델과 다르면 한 건을 바꾸는 함수를 넘긴다: `to_page_response(page, _to_list_item)`.
+  이유: 기존 API 와 칸 이름을 맞추는 목록도 페이지 정보를 직접 조립하지 않게 한다.
   이유: 페이지 칸을 따로 받으면, 모르는 쿼리 이름을 거절하는 쿼리 스키마가 `page`·`size` 도 거절한다.
 
 ## 5. 에러
