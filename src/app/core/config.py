@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     login_lock_consecutive_fail_limit: int = Field(default=20, ge=1)
     # 실패 기록을 남겨 두는 날수. 연속 실패는 이 안에서만 센다. 위 두 시간 창보다 길어야 한다.
     login_failure_retention_days: int = Field(default=30, ge=1)
+    # 다시 쓰지 못하는 비밀번호 개수. 현재 비밀번호를 포함해 최근 3개 (보안 준수 기준 PW-03).
+    password_history_count: int = Field(default=3, ge=1)
     # 리프레시 토큰 쿠키에 Secure 를 붙인다.
     # 로컬은 http 라 Secure 쿠키가 저장되지 않아 로컬에서만 끈다.
     refresh_cookie_secure: bool = True

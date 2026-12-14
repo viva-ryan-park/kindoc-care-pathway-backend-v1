@@ -3,12 +3,15 @@
 - 액세스 토큰: 계정 키(user_key), 리프레시 토큰 해시, 만료 시각. HS384 로 서명한다.
   리프레시 토큰 해시는 요청마다 계정에 저장된 해시와 비교한다. 다른 곳에서 새로 로그인하면
   해시가 바뀌어 이전 액세스 토큰이 막힌다. JWT 내용은 누구나 읽을 수 있으므로 원문은 넣지 않는다.
-- 리프레시 토큰: 계정 키(user_key), 만료 시각. HS512 로 서명한다. DB 에는 해시만 저장한다.
+- 리프레시 토큰: 계정 키(user_key), 만료 시각, 무작위 값(jti). HS512 로 서명한다.
+  DB 에는 해시만 저장한다. jti 가 없으면 같은 초에 만든 토큰이 똑같아져, 그 사이에 다시
+  로그인하거나 비밀번호를 바꿔도 이전 토큰이 계속 통한다.
 
 두 토큰은 서명 알고리즘이 달라 서로 바꿔 넣으면 거절된다.
 """
 
 import hashlib
+import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -18,7 +21,10 @@ import jwt
 _ACCESS_ALGORITHM = "HS384"
 _REFRESH_ALGORITHM = "HS512"
 _ACCESS_REQUIRED_CLAIMS = ["user_key", "refresh_token_hash", "exp"]
+# jti 는 확인하지 않는다. 토큰마다 다르게 만드는 데만 쓴다.
 _REFRESH_REQUIRED_CLAIMS = ["user_key", "exp"]
+# jti 무작위 바이트 수. 128비트면 겹칠 확률을 무시할 수 있다.
+_JTI_BYTES = 16
 
 
 class TokenExpiredError(Exception):
@@ -63,7 +69,7 @@ def decode_access_token(token: str, secret: str) -> AccessTokenClaims:
 
 
 def encode_refresh_token(*, user_key: str, expires_at: datetime, secret: str) -> str:
-    payload = {"user_key": user_key, "exp": expires_at}
+    payload = {"user_key": user_key, "exp": expires_at, "jti": secrets.token_urlsafe(_JTI_BYTES)}
     return jwt.encode(payload, secret, algorithm=_REFRESH_ALGORITHM)
 
 

@@ -11,7 +11,7 @@ from app.commands.create_admin import create_admin
 from app.db.models import Account, AuditLog
 from app.enums.accounts import AccountType
 from app.enums.audit_logs import AuditAction, AuditActorType
-from app.lib.passwords import verify_password
+from app.lib.passwords import RULE_DESCRIPTION, verify_password
 from tests.factories.accounts import PASSWORD
 
 
@@ -28,6 +28,7 @@ async def test_create_admin_valid_input_saves_active_admin_account(app: FastAPI)
     assert (account.name, account.account_type) == ("홍길동", AccountType.ADMIN)
     assert account.center_id is None
     assert account.is_active is True
+    assert account.is_password_change_required is False
     assert verify_password(PASSWORD, account.password_hash)
 
 
@@ -37,6 +38,7 @@ async def test_create_admin_valid_input_saves_active_admin_account(app: FastAPI)
         ("admin@kindoc.care", "홍길동", (PASSWORD, PASSWORD + "x")),
         ("not-an-email", "홍길동", (PASSWORD, PASSWORD)),
         ("admin@kindoc.care", "가" * 31, (PASSWORD, PASSWORD)),
+        ("admin@kindoc.care", "홍길동", ("short1!", "short1!")),
     ],
 )
 async def test_create_admin_invalid_input_returns_failure_without_saving(
@@ -46,6 +48,15 @@ async def test_create_admin_invalid_input_returns_failure_without_saving(
 
     assert exit_code == 1
     assert await Account.all().count() == 0
+
+
+async def test_create_admin_password_breaking_rule_prints_rule(
+    app: FastAPI, capsys: pytest.CaptureFixture[str]
+) -> None:
+    exit_code = await create_admin("admin@kindoc.care", "홍길동", _answers("abcdefgh", "abcdefgh"))
+
+    assert exit_code == 1
+    assert capsys.readouterr().err.strip() == RULE_DESCRIPTION
 
 
 async def test_create_admin_existing_email_returns_failure(app: FastAPI) -> None:

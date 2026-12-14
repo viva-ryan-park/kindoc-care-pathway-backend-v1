@@ -2,10 +2,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import EmailStr, Field
+from pydantic import EmailStr, Field, field_validator
 
 from app.core.schemas import KstDatetime, RequestSchema, Schema
 from app.enums.accounts import AccountType
+from app.lib.passwords import RULE_DESCRIPTION, is_valid_password
 
 # DB 칸 길이와 같게 둔다. 더 길면 저장할 때 DB 오류가 난다.
 _EMAIL_MAX_LENGTH = 255
@@ -16,13 +17,20 @@ _PHONE_NUMBER_MAX_LENGTH = 100
 class AccountCreateRequest(RequestSchema):
     # EmailStr 는 앞뒤 공백을 지우고 @ 뒤 도메인을 소문자로 바꾼다. @ 앞은 입력한 그대로 둔다.
     email: EmailStr = Field(max_length=_EMAIL_MAX_LENGTH, description="로그인 아이디 (이메일)")
-    password: str = Field(description="비밀번호")
+    password: str = Field(description="비밀번호. 8~64자, 영문·숫자·특수문자 각 하나 이상")
     name: str = Field(max_length=_NAME_MAX_LENGTH, description="이름")
     phone_number: str = Field(
         default="", max_length=_PHONE_NUMBER_MAX_LENGTH, description="전화번호"
     )
     account_type: AccountType = Field(description="계정 유형")
     center_id: int | None = Field(default=None, description="소속 센터 번호 (병원 담당자)")
+
+    @field_validator("password")
+    @classmethod
+    def _check_password_rule(cls, value: str) -> str:
+        if not is_valid_password(value):
+            raise ValueError(RULE_DESCRIPTION)
+        return value
 
 
 class AccountResponse(Schema):
@@ -48,6 +56,7 @@ class AccountCreateData:
     account_type: AccountType
     center_id: int | None
     is_active: bool
+    is_password_change_required: bool
 
 
 class LoginAccount(Schema):
@@ -107,3 +116,37 @@ class LoginCheck:
     outcome: LoginCheckOutcome
     account_id: int | None = None
     account: LoginAccount | None = None
+
+
+class PasswordChangeOutcome(StrEnum):
+    """비밀번호 변경 확인 결과. 현재 → 최근 비밀번호 순서로 보고 처음 걸린 것을 돌려준다."""
+
+    PASSED = "PASSED"
+    # 현재 비밀번호가 틀렸다.
+    # 이름에 password 를 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
+    WRONG_CREDENTIAL = "WRONG_CREDENTIAL"
+    # 새 비밀번호가 현재 또는 최근 비밀번호와 같다.
+    CREDENTIAL_REUSED = "CREDENTIAL_REUSED"
+
+
+@dataclass(frozen=True)
+class PasswordChangeCheck:
+    """비밀번호 변경 확인 결과. 오류를 내고 기록하는 일은 부르는 쪽이 한다.
+
+    was_change_required: 확인할 때 비밀번호 변경이 필요한 계정이었는지
+    """
+
+    outcome: PasswordChangeOutcome
+    was_change_required: bool
+
+
+@dataclass(frozen=True)
+class PasswordUpdateData:
+    """비밀번호를 바꿀 때 계정에 넣는 값. service → repository 전달용.
+
+    비밀번호가 바뀌면 이전 로그인을 끝내므로 새 리프레시 토큰을 함께 넣는다.
+    """
+
+    password_hash: str
+    refresh_token_hash: str
+    refresh_token_expires_at: datetime

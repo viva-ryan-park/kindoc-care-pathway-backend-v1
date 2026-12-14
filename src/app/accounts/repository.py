@@ -1,7 +1,7 @@
-from datetime import datetime
+from datetime import UTC, datetime
 
-from app.accounts.schemas import AccountCreateData, AccountLoginRecord
-from app.db.models import Account
+from app.accounts.schemas import AccountCreateData, AccountLoginRecord, PasswordUpdateData
+from app.db.models import Account, PasswordHistory
 
 
 class AccountRepository:
@@ -15,6 +15,7 @@ class AccountRepository:
             account_type=data.account_type,
             center_id=data.center_id,
             is_active=data.is_active,
+            is_password_change_required=data.is_password_change_required,
         )
 
     async def get_account_by_email(self, email: str) -> Account | None:
@@ -72,3 +73,39 @@ class AccountRepository:
         await Account.filter(id=account_id).update(
             refresh_token_hash="", refresh_token_expires_at=None
         )
+
+    async def update_password(self, account_id: int, data: PasswordUpdateData) -> None:
+        # 쿼리 update 는 updated_at 을 자동으로 바꾸지 않는다.
+        # 비밀번호 변경은 사람이 한 계정 변경이라 updated_at 도 바꾼다
+        # (토큰 저장·접속 기록처럼 저절로 쓰이는 값은 바꾸지 않는다).
+        await Account.filter(id=account_id).update(
+            updated_at=datetime.now(UTC),
+            password_hash=data.password_hash,
+            is_password_change_required=False,
+            refresh_token_hash=data.refresh_token_hash,
+            refresh_token_expires_at=data.refresh_token_expires_at,
+        )
+
+    async def find_password_history_hashes(self, account_id: int, *, limit: int) -> list[str]:
+        """최근에 넣은 것부터 limit 개의 이전 비밀번호 해시."""
+        if limit < 1:
+            return []
+        hashes = (
+            await PasswordHistory.filter(account_id=account_id)
+            .order_by("-id")
+            .limit(limit)
+            .values_list("password_hash", flat=True)
+        )
+        return [str(password_hash) for password_hash in hashes]
+
+    async def create_password_history(self, account_id: int, password_hash: str) -> None:
+        await PasswordHistory.create(account_id=account_id, password_hash=password_hash)
+
+    async def delete_old_password_histories(self, account_id: int, *, keep_count: int) -> None:
+        """최근에 넣은 keep_count 개만 남기고 그 계정의 이전 비밀번호 해시를 지운다."""
+        histories = PasswordHistory.filter(account_id=account_id)
+        if keep_count < 1:
+            await histories.delete()
+            return
+        keep_ids = await histories.order_by("-id").limit(keep_count).values_list("id", flat=True)
+        await PasswordHistory.filter(account_id=account_id).exclude(id__in=keep_ids).delete()

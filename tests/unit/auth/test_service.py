@@ -8,7 +8,13 @@ import pytest
 from pydantic import SecretStr
 from pytest_mock import MockerFixture
 
-from app.accounts.schemas import LoginAccount, LoginCheck, LoginCheckOutcome
+from app.accounts.schemas import (
+    LoginAccount,
+    LoginCheck,
+    LoginCheckOutcome,
+    PasswordChangeCheck,
+    PasswordChangeOutcome,
+)
 from app.accounts.service import AccountService
 from app.audit_logs.schemas import ANONYMOUS_ACTOR, AuditActor, AuditEntry
 from app.audit_logs.service import AuditLogService
@@ -16,16 +22,18 @@ from app.auth.exceptions import (
     AccountLockedError,
     AccountStoppedError,
     AdminRequiredError,
+    CurrentPasswordMismatchError,
     DuplicateSessionError,
     LoginFailedError,
     LoginLockedError,
+    PasswordReusedError,
     RefreshAccountStoppedError,
     SessionExpiredError,
     SessionReplacedError,
     SessionTokenInvalidError,
     UnauthenticatedError,
 )
-from app.auth.schemas import ClientInfo, CurrentAccount, LoginRequest
+from app.auth.schemas import ClientInfo, CurrentAccount, LoginRequest, PasswordChangeRequest
 from app.auth.service import AuthService
 from app.core.config import Settings
 from app.enums.accounts import AccountType
@@ -815,3 +823,154 @@ async def test_login_duplicate_session_clears_failures(
         await service.login(_request(), _CLIENT)
 
     login_lock_service.clear_failures.assert_awaited_once_with("kim@kindoc.care")
+
+
+_CURRENT_ACCOUNT = CurrentAccount(
+    id=5, user_key=_USER_KEY, name="김담당", account_type=AccountType.USER, center_id=7
+)
+_NEW_PASSWORD = "NewPassword2@"  # pragma: allowlist secret (테스트 전용 값)
+
+
+def _password_change_request() -> PasswordChangeRequest:
+    return PasswordChangeRequest(current_password=PASSWORD, new_password=_NEW_PASSWORD)
+
+
+def _with_password_check(
+    account_service: AsyncMock,
+    outcome: PasswordChangeOutcome,
+    *,
+    was_change_required: bool = False,
+) -> None:
+    account_service.check_password_change.return_value = PasswordChangeCheck(
+        outcome=outcome, was_change_required=was_change_required
+    )
+
+
+async def test_change_password_valid_saves_new_password_with_new_refresh_token(
+    service: AuthService, account_service: AsyncMock
+) -> None:
+    _with_password_check(account_service, PasswordChangeOutcome.PASSED)
+
+    result = await service.change_password(_CURRENT_ACCOUNT, _password_change_request(), _CLIENT)
+
+    # 현재 비밀번호를 포함한 최근 3개(설정 기본값)와 비교한다.
+    account_service.check_password_change.assert_awaited_once_with(
+        5, PASSWORD, _NEW_PASSWORD, history_count=3
+    )
+    call = account_service.change_password.await_args
+    assert call.args == (5, _NEW_PASSWORD)
+    assert call.kwargs["history_count"] == 3
+    assert call.kwargs["refresh_token_hash"] == hash_token(result.refresh_token)
+    assert call.kwargs["refresh_token_expires_at"] == result.response.refresh_token_expires_at
+
+
+async def test_change_password_valid_issues_login_tokens(
+    service: AuthService, account_service: AsyncMock
+) -> None:
+    _with_password_check(account_service, PasswordChangeOutcome.PASSED)
+    before = datetime.now(UTC).replace(microsecond=0)
+
+    result = await service.change_password(_CURRENT_ACCOUNT, _password_change_request(), _CLIENT)
+
+    access = decode_access_token(result.response.access_token, _JWT_SECRET)
+    refresh = decode_refresh_token(result.refresh_token, _JWT_SECRET)
+    assert (access.user_key, refresh.user_key) == (_USER_KEY, _USER_KEY)
+    # 액세스 토큰에는 새 리프레시 토큰의 해시가 들어가 이전 토큰과 묶이지 않는다.
+    assert access.refresh_token_hash == hash_token(result.refresh_token)
+    expires_at = result.response.access_token_expires_at
+    assert expires_at == result.response.refresh_token_expires_at
+    assert before + timedelta(seconds=3600) <= expires_at
+    assert result.refresh_cookie_max_age == 3600
+    assert (result.response.name, result.response.account_type) == ("김담당", AccountType.USER)
+
+
+@pytest.mark.parametrize(
+    ("was_change_required", "reason"),
+    [(False, None), (True, AuditReason.REQUIRED_CHANGE)],
+)
+async def test_change_password_valid_records_credential_changed(
+    service: AuthService,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+    was_change_required: bool,
+    reason: AuditReason | None,
+) -> None:
+    _with_password_check(
+        account_service, PasswordChangeOutcome.PASSED, was_change_required=was_change_required
+    )
+
+    await service.change_password(_CURRENT_ACCOUNT, _password_change_request(), _CLIENT)
+
+    audit_service.record.assert_awaited_once_with(
+        AuditEntry(
+            action=AuditAction.CREDENTIAL_CHANGED,
+            actor=_USER_ACTOR,
+            target_type=AuditTargetType.ACCOUNT,
+            target_id="5",
+            reason=reason,
+            ip_address="203.0.113.7",
+            user_agent="Mozilla/5.0",
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("outcome", "error", "reason"),
+    [
+        (
+            PasswordChangeOutcome.WRONG_CREDENTIAL,
+            CurrentPasswordMismatchError,
+            AuditReason.WRONG_CREDENTIAL,
+        ),
+        (
+            PasswordChangeOutcome.CREDENTIAL_REUSED,
+            PasswordReusedError,
+            AuditReason.CREDENTIAL_REUSED,
+        ),
+    ],
+)
+async def test_change_password_failed_check_records_failure_and_raises(
+    service: AuthService,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+    login_lock_service: AsyncMock,
+    outcome: PasswordChangeOutcome,
+    error: type[Exception],
+    reason: AuditReason,
+) -> None:
+    _with_password_check(account_service, outcome, was_change_required=True)
+
+    with pytest.raises(error):
+        await service.change_password(_CURRENT_ACCOUNT, _password_change_request(), _CLIENT)
+
+    account_service.change_password.assert_not_awaited()
+    # 로그인한 본인의 실패라 로그인 잠금에는 세지 않는다.
+    login_lock_service.record_failure.assert_not_awaited()
+    audit_service.record.assert_awaited_once_with(
+        AuditEntry(
+            action=AuditAction.CREDENTIAL_CHANGE_FAILED,
+            actor=_USER_ACTOR,
+            target_type=AuditTargetType.ACCOUNT,
+            target_id="5",
+            reason=reason,
+            ip_address="203.0.113.7",
+            user_agent="Mozilla/5.0",
+        )
+    )
+
+
+async def test_change_password_history_count_setting_is_used(
+    account_service: AsyncMock, audit_service: AsyncMock, login_lock_service: AsyncMock
+) -> None:
+    settings = Settings(
+        database_url="mysql://unit:unit@127.0.0.1:1/unit",  # pragma: allowlist secret
+        jwt_secret=SecretStr(_JWT_SECRET),
+        password_history_count=5,
+    )
+    service = AuthService(account_service, audit_service, login_lock_service, settings)
+    _with_password_check(account_service, PasswordChangeOutcome.PASSED)
+
+    await service.change_password(_CURRENT_ACCOUNT, _password_change_request(), _CLIENT)
+
+    assert account_service.check_password_change.await_args.kwargs["history_count"] == 5
+    assert account_service.change_password.await_args.kwargs["history_count"] == 5

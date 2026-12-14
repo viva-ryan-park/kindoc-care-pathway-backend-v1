@@ -62,6 +62,27 @@ def test_decode_refresh_token_valid_token_returns_same_claims() -> None:
     assert claims.expires_at == expires_at
 
 
+def test_encode_refresh_token_same_claims_makes_different_tokens() -> None:
+    # 같은 초에 다시 로그인하거나 비밀번호를 바꿔도 이전 토큰과 달라야 이전 토큰을 막을 수 있다.
+    expires_at = _expires_in(3600)
+
+    first = _refresh_token(expires_at=expires_at)
+    second = _refresh_token(expires_at=expires_at)
+
+    assert first != second
+    assert hash_token(first) != hash_token(second)
+
+
+def test_decode_refresh_token_without_jti_returns_claims() -> None:
+    # jti 를 넣기 전에 발급한 토큰도 끝날 때까지 쓸 수 있다.
+    expires_at = _expires_in(3600)
+    token = jwt.encode({"user_key": _USER_KEY, "exp": expires_at}, _SECRET, algorithm="HS512")
+
+    claims = decode_refresh_token(token, _SECRET)
+
+    assert (claims.user_key, claims.expires_at) == (_USER_KEY, expires_at)
+
+
 def test_encode_access_token_does_not_contain_email() -> None:
     payload = jwt.decode(_access_token(), _SECRET, algorithms=["HS384"])
 

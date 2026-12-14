@@ -15,6 +15,9 @@ from app.accounts.schemas import (
     LoginAccount,
     LoginCheck,
     LoginCheckOutcome,
+    PasswordChangeCheck,
+    PasswordChangeOutcome,
+    PasswordUpdateData,
     SessionAccount,
 )
 from app.audit_logs.schemas import AuditActor, AuditEntry
@@ -30,11 +33,18 @@ class AccountService:
         self.audit_service = audit_service
 
     async def create_account(
-        self, request: AccountCreateRequest, actor: AuditActor, *, reason: str | None = None
+        self,
+        request: AccountCreateRequest,
+        actor: AuditActor,
+        *,
+        reason: str | None = None,
+        is_password_change_required: bool,
     ) -> AccountResponse:
         """계정을 만들고 감사 기록을 남긴다. 이메일이 이미 있으면 AccountEmailDuplicatedError.
 
         actor 는 만든 사람이다 (서버 명령이면 SYSTEM_ACTOR). 계정과 기록은 함께 저장된다.
+        is_password_change_required 는 기본값을 두지 않는다. 만드는 곳마다 처음 로그인할 때
+        비밀번호를 바꾸게 할지 정한다.
         """
         # bcrypt 는 CPU 를 오래 쓰므로 다른 스레드에서 돌려 다른 요청을 막지 않는다.
         password_hash = await asyncio.to_thread(hash_password, request.password)
@@ -48,6 +58,7 @@ class AccountService:
             account_type=request.account_type,
             center_id=request.center_id,
             is_active=True,
+            is_password_change_required=is_password_change_required,
         )
         try:
             async with in_transaction():
@@ -155,6 +166,71 @@ class AccountService:
     async def clear_refresh_token(self, account_id: int) -> None:
         """리프레시 토큰 해시와 만료 시각을 비운다. 그 로그인의 토큰을 더 쓸 수 없다."""
         await self.repository.clear_refresh_token(account_id)
+
+    async def check_password_change(
+        self, account_id: int, current_password: str, new_password: str, *, history_count: int
+    ) -> PasswordChangeCheck:
+        """현재 비밀번호 → 최근 비밀번호 순서로 확인하고 처음 걸린 것을 돌려준다.
+
+        history_count: 다시 쓰지 못하는 비밀번호 개수. 현재 비밀번호를 포함한다.
+        오류를 내지 않는다. 오류와 감사 기록은 비밀번호 변경을 맡은 쪽(auth)이 결과를 보고 한다.
+        새 비밀번호의 작성 규칙은 요청 스키마가 먼저 검사한다.
+        """
+        account = await self.repository.get_account(account_id)
+        if account is None:
+            raise AccountNotFoundError()
+        was_change_required = account.is_password_change_required
+        # bcrypt 는 CPU 를 오래 쓰므로 다른 스레드에서 돌려 다른 요청을 막지 않는다.
+        if not await asyncio.to_thread(verify_password, current_password, account.password_hash):
+            return PasswordChangeCheck(
+                outcome=PasswordChangeOutcome.WRONG_CREDENTIAL,
+                was_change_required=was_change_required,
+            )
+        previous_hashes = await self.repository.find_password_history_hashes(
+            account_id, limit=history_count - 1
+        )
+        for recent_hash in [account.password_hash, *previous_hashes]:
+            if await asyncio.to_thread(verify_password, new_password, recent_hash):
+                return PasswordChangeCheck(
+                    outcome=PasswordChangeOutcome.CREDENTIAL_REUSED,
+                    was_change_required=was_change_required,
+                )
+        return PasswordChangeCheck(
+            outcome=PasswordChangeOutcome.PASSED, was_change_required=was_change_required
+        )
+
+    async def change_password(
+        self,
+        account_id: int,
+        new_password: str,
+        *,
+        history_count: int,
+        refresh_token_hash: str,
+        refresh_token_expires_at: datetime,
+    ) -> None:
+        """비밀번호를 바꾸고, 바뀌기 전 비밀번호를 이력에 넣고, 새 리프레시 토큰을 넣는다.
+
+        확인(check_password_change)을 통과한 뒤 부른다. 부르는 쪽이 트랜잭션으로 감싼다.
+        이력은 현재 비밀번호를 뺀 history_count - 1 개만 남기고 오래된 것은 지운다.
+        비밀번호 변경 필요 여부는 거짓이 된다.
+        """
+        # bcrypt 는 CPU 를 오래 쓰므로 다른 스레드에서 돌려 다른 요청을 막지 않는다.
+        password_hash = await asyncio.to_thread(hash_password, new_password)
+        account = await self.repository.get_account(account_id)
+        if account is None:
+            raise AccountNotFoundError()
+        previous_count = history_count - 1
+        if previous_count > 0:
+            await self.repository.create_password_history(account_id, account.password_hash)
+        await self.repository.delete_old_password_histories(account_id, keep_count=previous_count)
+        await self.repository.update_password(
+            account_id,
+            PasswordUpdateData(
+                password_hash=password_hash,
+                refresh_token_hash=refresh_token_hash,
+                refresh_token_expires_at=refresh_token_expires_at,
+            ),
+        )
 
     async def get_account(self, account_id: int) -> AccountResponse:
         account = await self.repository.get_account(account_id)

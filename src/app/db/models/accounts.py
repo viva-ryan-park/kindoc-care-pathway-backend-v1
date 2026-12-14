@@ -27,6 +27,10 @@ class Account(Model, BaseMixin):
     center_id = fields.BigIntField(null=True, description="소속 센터 번호 (병원 담당자)")
     # 기본값을 두지 않는다. 계정을 만드는 코드가 반드시 값을 넣는다.
     is_active = fields.BooleanField(description="사용 여부. 거짓이면 로그인할 수 없다")
+    # 기본값을 두지 않는다. 계정을 만드는 코드가 반드시 값을 넣는다. 비밀번호를 바꾸면 거짓이 된다.
+    is_password_change_required = fields.BooleanField(
+        description="비밀번호 변경 필요 여부. 참이면 바꾸기 전까지 다른 기능을 쓸 수 없다"
+    )
     # 자동 갱신하지 않는다. 로그인, 로그인 뒤 요청 때만 넣는다.
     # 계정을 고치기만 해도 바뀌면 미사용 기간을 셀 수 없다.
     last_visit_at = fields.DatetimeField(null=True, description="마지막 접속 시각")
@@ -35,3 +39,25 @@ class Account(Model, BaseMixin):
 
     class Meta:
         table = "accounts"
+
+
+class PasswordHistory(Model, BaseMixin):
+    """계정의 이전 비밀번호 해시 (보안 점검표 PW-03).
+
+    최근에 쓴 비밀번호를 다시 쓰지 못하게 할 때 본다.
+
+    현재 비밀번호는 accounts.password_hash 에 있고, 여기에는 바뀌기 전 비밀번호만 넣는다.
+    비밀번호를 바꿀 때 오래된 행을 함께 지워 확인에 필요한 개수만 남긴다.
+    """
+
+    # 이력이 있는 계정은 지울 수 없다. 계정을 지우는 기능을 만들 때 이력 처리도 함께 정한다.
+    account: fields.ForeignKeyRelation[Account] = fields.ForeignKeyField(
+        "models.Account",
+        related_name="password_histories",
+        on_delete=fields.RESTRICT,
+        description="계정",
+    )
+    password_hash = fields.TextField(description="이전 비밀번호 해시")
+
+    class Meta:
+        table = "password_histories"

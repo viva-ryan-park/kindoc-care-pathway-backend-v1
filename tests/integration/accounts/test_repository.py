@@ -7,8 +7,8 @@ from fastapi import FastAPI
 from tortoise.exceptions import IntegrityError
 
 from app.accounts.repository import AccountRepository
-from app.accounts.schemas import AccountCreateData, AccountLoginRecord
-from app.db.models import Account
+from app.accounts.schemas import AccountCreateData, AccountLoginRecord, PasswordUpdateData
+from app.db.models import Account, PasswordHistory
 from app.enums.accounts import AccountType
 from tests.factories.accounts import PASSWORD_HASH, create_account
 
@@ -31,6 +31,7 @@ def _create_data(
         account_type=AccountType.USER,
         center_id=7,
         is_active=True,
+        is_password_change_required=True,
     )
 
 
@@ -50,6 +51,7 @@ async def test_create_account_valid_data_saves_all_fields(repository: AccountRep
         7,
     )
     assert saved.is_active is True
+    assert saved.is_password_change_required is True
     assert saved.refresh_token_hash == ""
     assert saved.refresh_token_expires_at is None
     assert saved.last_visit_at is None
@@ -231,3 +233,91 @@ async def test_get_account_known_id_returns_account(repository: AccountRepositor
 
 async def test_get_account_unknown_id_returns_none(repository: AccountRepository) -> None:
     assert await repository.get_account(999_999) is None
+
+
+async def test_update_password_saves_hash_and_token_and_clears_change_required(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account(is_password_change_required=True, refresh_token_hash="a" * 64)
+    # 만든 시각을 과거로 돌려 updated_at 이 바뀌는지 본다.
+    created_at = datetime(2026, 1, 1, tzinfo=UTC)
+    await Account.filter(id=account.id).update(updated_at=created_at)
+    expires_at = datetime(2026, 12, 14, 3, 0, tzinfo=UTC)
+
+    await repository.update_password(
+        account.id,
+        PasswordUpdateData(
+            password_hash="new-hash",  # pragma: allowlist secret
+            refresh_token_hash="b" * 64,
+            refresh_token_expires_at=expires_at,
+        ),
+    )
+
+    saved = await Account.get(id=account.id)
+    assert saved.password_hash == "new-hash"  # pragma: allowlist secret
+    assert saved.is_password_change_required is False
+    assert (saved.refresh_token_hash, saved.refresh_token_expires_at) == ("b" * 64, expires_at)
+    assert saved.updated_at > created_at
+
+
+async def test_find_password_history_hashes_returns_newest_first_up_to_limit(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account()
+    other = await create_account()
+    for password_hash in ("hash-1", "hash-2", "hash-3"):
+        await repository.create_password_history(account.id, password_hash)
+    await repository.create_password_history(other.id, "other-hash")
+
+    hashes = await repository.find_password_history_hashes(account.id, limit=2)
+
+    assert hashes == ["hash-3", "hash-2"]
+
+
+async def test_find_password_history_hashes_zero_limit_returns_empty(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account()
+    await repository.create_password_history(account.id, "hash-1")
+
+    assert await repository.find_password_history_hashes(account.id, limit=0) == []
+
+
+async def test_delete_old_password_histories_keeps_newest_of_account_only(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account()
+    other = await create_account()
+    for password_hash in ("hash-1", "hash-2", "hash-3"):
+        await repository.create_password_history(account.id, password_hash)
+    await repository.create_password_history(other.id, "other-hash")
+
+    await repository.delete_old_password_histories(account.id, keep_count=2)
+
+    remaining = await PasswordHistory.all().order_by("id")
+    assert [history.password_hash for history in remaining] == ["hash-2", "hash-3", "other-hash"]
+
+
+async def test_delete_old_password_histories_zero_keep_deletes_all_of_account(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account()
+    other = await create_account()
+    await repository.create_password_history(account.id, "hash-1")
+    await repository.create_password_history(other.id, "other-hash")
+
+    await repository.delete_old_password_histories(account.id, keep_count=0)
+
+    remaining = await PasswordHistory.all()
+    assert [history.password_hash for history in remaining] == ["other-hash"]
+
+
+async def test_delete_account_with_password_history_raises_integrity_error(
+    repository: AccountRepository,
+) -> None:
+    # 이력이 있는 계정은 지울 수 없다 (RESTRICT).
+    account = await create_account()
+    await repository.create_password_history(account.id, "hash-1")
+
+    with pytest.raises(IntegrityError):
+        await account.delete()

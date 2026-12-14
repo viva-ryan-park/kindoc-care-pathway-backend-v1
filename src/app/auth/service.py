@@ -1,9 +1,10 @@
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import NoReturn
 
 from tortoise.transactions import in_transaction
 
-from app.accounts.schemas import LoginCheckOutcome
+from app.accounts.schemas import LoginCheckOutcome, PasswordChangeOutcome
 from app.accounts.service import AccountService
 from app.audit_logs.schemas import ANONYMOUS_ACTOR, AuditActor, AuditEntry
 from app.audit_logs.service import AuditLogService
@@ -11,9 +12,11 @@ from app.auth.exceptions import (
     AccountLockedError,
     AccountStoppedError,
     AdminRequiredError,
+    CurrentPasswordMismatchError,
     DuplicateSessionError,
     LoginFailedError,
     LoginLockedError,
+    PasswordReusedError,
     RefreshAccountStoppedError,
     SessionExpiredError,
     SessionReplacedError,
@@ -26,6 +29,7 @@ from app.auth.schemas import (
     LoginRequest,
     LoginResponse,
     LoginResult,
+    PasswordChangeRequest,
     TokenRefreshResponse,
     TokenRefreshResult,
 )
@@ -111,27 +115,13 @@ class AuthService:
             )
             raise DuplicateSessionError()
 
-        # 토큰의 만료 시각(exp)은 초 단위라, 응답에 주는 시각과 맞도록 초 아래를 버린다.
-        logged_in_at = datetime.now(UTC).replace(microsecond=0)
-        expires_at = logged_in_at + timedelta(seconds=self.settings.login_token_seconds)
-        secret = self.settings.jwt_secret.get_secret_value()
-        refresh_token = encode_refresh_token(
-            user_key=account.user_key, expires_at=expires_at, secret=secret
-        )
-        refresh_token_hash = hash_token(refresh_token)
-        access_token = encode_access_token(
-            user_key=account.user_key,
-            refresh_token_hash=refresh_token_hash,
-            expires_at=expires_at,
-            secret=secret,
-        )
-
+        tokens = self._issue_login_tokens(account.user_key)
         async with in_transaction():
             await self.account_service.record_login(
                 account.id,
-                refresh_token_hash=refresh_token_hash,
-                refresh_token_expires_at=expires_at,
-                visited_at=logged_in_at,
+                refresh_token_hash=tokens.refresh_token_hash,
+                refresh_token_expires_at=tokens.expires_at,
+                visited_at=tokens.issued_at,
                 ip_address=client.ip_address,
                 user_agent=client.user_agent,
             )
@@ -151,18 +141,7 @@ class AuthService:
                 )
             )
 
-        response = LoginResponse(
-            access_token=access_token,
-            access_token_expires_at=expires_at,
-            refresh_token_expires_at=expires_at,
-            name=account.name,
-            account_type=account.account_type,
-        )
-        return LoginResult(
-            response=response,
-            refresh_token=refresh_token,
-            refresh_cookie_max_age=self.settings.login_token_seconds,
-        )
+        return self._login_result(tokens, account.name, account.account_type)
 
     async def refresh(self, refresh_token: str | None, client: ClientInfo) -> TokenRefreshResult:
         """쿠키의 리프레시 토큰으로 새 액세스·리프레시 토큰을 발급한다.
@@ -308,6 +287,116 @@ class AuthService:
                 )
             )
 
+    async def change_password(
+        self, account: CurrentAccount, request: PasswordChangeRequest, client: ClientInfo
+    ) -> LoginResult:
+        """현재 비밀번호를 확인하고 새 비밀번호로 바꾼 뒤 새 토큰을 발급한다 (로그인 응답 모양).
+
+        현재 → 최근 비밀번호 순서로 본다. 새 비밀번호의 작성 규칙은 요청 스키마가 먼저 본다.
+        - 현재 비밀번호가 틀리면 CurrentPasswordMismatchError. 로그인 잠금에는 세지 않는다
+        - 현재 또는 최근 비밀번호와 같으면 PasswordReusedError
+
+        리프레시 토큰이 바뀌어 이전 액세스·리프레시 토큰은 더 쓸 수 없다.
+        비밀번호, 이전 비밀번호 이력, 새 리프레시 토큰, 감사 기록은 함께 저장된다.
+        실패도 감사 기록을 남긴 뒤 오류를 낸다.
+        """
+        history_count = self.settings.password_history_count
+        check = await self.account_service.check_password_change(
+            account.id,
+            request.current_password,
+            request.new_password,
+            history_count=history_count,
+        )
+        if check.outcome is PasswordChangeOutcome.WRONG_CREDENTIAL:
+            await self._record_password_change(
+                AuditAction.CREDENTIAL_CHANGE_FAILED, AuditReason.WRONG_CREDENTIAL, account, client
+            )
+            raise CurrentPasswordMismatchError()
+        if check.outcome is PasswordChangeOutcome.CREDENTIAL_REUSED:
+            await self._record_password_change(
+                AuditAction.CREDENTIAL_CHANGE_FAILED, AuditReason.CREDENTIAL_REUSED, account, client
+            )
+            raise PasswordReusedError()
+
+        tokens = self._issue_login_tokens(account.user_key)
+        async with in_transaction():
+            await self.account_service.change_password(
+                account.id,
+                request.new_password,
+                history_count=history_count,
+                refresh_token_hash=tokens.refresh_token_hash,
+                refresh_token_expires_at=tokens.expires_at,
+            )
+            await self._record_password_change(
+                AuditAction.CREDENTIAL_CHANGED,
+                AuditReason.REQUIRED_CHANGE if check.was_change_required else None,
+                account,
+                client,
+            )
+        return self._login_result(tokens, account.name, account.account_type)
+
+    def _issue_login_tokens(self, user_key: str) -> _IssuedTokens:
+        """로그인 유효 시간으로 액세스·리프레시 토큰을 만든다. 두 토큰은 같은 시각에 끝난다."""
+        # 토큰의 만료 시각(exp)은 초 단위라, 응답에 주는 시각과 맞도록 초 아래를 버린다.
+        issued_at = datetime.now(UTC).replace(microsecond=0)
+        expires_at = issued_at + timedelta(seconds=self.settings.login_token_seconds)
+        secret = self.settings.jwt_secret.get_secret_value()
+        refresh_token = encode_refresh_token(
+            user_key=user_key, expires_at=expires_at, secret=secret
+        )
+        refresh_token_hash = hash_token(refresh_token)
+        access_token = encode_access_token(
+            user_key=user_key,
+            refresh_token_hash=refresh_token_hash,
+            expires_at=expires_at,
+            secret=secret,
+        )
+        return _IssuedTokens(
+            access_token=access_token,
+            refresh_token=refresh_token,
+            refresh_token_hash=refresh_token_hash,
+            issued_at=issued_at,
+            expires_at=expires_at,
+        )
+
+    def _login_result(
+        self, tokens: _IssuedTokens, name: str, account_type: AccountType
+    ) -> LoginResult:
+        response = LoginResponse(
+            access_token=tokens.access_token,
+            access_token_expires_at=tokens.expires_at,
+            refresh_token_expires_at=tokens.expires_at,
+            name=name,
+            account_type=account_type,
+        )
+        return LoginResult(
+            response=response,
+            refresh_token=tokens.refresh_token,
+            refresh_cookie_max_age=self.settings.login_token_seconds,
+        )
+
+    async def _record_password_change(
+        self,
+        action: AuditAction,
+        reason: AuditReason | None,
+        account: CurrentAccount,
+        client: ClientInfo,
+    ) -> None:
+        """비밀번호 변경 성공·실패를 남긴다. 한 사람과 대상 모두 로그인한 본인이다."""
+        await self.audit_service.record(
+            AuditEntry(
+                action=action,
+                actor=_account_actor(
+                    account.id, account.name, account.account_type, account.center_id
+                ),
+                target_type=AuditTargetType.ACCOUNT,
+                target_id=str(account.id),
+                reason=reason,
+                ip_address=client.ip_address,
+                user_agent=client.user_agent,
+            )
+        )
+
     async def _fail_login(
         self,
         outcome: LoginCheckOutcome,
@@ -381,6 +470,17 @@ class AuthService:
                 user_agent=client.user_agent,
             )
         )
+
+
+@dataclass(frozen=True)
+class _IssuedTokens:
+    """로그인·비밀번호 변경 때 새로 만든 토큰. 리프레시 토큰은 해시로만 계정에 남긴다."""
+
+    access_token: str
+    refresh_token: str
+    refresh_token_hash: str
+    issued_at: datetime
+    expires_at: datetime
 
 
 # 로그인 확인 결과 → 남길 사건, 이유, 낼 오류.

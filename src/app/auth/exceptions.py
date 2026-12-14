@@ -1,5 +1,6 @@
 from app.core.exceptions import (
     ApiError,
+    BadRequestError,
     BusinessRuleError,
     ConflictError,
     ForbiddenError,
@@ -117,3 +118,20 @@ class AdminRequiredError(ForbiddenError):
 
     code = "ADMIN_REQUIRED"
     message = "관리자 권한이 없습니다."
+
+
+class CurrentPasswordMismatchError(BadRequestError):
+    """비밀번호를 바꾸려는데 현재 비밀번호가 틀렸다.
+
+    로그인한 본인의 요청이라 로그인 잠금에는 세지 않는다.
+    """
+
+    code = "CURRENT_PASSWORD_MISMATCH"
+    message = "현재 비밀번호가 일치하지 않습니다."
+
+
+class PasswordReusedError(BusinessRuleError):
+    """새 비밀번호가 현재 또는 최근 비밀번호와 같다 (설정 password_history_count 개)."""
+
+    code = "PASSWORD_REUSED"
+    message = "최근에 사용한 비밀번호는 쓸 수 없습니다."

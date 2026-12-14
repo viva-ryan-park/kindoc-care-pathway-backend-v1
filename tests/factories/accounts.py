@@ -23,6 +23,7 @@ async def create_account(
     account_type: AccountType = AccountType.ADMIN,
     center_id: int | None = None,
     is_active: bool = True,
+    is_password_change_required: bool = False,
     refresh_token_hash: str = "",
     refresh_token_expires_at: datetime | None = None,
 ) -> Account:
@@ -35,6 +36,7 @@ async def create_account(
         account_type=account_type,
         center_id=center_id,
         is_active=is_active,
+        is_password_change_required=is_password_change_required,
         refresh_token_hash=refresh_token_hash,
         refresh_token_expires_at=refresh_token_expires_at,
     )
@@ -50,6 +52,7 @@ def build_account(
     account_type: AccountType = AccountType.ADMIN,
     center_id: int | None = None,
     is_active: bool = True,
+    is_password_change_required: bool = False,
     refresh_token_hash: str = "",
     refresh_token_expires_at: datetime | None = None,
 ) -> Account:
@@ -65,6 +68,7 @@ def build_account(
         account_type=account_type,
         center_id=center_id,
         is_active=is_active,
+        is_password_change_required=is_password_change_required,
         refresh_token_hash=refresh_token_hash,
         refresh_token_expires_at=refresh_token_expires_at,
         created_at=now,

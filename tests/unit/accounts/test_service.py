@@ -5,7 +5,9 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import bcrypt
 import pytest
+from pydantic import ValidationError
 from pytest_mock import MockerFixture
 from tortoise.exceptions import IntegrityError
 
@@ -17,6 +19,9 @@ from app.accounts.schemas import (
     AccountLoginRecord,
     LoginCheck,
     LoginCheckOutcome,
+    PasswordChangeCheck,
+    PasswordChangeOutcome,
+    PasswordUpdateData,
 )
 from app.accounts.service import AccountService
 from app.audit_logs.schemas import SYSTEM_ACTOR, AuditEntry
@@ -67,7 +72,7 @@ async def test_create_account_valid_request_saves_hashed_password_and_active(
 ) -> None:
     repository.create_account.return_value = build_account(id=5)
 
-    await service.create_account(_create_request(), SYSTEM_ACTOR)
+    await service.create_account(_create_request(), SYSTEM_ACTOR, is_password_change_required=False)
 
     data: AccountCreateData = repository.create_account.await_args.args[0]
     assert (data.email, data.name, data.phone_number) == (
@@ -77,6 +82,7 @@ async def test_create_account_valid_request_saves_hashed_password_and_active(
     )
     assert (data.account_type, data.center_id) == (AccountType.USER, 7)
     assert data.is_active is True
+    assert data.is_password_change_required is False
     assert data.password_hash != PASSWORD
     assert verify_password(PASSWORD, data.password_hash)
 
@@ -86,7 +92,9 @@ async def test_create_account_valid_request_returns_response_without_password(
 ) -> None:
     repository.create_account.return_value = build_account(id=5, email="kim@kindoc.care")
 
-    response = await service.create_account(_create_request(), SYSTEM_ACTOR)
+    response = await service.create_account(
+        _create_request(), SYSTEM_ACTOR, is_password_change_required=False
+    )
 
     assert (response.id, response.email) == (5, "kim@kindoc.care")
     assert "password_hash" not in response.model_dump()
@@ -98,7 +106,9 @@ async def test_create_account_duplicated_email_raises_duplicated_error(
     repository.create_account.side_effect = IntegrityError("Duplicate entry")
 
     with pytest.raises(AccountEmailDuplicatedError):
-        await service.create_account(_create_request(), SYSTEM_ACTOR)
+        await service.create_account(
+            _create_request(), SYSTEM_ACTOR, is_password_change_required=False
+        )
 
     audit_service.record.assert_not_awaited()
 
@@ -108,8 +118,8 @@ async def test_create_account_valid_request_saves_uuid_user_key_without_prefix(
 ) -> None:
     repository.create_account.return_value = build_account(id=5)
 
-    await service.create_account(_create_request(), SYSTEM_ACTOR)
-    await service.create_account(_create_request(), SYSTEM_ACTOR)
+    await service.create_account(_create_request(), SYSTEM_ACTOR, is_password_change_required=False)
+    await service.create_account(_create_request(), SYSTEM_ACTOR, is_password_change_required=False)
 
     first, second = (call.args[0].user_key for call in repository.create_account.await_args_list)
     # 접두어 없이 UUID 문자열 그대로다. UUID 가 아니면 UUID() 가 ValueError 를 낸다.
@@ -358,7 +368,12 @@ async def test_create_account_valid_request_records_account_created(
 ) -> None:
     repository.create_account.return_value = build_account(id=5)
 
-    await service.create_account(_create_request(), SYSTEM_ACTOR, reason=AuditReason.SERVER_COMMAND)
+    await service.create_account(
+        _create_request(),
+        SYSTEM_ACTOR,
+        reason=AuditReason.SERVER_COMMAND,
+        is_password_change_required=False,
+    )
 
     audit_service.record.assert_awaited_once_with(
         AuditEntry(
@@ -386,3 +401,172 @@ async def test_get_account_id_by_email_unknown_returns_none(
     repository.get_account_by_email.return_value = None
 
     assert await service.get_account_id_by_email("x@kindoc.care") is None
+
+
+async def test_create_account_change_required_saves_change_required(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.create_account.return_value = build_account(id=5)
+
+    await service.create_account(_create_request(), SYSTEM_ACTOR, is_password_change_required=True)
+
+    data: AccountCreateData = repository.create_account.await_args.args[0]
+    assert data.is_password_change_required is True
+
+
+@pytest.mark.parametrize(
+    "password",
+    [
+        "Short1!",  # 7자
+        "Abcdefgh1!" + "a" * 55,  # 65자
+        "abcdefgh!",  # 숫자 없음
+        "12345678!",  # 영문 없음
+        "Abcdefgh1",  # 특수문자 없음
+        "Abcdefg1! ",  # 공백
+        "Abcdefg1!한",  # 한글
+    ],
+)
+def test_account_create_request_password_breaking_rule_raises_validation_error(
+    password: str,
+) -> None:
+    with pytest.raises(ValidationError) as error:
+        AccountCreateRequest(
+            email="kim@kindoc.care",
+            password=password,
+            name="김담당",
+            account_type=AccountType.USER,
+        )
+
+    assert [item["loc"] for item in error.value.errors()] == [("password",)]
+
+
+# 최근 비밀번호 확인용. 테스트마다 bcrypt 비용을 낮춰(rounds=4) 해시를 만든다.
+_NEW_PASSWORD = "NewPassword2@"  # pragma: allowlist secret (테스트 전용 값)
+_OLD_PASSWORD = "OldPassword3#"  # pragma: allowlist secret (테스트 전용 값)
+
+
+def _hash(password: str) -> str:
+    return bcrypt.hashpw(password.encode(), bcrypt.gensalt(rounds=4)).decode()
+
+
+async def test_check_password_change_valid_passwords_returns_passed(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = build_account(id=5)
+    repository.find_password_history_hashes.return_value = [_hash(_OLD_PASSWORD)]
+
+    check = await service.check_password_change(5, PASSWORD, _NEW_PASSWORD, history_count=3)
+
+    assert check == PasswordChangeCheck(
+        outcome=PasswordChangeOutcome.PASSED, was_change_required=False
+    )
+    # 현재 비밀번호를 뺀 이전 비밀번호 2개만 본다.
+    repository.find_password_history_hashes.assert_awaited_once_with(5, limit=2)
+
+
+async def test_check_password_change_wrong_current_returns_wrong_credential(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = build_account(id=5, is_password_change_required=True)
+
+    check = await service.check_password_change(5, "Wrong1234!", _NEW_PASSWORD, history_count=3)
+
+    assert check == PasswordChangeCheck(
+        outcome=PasswordChangeOutcome.WRONG_CREDENTIAL, was_change_required=True
+    )
+    repository.find_password_history_hashes.assert_not_awaited()
+
+
+async def test_check_password_change_same_as_current_returns_reused(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = build_account(id=5)
+    repository.find_password_history_hashes.return_value = []
+
+    check = await service.check_password_change(5, PASSWORD, PASSWORD, history_count=3)
+
+    assert check.outcome is PasswordChangeOutcome.CREDENTIAL_REUSED
+
+
+async def test_check_password_change_same_as_previous_returns_reused(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = build_account(id=5, is_password_change_required=True)
+    repository.find_password_history_hashes.return_value = [
+        _hash("Another4$x"),
+        _hash(_NEW_PASSWORD),
+    ]
+
+    check = await service.check_password_change(5, PASSWORD, _NEW_PASSWORD, history_count=3)
+
+    assert check == PasswordChangeCheck(
+        outcome=PasswordChangeOutcome.CREDENTIAL_REUSED, was_change_required=True
+    )
+
+
+async def test_check_password_change_unknown_account_raises_not_found(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = None
+
+    with pytest.raises(AccountNotFoundError):
+        await service.check_password_change(5, PASSWORD, _NEW_PASSWORD, history_count=3)
+
+
+async def test_change_password_valid_saves_history_and_new_hash(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = build_account(id=5)
+    expires_at = datetime(2026, 12, 14, 3, 0, tzinfo=UTC)
+
+    await service.change_password(
+        5,
+        _NEW_PASSWORD,
+        history_count=3,
+        refresh_token_hash="b" * 64,
+        refresh_token_expires_at=expires_at,
+    )
+
+    # 바뀌기 전 비밀번호를 이력에 넣고, 현재를 뺀 2개만 남긴다.
+    old_hash = build_account().password_hash
+    repository.create_password_history.assert_awaited_once_with(5, old_hash)
+    repository.delete_old_password_histories.assert_awaited_once_with(5, keep_count=2)
+    account_id, data = repository.update_password.await_args.args
+    assert account_id == 5
+    assert isinstance(data, PasswordUpdateData)
+    assert (data.refresh_token_hash, data.refresh_token_expires_at) == ("b" * 64, expires_at)
+    assert verify_password(_NEW_PASSWORD, data.password_hash)
+
+
+async def test_change_password_history_count_one_keeps_no_history(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = build_account(id=5)
+
+    await service.change_password(
+        5,
+        _NEW_PASSWORD,
+        history_count=1,
+        refresh_token_hash="b" * 64,
+        refresh_token_expires_at=datetime(2026, 12, 14, 3, 0, tzinfo=UTC),
+    )
+
+    repository.create_password_history.assert_not_awaited()
+    repository.delete_old_password_histories.assert_awaited_once_with(5, keep_count=0)
+
+
+async def test_change_password_unknown_account_raises_not_found(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = None
+
+    with pytest.raises(AccountNotFoundError):
+        await service.change_password(
+            5,
+            _NEW_PASSWORD,
+            history_count=3,
+            refresh_token_hash="b" * 64,
+            refresh_token_expires_at=datetime(2026, 12, 14, 3, 0, tzinfo=UTC),
+        )
+
+    repository.update_password.assert_not_awaited()

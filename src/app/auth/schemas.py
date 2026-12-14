@@ -1,9 +1,10 @@
 from dataclasses import dataclass
 
-from pydantic import EmailStr, Field
+from pydantic import EmailStr, Field, field_validator
 
 from app.core.schemas import KstDatetime, RequestSchema, Schema
 from app.enums.accounts import AccountType
+from app.lib.passwords import RULE_DESCRIPTION, is_valid_password
 
 # 계정 테이블의 이메일 칸 길이와 같다.
 _EMAIL_MAX_LENGTH = 255
@@ -19,6 +20,21 @@ class LoginRequest(RequestSchema):
         "처음에는 거짓으로 보내고, DUPLICATE_SESSION 을 받은 뒤 "
         "사용자가 확인하면 참으로 다시 보낸다",
     )
+
+
+class PasswordChangeRequest(RequestSchema):
+    current_password: str = Field(description="현재 비밀번호")
+    new_password: str = Field(
+        description="새 비밀번호. 8~64자, 영문·숫자·특수문자 각 하나 이상. "
+        "현재 비밀번호와 최근에 쓴 비밀번호는 쓸 수 없다"
+    )
+
+    @field_validator("new_password")
+    @classmethod
+    def _check_password_rule(cls, value: str) -> str:
+        if not is_valid_password(value):
+            raise ValueError(RULE_DESCRIPTION)
+        return value
 
 
 class LoginResponse(Schema):

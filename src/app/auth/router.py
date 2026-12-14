@@ -9,6 +9,7 @@ from app.auth.schemas import (
     CurrentAccount,
     LoginRequest,
     LoginResponse,
+    PasswordChangeRequest,
     TokenRefreshResponse,
 )
 from app.auth.service import AuthService
@@ -96,6 +97,36 @@ async def logout(
     await service.logout(current_account, client)
     _delete_refresh_cookie(response, settings)
     return ok(None)
+
+
+@router.post(
+    "/password",
+    response_model=ApiResponse[LoginResponse],
+    status_code=status.HTTP_200_OK,
+    summary="비밀번호 변경",
+)
+async def change_password(
+    request: PasswordChangeRequest,
+    response: Response,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[AuthService, Depends(get_auth_service)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ApiResponse[LoginResponse]:
+    """로그인한 본인의 비밀번호를 바꾼다. 응답은 로그인과 같다.
+
+    새 리프레시 토큰은 Set-Cookie 로 준다.
+
+    바꾸면 갖고 있던 액세스·리프레시 토큰은 더 쓸 수 없다. 응답의 새 토큰을 쓴다.
+
+    - 400 VALIDATION_ERROR: 새 비밀번호가 작성 규칙(8~64자, 영문·숫자·특수문자 각 1개 이상)과 다름
+    - 400 CURRENT_PASSWORD_MISMATCH: 현재 비밀번호가 틀림
+    - 422 PASSWORD_REUSED: 새 비밀번호가 현재 또는 최근에 쓴 비밀번호와 같음
+    - 401 UNAUTHENTICATED: 액세스 토큰이 맞지 않음
+    """
+    result = await service.change_password(current_account, request, client)
+    _set_refresh_cookie(response, result.refresh_token, result.refresh_cookie_max_age, settings)
+    return ok(result.response)
 
 
 async def handle_refresh_cookie_cleared(_request: Request, error: Exception) -> Response:

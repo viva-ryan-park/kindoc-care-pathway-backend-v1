@@ -26,6 +26,7 @@ from app.core.exceptions import ApiError
 from app.db.config import build_tortoise_config
 from app.enums.accounts import AccountType
 from app.enums.audit_logs import AuditReason
+from app.lib.passwords import RULE_DESCRIPTION
 
 type PasswordReader = Callable[[str], str]
 
@@ -42,16 +43,27 @@ async def create_admin(email: str, name: str, read_password: PasswordReader = ge
         )
         service = AccountService(AccountRepository(), AuditLogService(AuditLogRepository()))
         account = await service.create_account(
-            request, SYSTEM_ACTOR, reason=AuditReason.SERVER_COMMAND
+            request,
+            SYSTEM_ACTOR,
+            reason=AuditReason.SERVER_COMMAND,
+            # 서버에서 직접 정한 비밀번호라 처음 로그인할 때 바꾸게 하지 않는다.
+            is_password_change_required=False,
         )
-    except ValidationError:
-        print("아이디(이메일) 또는 이름의 형식이 맞지 않습니다.", file=sys.stderr)
+    except ValidationError as error:
+        print(_validation_message(error), file=sys.stderr)
         return 1
     except ApiError as error:
         print(error.message, file=sys.stderr)
         return 1
     print(f"관리자 계정을 만들었습니다. 계정 번호: {account.id}")
     return 0
+
+
+def _validation_message(error: ValidationError) -> str:
+    """비밀번호 규칙을 어겼으면 규칙을, 아니면 아이디·이름 형식 안내를 돌려준다."""
+    if any(item["loc"] == ("password",) for item in error.errors()):
+        return RULE_DESCRIPTION
+    return "아이디(이메일) 또는 이름의 형식이 맞지 않습니다."
 
 
 async def _main(email: str, name: str) -> int:

@@ -28,6 +28,10 @@ class AuditAction(StrEnum):
     # 이름에 token 을 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
     REFRESH_FAILED = "REFRESH_FAILED"
     ACCOUNT_CREATED = "ACCOUNT_CREATED"
+    # 본인이 비밀번호를 바꿨다. 실패는 CREDENTIAL_CHANGE_FAILED.
+    # 이름에 password 를 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
+    CREDENTIAL_CHANGED = "CREDENTIAL_CHANGED"
+    CREDENTIAL_CHANGE_FAILED = "CREDENTIAL_CHANGE_FAILED"
 
 
 class AuditTargetType(StrEnum):
@@ -44,6 +48,7 @@ class AuditReason(StrEnum):
     # LOGIN_FAILED
     UNKNOWN_EMAIL = "UNKNOWN_EMAIL"
     # 이름에 password 를 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
+    # CREDENTIAL_CHANGE_FAILED 도 현재 비밀번호가 틀리면 WRONG_CREDENTIAL 을 쓴다.
     WRONG_CREDENTIAL = "WRONG_CREDENTIAL"
     # LOGIN_REJECTED (REFRESH_FAILED 도 ACCOUNT_STOPPED 를 쓴다)
     ACCOUNT_STOPPED = "ACCOUNT_STOPPED"
@@ -63,3 +68,7 @@ class AuditReason(StrEnum):
     SESSION_REPLACED = "SESSION_REPLACED"
     # ACCOUNT_CREATED: 서버에서 실행한 명령으로 만들었다
     SERVER_COMMAND = "SERVER_COMMAND"
+    # CREDENTIAL_CHANGED: 비밀번호 변경이 필요한 계정이 바꿨다
+    REQUIRED_CHANGE = "REQUIRED_CHANGE"
+    # CREDENTIAL_CHANGE_FAILED: 새 비밀번호가 현재 또는 최근 비밀번호와 같다
+    CREDENTIAL_REUSED = "CREDENTIAL_REUSED"
