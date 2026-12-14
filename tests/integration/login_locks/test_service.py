@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi import FastAPI
 
+from app.core.config import get_settings
 from app.db.models import LoginLock
 from app.enums.login_locks import LoginLockScope
 from app.login_locks.repository import LoginLockRepository
@@ -17,7 +18,8 @@ _OTHER_IP = "198.51.100.9"
 
 @pytest.fixture
 def service(app: FastAPI) -> LoginLockService:
-    return LoginLockService(LoginLockRepository())
+    # app fixture 가 테스트 설정을 넣어 둔다.
+    return LoginLockService(LoginLockRepository(), get_settings())
 
 
 async def test_record_failure_fifth_in_ten_minutes_locks_only_that_ip(

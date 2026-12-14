@@ -11,6 +11,8 @@ from app.auth.schemas import ClientInfo, CurrentAccount
 from app.auth.service import AuthService
 from app.core.config import Settings, get_settings
 from app.core.context import get_client_ip
+from app.login_locks.dependencies import get_login_lock_service
+from app.login_locks.service import LoginLockService
 
 # 헤더가 없을 때 FastAPI 기본 403 대신 우리 401(UNAUTHENTICATED)을 내려고 auto_error=False.
 _bearer = HTTPBearer(auto_error=False, description="로그인으로 받은 액세스 토큰")
@@ -19,9 +21,10 @@ _bearer = HTTPBearer(auto_error=False, description="로그인으로 받은 액�
 def get_auth_service(
     account_service: Annotated[AccountService, Depends(get_account_service)],
     audit_service: Annotated[AuditLogService, Depends(get_audit_log_service)],
+    login_lock_service: Annotated[LoginLockService, Depends(get_login_lock_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AuthService:
-    return AuthService(account_service, audit_service, settings)
+    return AuthService(account_service, audit_service, login_lock_service, settings)
 
 
 def get_client_info(request: Request) -> ClientInfo:

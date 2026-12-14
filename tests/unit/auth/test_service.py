@@ -13,10 +13,12 @@ from app.accounts.service import AccountService
 from app.audit_logs.schemas import ANONYMOUS_ACTOR, AuditActor, AuditEntry
 from app.audit_logs.service import AuditLogService
 from app.auth.exceptions import (
+    AccountLockedError,
     AccountStoppedError,
     AdminRequiredError,
     DuplicateSessionError,
     LoginFailedError,
+    LoginLockedError,
     RefreshAccountStoppedError,
     SessionExpiredError,
     SessionReplacedError,
@@ -28,6 +30,7 @@ from app.auth.service import AuthService
 from app.core.config import Settings
 from app.enums.accounts import AccountType
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditReason, AuditTargetType
+from app.enums.login_locks import LoginLockScope
 from app.lib.tokens import (
     decode_access_token,
     decode_refresh_token,
@@ -35,6 +38,8 @@ from app.lib.tokens import (
     encode_refresh_token,
     hash_token,
 )
+from app.login_locks.schemas import LoginLockState
+from app.login_locks.service import LoginLockService
 from tests.factories.accounts import PASSWORD, build_session_account
 
 _JWT_SECRET = "unit-test-only-jwt-secret-for-auth-service-" + "0" * 30  # pragma: allowlist secret
@@ -73,7 +78,17 @@ def _no_transaction(mocker: MockerFixture) -> None:
 
 
 @pytest.fixture
-def service(account_service: AsyncMock, audit_service: AsyncMock) -> AuthService:
+def login_lock_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(LoginLockService, instance=True)
+    mock.get_lock.return_value = None
+    mock.record_failure.return_value = None
+    return mock
+
+
+@pytest.fixture
+def service(
+    account_service: AsyncMock, audit_service: AsyncMock, login_lock_service: AsyncMock
+) -> AuthService:
     settings = Settings(
         database_url="mysql://unit:unit@127.0.0.1:1/unit",  # pragma: allowlist secret
         jwt_secret=SecretStr(_JWT_SECRET),
@@ -81,7 +96,7 @@ def service(account_service: AsyncMock, audit_service: AsyncMock) -> AuthService
         refreshed_access_token_seconds=10800,
         refreshed_refresh_token_seconds=7200,
     )
-    return AuthService(account_service, audit_service, settings)
+    return AuthService(account_service, audit_service, login_lock_service, settings)
 
 
 def _request(*, is_force: bool = False) -> LoginRequest:
@@ -625,3 +640,178 @@ async def test_refresh_known_account_failure_records_reason_with_target(
         await service.refresh(current, _CLIENT)
 
     audit_service.record.assert_awaited_once_with(_refresh_failure_entry(reason, "5"))
+
+
+_LOCKED_UNTIL = datetime(2026, 12, 14, 1, 30, tzinfo=UTC)
+_IP_LOCK = LoginLockState(
+    scope=LoginLockScope.EMAIL_AND_IP, locked_until=_LOCKED_UNTIL, retry_after_minutes=7
+)
+_EMAIL_LOCK = LoginLockState(
+    scope=LoginLockScope.EMAIL, locked_until=_LOCKED_UNTIL, retry_after_minutes=30
+)
+_CONSECUTIVE_LOCK = LoginLockState(
+    scope=LoginLockScope.CONSECUTIVE_FAILURES, locked_until=None, retry_after_minutes=None
+)
+
+
+def _recorded(audit_service: AsyncMock) -> list[AuditEntry]:
+    return [call.args[0] for call in audit_service.record.await_args_list]
+
+
+@pytest.mark.parametrize(
+    ("lock", "error", "reason"),
+    [
+        (_IP_LOCK, LoginLockedError, AuditReason.LOCKED),
+        (_EMAIL_LOCK, LoginLockedError, AuditReason.LOCKED),
+        (_CONSECUTIVE_LOCK, AccountLockedError, AuditReason.CONSECUTIVE_FAILURES),
+    ],
+)
+async def test_login_locked_email_rejects_without_checking_password(
+    service: AuthService,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+    login_lock_service: AsyncMock,
+    lock: LoginLockState,
+    error: type[Exception],
+    reason: AuditReason,
+) -> None:
+    login_lock_service.get_lock.return_value = lock
+    account_service.get_account_id_by_email.return_value = 5
+
+    with pytest.raises(error):
+        await service.login(_request(), _CLIENT)
+
+    login_lock_service.get_lock.assert_awaited_once_with("kim@kindoc.care", "203.0.113.7")
+    account_service.verify_login.assert_not_awaited()
+    login_lock_service.record_failure.assert_not_awaited()
+    audit_service.record.assert_awaited_once_with(
+        AuditEntry(
+            action=AuditAction.LOGIN_REJECTED,
+            actor=ANONYMOUS_ACTOR,
+            target_type=AuditTargetType.ACCOUNT,
+            target_id="5",
+            reason=reason,
+            login_email="kim@kindoc.care",
+            ip_address="203.0.113.7",
+            user_agent="Mozilla/5.0",
+        )
+    )
+
+
+async def test_login_locked_unknown_email_records_without_target(
+    service: AuthService,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+    login_lock_service: AsyncMock,
+) -> None:
+    login_lock_service.get_lock.return_value = _IP_LOCK
+    account_service.get_account_id_by_email.return_value = None
+
+    with pytest.raises(LoginLockedError) as caught:
+        await service.login(_request(), _CLIENT)
+
+    assert caught.value.details == [{"retry_after_minutes": 7}]
+    assert _recorded(audit_service)[0].target_id is None
+
+
+@pytest.mark.parametrize(
+    ("check", "account_id"),
+    [
+        (LoginCheck(outcome=LoginCheckOutcome.UNKNOWN_EMAIL), None),
+        (LoginCheck(outcome=LoginCheckOutcome.WRONG_CREDENTIAL, account_id=5), 5),
+    ],
+)
+async def test_login_failed_check_counts_failure_and_keeps_failures(
+    service: AuthService,
+    account_service: AsyncMock,
+    login_lock_service: AsyncMock,
+    check: LoginCheck,
+    account_id: int | None,
+) -> None:
+    account_service.verify_login.return_value = check
+
+    with pytest.raises(LoginFailedError):
+        await service.login(_request(), _CLIENT)
+
+    login_lock_service.record_failure.assert_awaited_once_with(
+        "kim@kindoc.care", account_id, "203.0.113.7"
+    )
+    login_lock_service.clear_failures.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("lock", "error", "reason", "locked_until"),
+    [
+        (_IP_LOCK, LoginLockedError, AuditReason.EMAIL_AND_IP, "2026-12-14T01:30:00+00:00"),
+        (_EMAIL_LOCK, LoginLockedError, AuditReason.EMAIL, "2026-12-14T01:30:00+00:00"),
+        (_CONSECUTIVE_LOCK, AccountLockedError, AuditReason.CONSECUTIVE_FAILURES, None),
+    ],
+)
+async def test_login_failure_reaching_limit_records_failure_and_lock(
+    service: AuthService,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+    login_lock_service: AsyncMock,
+    lock: LoginLockState,
+    error: type[Exception],
+    reason: AuditReason,
+    locked_until: str | None,
+) -> None:
+    account_service.verify_login.return_value = LoginCheck(
+        outcome=LoginCheckOutcome.WRONG_CREDENTIAL, account_id=5
+    )
+    login_lock_service.record_failure.return_value = lock
+
+    with pytest.raises(error):
+        await service.login(_request(), _CLIENT)
+
+    failed, locked = _recorded(audit_service)
+    assert (failed.action, failed.reason) == (
+        AuditAction.LOGIN_FAILED,
+        AuditReason.WRONG_CREDENTIAL,
+    )
+    assert locked == AuditEntry(
+        action=AuditAction.LOGIN_LOCKED,
+        actor=ANONYMOUS_ACTOR,
+        target_type=AuditTargetType.ACCOUNT,
+        target_id="5",
+        reason=reason,
+        after_value={"locked_until": locked_until},
+        login_email="kim@kindoc.care",
+        ip_address="203.0.113.7",
+        user_agent="Mozilla/5.0",
+    )
+
+
+async def test_login_valid_credentials_clears_failures(
+    service: AuthService, login_lock_service: AsyncMock
+) -> None:
+    await service.login(_request(), _CLIENT)
+
+    login_lock_service.clear_failures.assert_awaited_once_with("kim@kindoc.care")
+
+
+async def test_login_stopped_account_clears_failures(
+    service: AuthService, account_service: AsyncMock, login_lock_service: AsyncMock
+) -> None:
+    # 비밀번호는 맞았다.
+    account_service.verify_login.return_value = LoginCheck(
+        outcome=LoginCheckOutcome.STOPPED, account_id=5
+    )
+
+    with pytest.raises(AccountStoppedError):
+        await service.login(_request(), _CLIENT)
+
+    login_lock_service.record_failure.assert_not_awaited()
+    login_lock_service.clear_failures.assert_awaited_once_with("kim@kindoc.care")
+
+
+async def test_login_duplicate_session_clears_failures(
+    service: AuthService, account_service: AsyncMock, login_lock_service: AsyncMock
+) -> None:
+    _with_active_session(account_service)
+
+    with pytest.raises(DuplicateSessionError):
+        await service.login(_request(), _CLIENT)
+
+    login_lock_service.clear_failures.assert_awaited_once_with("kim@kindoc.care")

@@ -19,7 +19,10 @@ class AuditAction(StrEnum):
     # 없는 아이디이거나 비밀번호가 틀렸다.
     LOGIN_FAILED = "LOGIN_FAILED"
     # 비밀번호는 맞지만 사용 중지·중복 로그인으로 받지 않았다.
+    # 또는 잠긴 동안 들어와 비밀번호를 보지 않고 받지 않았다.
     LOGIN_REJECTED = "LOGIN_REJECTED"
+    # 로그인 실패가 쌓여 잠금이 걸렸다. 그 실패는 LOGIN_FAILED 로 따로 남는다.
+    LOGIN_LOCKED = "LOGIN_LOCKED"
     LOGOUT = "LOGOUT"
     # 토큰 갱신에 실패했다. 갱신 성공은 남기지 않는다.
     # 이름에 token 을 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
@@ -45,6 +48,13 @@ class AuditReason(StrEnum):
     # LOGIN_REJECTED (REFRESH_FAILED 도 ACCOUNT_STOPPED 를 쓴다)
     ACCOUNT_STOPPED = "ACCOUNT_STOPPED"
     DUPLICATE_SESSION = "DUPLICATE_SESSION"
+    # LOGIN_REJECTED: 시간이 지나면 풀리는 잠금에 걸려 있다
+    LOCKED = "LOCKED"
+    # LOGIN_LOCKED: 걸린 잠금 범위.
+    # LOGIN_REJECTED 도 관리자가 풀 때까지의 잠금이면 CONSECUTIVE_FAILURES 를 쓴다.
+    EMAIL_AND_IP = "EMAIL_AND_IP"
+    EMAIL = "EMAIL"
+    CONSECUTIVE_FAILURES = "CONSECUTIVE_FAILURES"
     # REFRESH_FAILED
     SESSION_EXPIRED = "SESSION_EXPIRED"
     # 갱신 오류 코드 INVALID_TOKEN 과 짝이다.

@@ -1,30 +1,21 @@
 """로그인 잠금 (보안 점검표 IA-07).
 
 실패 수는 입력한 이메일(소문자) 기준으로 센다. 없는 아이디도 똑같이 세고 똑같이 잠가
-계정이 있는지 드러나지 않게 한다. 규칙 세 가지:
+계정이 있는지 드러나지 않게 한다. 규칙 세 가지 (횟수·시간은 설정, 괄호는 기본값):
 
-- 같은 IP 에서 최근 10분 안에 5번 실패하면 그 IP 에서만 10분 잠근다.
-- IP 와 상관없이 최근 30분 안에 10번 실패하면 어디서든 30분 잠근다.
-- 비밀번호를 맞히지 않고 실패가 20번 쌓이면 관리자가 풀 때까지 잠근다.
-  30일이 지난 실패는 지우므로 "30일 안에 20번"이다.
+- 같은 IP 에서 최근 (10분) 안에 (5번) 실패하면 그 IP 에서만 (10분) 잠근다.
+- IP 와 상관없이 최근 (30분) 안에 (10번) 실패하면 어디서든 (30분) 잠근다.
+- 비밀번호를 맞히지 않고 실패가 (20번) 쌓이면 관리자가 풀 때까지 잠근다.
+  (30일)이 지난 실패는 지우므로 "(30일) 안에 (20번)"이다.
 """
 
 import math
 from datetime import UTC, datetime, timedelta
 
+from app.core.config import Settings
 from app.enums.login_locks import LoginLockScope
 from app.login_locks.repository import LoginLockRepository
 from app.login_locks.schemas import LoginFailureCreateData, LoginLockCreateData, LoginLockState
-
-IP_FAIL_LIMIT = 5
-IP_FAIL_WINDOW = timedelta(minutes=10)
-IP_LOCK_DURATION = timedelta(minutes=10)
-EMAIL_FAIL_LIMIT = 10
-EMAIL_FAIL_WINDOW = timedelta(minutes=30)
-EMAIL_LOCK_DURATION = timedelta(minutes=30)
-CONSECUTIVE_FAIL_LIMIT = 20
-# 실패 행을 남겨 두는 기간. 연속 실패는 이 안에서만 센다.
-FAILURE_RETENTION = timedelta(days=30)
 
 _UNKNOWN_IP = "unknown"
 
@@ -42,8 +33,9 @@ def _state(scope: LoginLockScope, locked_until: datetime | None, now: datetime) 
 
 
 class LoginLockService:
-    def __init__(self, repository: LoginLockRepository) -> None:
+    def __init__(self, repository: LoginLockRepository, settings: Settings) -> None:
         self.repository = repository
+        self.settings = settings
 
     async def get_lock(self, email: str, ip_address: str | None) -> LoginLockState | None:
         """지금 걸린 잠금. 없으면 None. 비밀번호를 확인하기 전에 부른다.
@@ -68,8 +60,10 @@ class LoginLockService:
         한 번에 여러 규칙에 닿으면 가장 넓은 잠금 하나만 건다.
         """
         email, ip_address = _normalize(email, ip_address)
+        settings = self.settings
         now = datetime.now(UTC)
-        await self.repository.delete_stale(failed_before=now - FAILURE_RETENTION, now=now)
+        retention = timedelta(days=settings.login_failure_retention_days)
+        await self.repository.delete_stale(failed_before=now - retention, now=now)
         await self.repository.create_failure(
             LoginFailureCreateData(
                 email=email, account_id=account_id, ip_address=ip_address, failed_at=now
@@ -77,7 +71,12 @@ class LoginLockService:
         )
 
         lock: LoginLockCreateData | None = None
-        if await self.repository.count_failures(email) >= CONSECUTIVE_FAIL_LIMIT:
+        email_window = timedelta(seconds=settings.login_lock_email_window_seconds)
+        ip_window = timedelta(seconds=settings.login_lock_ip_window_seconds)
+        if (
+            await self.repository.count_failures(email)
+            >= settings.login_lock_consecutive_fail_limit
+        ):
             lock = LoginLockCreateData(
                 email=email,
                 scope=LoginLockScope.CONSECUTIVE_FAILURES,
@@ -85,26 +84,26 @@ class LoginLockService:
                 locked_until=None,
             )
         elif (
-            await self.repository.count_failures(email, since=now - EMAIL_FAIL_WINDOW)
-            >= EMAIL_FAIL_LIMIT
+            await self.repository.count_failures(email, since=now - email_window)
+            >= settings.login_lock_email_fail_limit
         ):
             lock = LoginLockCreateData(
                 email=email,
                 scope=LoginLockScope.EMAIL,
                 ip_address=None,
-                locked_until=now + EMAIL_LOCK_DURATION,
+                locked_until=now + timedelta(seconds=settings.login_lock_email_lock_seconds),
             )
         elif (
             await self.repository.count_failures(
-                email, since=now - IP_FAIL_WINDOW, ip_address=ip_address
+                email, since=now - ip_window, ip_address=ip_address
             )
-            >= IP_FAIL_LIMIT
+            >= settings.login_lock_ip_fail_limit
         ):
             lock = LoginLockCreateData(
                 email=email,
                 scope=LoginLockScope.EMAIL_AND_IP,
                 ip_address=ip_address,
-                locked_until=now + IP_LOCK_DURATION,
+                locked_until=now + timedelta(seconds=settings.login_lock_ip_lock_seconds),
             )
         if lock is None:
             return None

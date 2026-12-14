@@ -4,8 +4,10 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import SecretStr
 from pytest_mock import MockerFixture
 
+from app.core.config import Settings
 from app.db.models import LoginLock
 from app.enums.login_locks import LoginLockScope
 from app.login_locks.repository import LoginLockRepository
@@ -20,9 +22,27 @@ def repository(mocker: MockerFixture) -> AsyncMock:
     return mock
 
 
+def _settings(**overrides: int) -> Settings:
+    settings = Settings(
+        database_url="mysql://unit:unit@127.0.0.1:1/unit",  # pragma: allowlist secret
+        jwt_secret=SecretStr(
+            "unit-test-only-jwt-secret-for-login-locks-" + "0" * 30
+        ),  # pragma: allowlist secret
+        login_lock_ip_fail_limit=5,
+        login_lock_ip_window_seconds=600,
+        login_lock_ip_lock_seconds=600,
+        login_lock_email_fail_limit=10,
+        login_lock_email_window_seconds=1800,
+        login_lock_email_lock_seconds=1800,
+        login_lock_consecutive_fail_limit=20,
+        login_failure_retention_days=30,
+    )
+    return settings.model_copy(update=overrides)
+
+
 @pytest.fixture
 def service(repository: AsyncMock) -> LoginLockService:
-    return LoginLockService(repository)
+    return LoginLockService(repository, _settings())
 
 
 def _counts(repository: AsyncMock, *, total: int, email: int, ip: int) -> None:
@@ -224,3 +244,17 @@ async def test_clear_failures_deletes_by_lowercase_email(
     await service.clear_failures("Kim@Kindoc.Care")
 
     repository.delete_failures.assert_awaited_once_with("kim@kindoc.care")
+
+
+async def test_record_failure_uses_limits_and_durations_from_settings(
+    repository: AsyncMock,
+) -> None:
+    service = LoginLockService(
+        repository, _settings(login_lock_ip_fail_limit=3, login_lock_ip_lock_seconds=300)
+    )
+    _counts(repository, total=3, email=3, ip=3)
+
+    result = await service.record_failure("kim@kindoc.care", 5, "203.0.113.7")
+
+    assert result is not None
+    assert (result.scope, result.retry_after_minutes) == (LoginLockScope.EMAIL_AND_IP, 5)

@@ -369,3 +369,20 @@ async def test_create_account_valid_request_records_account_created(
             reason=AuditReason.SERVER_COMMAND,
         )
     )
+
+
+async def test_get_account_id_by_email_existing_returns_id(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_by_email.return_value = build_account(id=5)
+
+    assert await service.get_account_id_by_email("kim@kindoc.care") == 5
+    repository.get_account_by_email.assert_awaited_once_with("kim@kindoc.care")
+
+
+async def test_get_account_id_by_email_unknown_returns_none(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_by_email.return_value = None
+
+    assert await service.get_account_id_by_email("x@kindoc.care") is None

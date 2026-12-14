@@ -67,6 +67,14 @@ class AccountService:
             raise AccountEmailDuplicatedError() from error
         return AccountResponse.model_validate(account)
 
+    async def get_account_id_by_email(self, email: str) -> int | None:
+        """이메일로 계정 번호만 찾는다. 없으면 None.
+
+        비밀번호를 보지 않은 사건(잠긴 동안 로그인)의 감사 기록 대상에 쓴다.
+        """
+        account = await self.repository.get_account_by_email(email)
+        return None if account is None else account.id
+
     async def verify_login(self, email: str, password: str) -> LoginCheck:
         """이메일 → 비밀번호 → 사용 여부 순서로 확인하고 처음 걸린 것을 돌려준다.
 

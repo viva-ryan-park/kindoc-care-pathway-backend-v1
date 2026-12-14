@@ -1,4 +1,10 @@
-from app.core.exceptions import ApiError, ConflictError, ForbiddenError, UnauthorizedError
+from app.core.exceptions import (
+    ApiError,
+    BusinessRuleError,
+    ConflictError,
+    ForbiddenError,
+    UnauthorizedError,
+)
 
 
 class LoginFailedError(UnauthorizedError):
@@ -13,6 +19,31 @@ class AccountStoppedError(ForbiddenError):
 
     code = "ACCOUNT_STOPPED"
     message = "사용이 중지된 계정입니다. 관리자에게 문의해 주세요."
+
+
+class LoginLockedError(BusinessRuleError):
+    """로그인 실패가 몰려 잠시 잠겼다. 풀릴 때까지 맞는 비밀번호도 거절한다.
+
+    IP별 잠금인지 아이디 잠금인지 알리지 않는다.
+    없는 아이디도 똑같이 잠겨 계정이 있는지 드러나지 않는다.
+    화면이 "N분 후 다시 시도" 로 안내할 수 있게 남은 분을 준다.
+    """
+
+    code = "LOGIN_LOCKED"
+    message = "로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요."
+
+    def __init__(self, retry_after_minutes: int) -> None:
+        super().__init__(details=[{"retry_after_minutes": retry_after_minutes}])
+
+
+class AccountLockedError(BusinessRuleError):
+    """로그인 실패가 쌓여 관리자가 풀 때까지 잠겼다. 맞는 비밀번호도 거절한다.
+
+    없는 아이디도 똑같이 잠겨 계정이 있는지 드러나지 않는다.
+    """
+
+    code = "ACCOUNT_LOCKED"
+    message = "로그인 실패가 반복되어 계정이 잠겼습니다. 관리자에게 문의해 주세요."
 
 
 class DuplicateSessionError(ConflictError):

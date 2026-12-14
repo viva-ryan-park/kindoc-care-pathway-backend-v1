@@ -8,10 +8,12 @@ from app.accounts.service import AccountService
 from app.audit_logs.schemas import ANONYMOUS_ACTOR, AuditActor, AuditEntry
 from app.audit_logs.service import AuditLogService
 from app.auth.exceptions import (
+    AccountLockedError,
     AccountStoppedError,
     AdminRequiredError,
     DuplicateSessionError,
     LoginFailedError,
+    LoginLockedError,
     RefreshAccountStoppedError,
     SessionExpiredError,
     SessionReplacedError,
@@ -28,9 +30,9 @@ from app.auth.schemas import (
     TokenRefreshResult,
 )
 from app.core.config import Settings
-from app.core.exceptions import ApiError
 from app.enums.accounts import AccountType
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditReason, AuditTargetType
+from app.enums.login_locks import LoginLockScope
 from app.lib.tokens import (
     InvalidTokenError,
     TokenExpiredError,
@@ -40,14 +42,21 @@ from app.lib.tokens import (
     encode_refresh_token,
     hash_token,
 )
+from app.login_locks.schemas import LoginLockState
+from app.login_locks.service import LoginLockService
 
 
 class AuthService:
     def __init__(
-        self, account_service: AccountService, audit_service: AuditLogService, settings: Settings
+        self,
+        account_service: AccountService,
+        audit_service: AuditLogService,
+        login_lock_service: LoginLockService,
+        settings: Settings,
     ) -> None:
         self.account_service = account_service
         self.audit_service = audit_service
+        self.login_lock_service = login_lock_service
         self.settings = settings
 
     async def login(self, request: LoginRequest, client: ClientInfo) -> LoginResult:
@@ -60,12 +69,38 @@ class AuthService:
         리프레시 토큰은 해시로만 계정에 남긴다. 액세스 토큰에는 그 해시를 넣어,
         다시 로그인하거나 로그아웃해 리프레시 토큰이 바뀌면 이전 액세스 토큰을 쓸 수 없게 한다.
 
+        잠금(login_locks)은 비밀번호를 보기 전에 확인하고, 잠겨 있으면 그대로 거절한다.
+        없는 아이디·틀린 비밀번호는 실패로 세고, 비밀번호가 맞으면 쌓인 실패를 지운다.
+        사용 중지·중복 로그인으로 거절돼도 비밀번호는 맞았으므로 실패를 지운다.
+
         성공·실패·거절 모두 감사 기록을 남긴다. 성공은 리프레시 토큰 저장과 함께 저장된다.
         """
+        lock = await self.login_lock_service.get_lock(request.email, client.ip_address)
+        if lock is not None:
+            account_id = await self.account_service.get_account_id_by_email(request.email)
+            await self._record_login_problem(
+                AuditAction.LOGIN_REJECTED,
+                _REJECTED_REASONS[lock.scope],
+                request,
+                client,
+                account_id,
+            )
+            raise _lock_error(lock)
+
         check = await self.account_service.verify_login(request.email, request.password)
+        if check.outcome in _FAILED_REASONS:
+            await self._fail_login(check.outcome, request, client, check.account_id)
+        await self.login_lock_service.clear_failures(request.email)
         account = check.account
         if account is None:
-            await self._reject_login(check.outcome, request, client, check.account_id)
+            await self._record_login_problem(
+                AuditAction.LOGIN_REJECTED,
+                AuditReason.ACCOUNT_STOPPED,
+                request,
+                client,
+                check.account_id,
+            )
+            raise AccountStoppedError()
         if account.has_active_session and not request.is_force:
             await self._record_login_problem(
                 AuditAction.LOGIN_REJECTED,
@@ -273,17 +308,38 @@ class AuthService:
                 )
             )
 
-    async def _reject_login(
+    async def _fail_login(
         self,
         outcome: LoginCheckOutcome,
         request: LoginRequest,
         client: ClientInfo,
         account_id: int | None,
     ) -> NoReturn:
-        """확인을 통과하지 못한 로그인을 남기고 오류를 낸다."""
-        action, reason, error = _LOGIN_PROBLEMS[outcome]
-        await self._record_login_problem(action, reason, request, client, account_id)
-        raise error()
+        """없는 아이디·틀린 비밀번호를 실패로 세고 남긴 뒤 오류를 낸다.
+
+        이번 실패로 잠금이 걸렸으면 그 잠금도 남기고, 이 요청부터 잠금 오류를 준다.
+        """
+        lock = await self.login_lock_service.record_failure(
+            request.email, account_id, client.ip_address
+        )
+        await self._record_login_problem(
+            AuditAction.LOGIN_FAILED, _FAILED_REASONS[outcome], request, client, account_id
+        )
+        if lock is None:
+            raise LoginFailedError()
+        await self._record_login_problem(
+            AuditAction.LOGIN_LOCKED,
+            _LOCKED_REASONS[lock.scope],
+            request,
+            client,
+            account_id,
+            after_value={
+                "locked_until": None
+                if lock.locked_until is None
+                else lock.locked_until.isoformat(timespec="seconds")
+            },
+        )
+        raise _lock_error(lock)
 
     async def _record_login_problem(
         self,
@@ -292,8 +348,10 @@ class AuthService:
         request: LoginRequest,
         client: ClientInfo,
         account_id: int | None,
+        *,
+        after_value: dict[str, str | None] | None = None,
     ) -> None:
-        """로그인 실패·거절을 남긴다. 계정 주인인지 알 수 없어 한 사람은 ANONYMOUS 다."""
+        """로그인 실패·거절·잠금을 남긴다. 계정 주인인지 알 수 없어 한 사람은 ANONYMOUS 다."""
         await self.audit_service.record(
             AuditEntry(
                 action=action,
@@ -301,6 +359,7 @@ class AuthService:
                 target_type=AuditTargetType.ACCOUNT,
                 target_id=_target_id(account_id),
                 reason=reason,
+                after_value=after_value,
                 login_email=request.email,
                 ip_address=client.ip_address,
                 user_agent=client.user_agent,
@@ -326,23 +385,30 @@ class AuthService:
 
 # 로그인 확인 결과 → 남길 사건, 이유, 낼 오류.
 # 없는 아이디와 틀린 비밀번호는 같은 오류로 알려 계정이 있는지 드러나지 않게 한다.
-_LOGIN_PROBLEMS: dict[LoginCheckOutcome, tuple[AuditAction, AuditReason, type[ApiError]]] = {
-    LoginCheckOutcome.UNKNOWN_EMAIL: (
-        AuditAction.LOGIN_FAILED,
-        AuditReason.UNKNOWN_EMAIL,
-        LoginFailedError,
-    ),
-    LoginCheckOutcome.WRONG_CREDENTIAL: (
-        AuditAction.LOGIN_FAILED,
-        AuditReason.WRONG_CREDENTIAL,
-        LoginFailedError,
-    ),
-    LoginCheckOutcome.STOPPED: (
-        AuditAction.LOGIN_REJECTED,
-        AuditReason.ACCOUNT_STOPPED,
-        AccountStoppedError,
-    ),
+_FAILED_REASONS: dict[LoginCheckOutcome, AuditReason] = {
+    LoginCheckOutcome.UNKNOWN_EMAIL: AuditReason.UNKNOWN_EMAIL,
+    LoginCheckOutcome.WRONG_CREDENTIAL: AuditReason.WRONG_CREDENTIAL,
 }
+
+# 잠금이 걸릴 때 남기는 이유: 걸린 범위
+_LOCKED_REASONS: dict[LoginLockScope, AuditReason] = {
+    LoginLockScope.EMAIL_AND_IP: AuditReason.EMAIL_AND_IP,
+    LoginLockScope.EMAIL: AuditReason.EMAIL,
+    LoginLockScope.CONSECUTIVE_FAILURES: AuditReason.CONSECUTIVE_FAILURES,
+}
+
+# 잠긴 동안 거절할 때 남기는 이유: 시간이 지나면 풀리는지, 관리자가 풀어야 하는지
+_REJECTED_REASONS: dict[LoginLockScope, AuditReason] = {
+    LoginLockScope.EMAIL_AND_IP: AuditReason.LOCKED,
+    LoginLockScope.EMAIL: AuditReason.LOCKED,
+    LoginLockScope.CONSECUTIVE_FAILURES: AuditReason.CONSECUTIVE_FAILURES,
+}
+
+
+def _lock_error(lock: LoginLockState) -> LoginLockedError | AccountLockedError:
+    if lock.retry_after_minutes is None:
+        return AccountLockedError()
+    return LoginLockedError(lock.retry_after_minutes)
 
 
 def _account_actor(

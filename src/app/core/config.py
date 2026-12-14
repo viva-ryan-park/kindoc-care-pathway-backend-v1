@@ -34,6 +34,19 @@ class Settings(BaseSettings):
     login_token_seconds: int = Field(default=3600, ge=1)
     refreshed_access_token_seconds: int = Field(default=10800, ge=1)
     refreshed_refresh_token_seconds: int = Field(default=10800, ge=1)
+    # 로그인 잠금 (보안 준수 기준 LG-02, 값은 같은 문서 §3 의 잠정값).
+    # 같은 IP 에서 10분 안에 5번 실패하면 그 IP 에서 10분 잠근다.
+    login_lock_ip_fail_limit: int = Field(default=5, ge=1)
+    login_lock_ip_window_seconds: int = Field(default=600, ge=1)
+    login_lock_ip_lock_seconds: int = Field(default=600, ge=1)
+    # IP 와 상관없이 30분 안에 10번 실패하면 어디서든 30분 잠근다.
+    login_lock_email_fail_limit: int = Field(default=10, ge=1)
+    login_lock_email_window_seconds: int = Field(default=1800, ge=1)
+    login_lock_email_lock_seconds: int = Field(default=1800, ge=1)
+    # 비밀번호를 맞히지 않고 20번 실패하면 관리자가 풀 때까지 잠근다.
+    login_lock_consecutive_fail_limit: int = Field(default=20, ge=1)
+    # 실패 기록을 남겨 두는 날수. 연속 실패는 이 안에서만 센다. 위 두 시간 창보다 길어야 한다.
+    login_failure_retention_days: int = Field(default=30, ge=1)
     # 리프레시 토큰 쿠키에 Secure 를 붙인다.
     # 로컬은 http 라 Secure 쿠키가 저장되지 않아 로컬에서만 끈다.
     refresh_cookie_secure: bool = True
