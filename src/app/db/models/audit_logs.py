@@ -26,7 +26,8 @@ class AuditLog(Model, BaseMixin):
     # 이름이 나중에 바뀌어도 그때의 이름을 남긴다.
     actor_name = fields.CharField(max_length=30, null=True, description="한 사람의 당시 이름")
     actor_type = fields.CharEnumField(AuditActorType, max_length=20, description="한 사람의 유형")
-    # 센터 테이블을 만들 때 외래키로 연결한다.
+    # 외래키를 걸지 않는다. 그때의 센터 번호를 사본으로 남긴다 (actor_name 과 같다).
+    # 센터를 지워도 번호는 기록에 남고, 기록이 센터 삭제를 막지 않는다.
     center_id = fields.BigIntField(null=True, description="한 사람의 소속 센터 번호")
     action = fields.CharEnumField(AuditAction, max_length=50, description="한 일")
     target_type = fields.CharEnumField(AuditTargetType, max_length=30, description="대상 종류")
