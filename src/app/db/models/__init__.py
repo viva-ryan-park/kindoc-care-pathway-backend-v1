@@ -6,6 +6,16 @@ Tortoise 는 이 패키지(app.db.models) 하나만 등록한다 (db/config.py).
 
 from app.db.models.accounts import Account, PasswordHistory
 from app.db.models.audit_logs import AuditLog
+from app.db.models.checkup_centers import CenterGroup, CheckupCenter, HospitalCategory
 from app.db.models.login_locks import LoginFailure, LoginLock
 
-__all__ = ["Account", "AuditLog", "LoginFailure", "LoginLock", "PasswordHistory"]
+__all__ = [
+    "Account",
+    "AuditLog",
+    "CenterGroup",
+    "CheckupCenter",
+    "HospitalCategory",
+    "LoginFailure",
+    "LoginLock",
+    "PasswordHistory",
+]

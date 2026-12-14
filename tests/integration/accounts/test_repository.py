@@ -11,6 +11,7 @@ from app.accounts.schemas import AccountCreateData, AccountLoginRecord, Password
 from app.db.models import Account, PasswordHistory
 from app.enums.accounts import AccountType
 from tests.factories.accounts import PASSWORD_HASH, create_account
+from tests.factories.checkup_centers import create_checkup_center
 
 
 @pytest.fixture
@@ -20,7 +21,9 @@ def repository(app: FastAPI) -> AccountRepository:
 
 
 def _create_data(
-    email: str, user_key: str = "0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f"
+    email: str,
+    user_key: str = "0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f",
+    center_id: int | None = None,
 ) -> AccountCreateData:
     return AccountCreateData(
         user_key=user_key,
@@ -29,14 +32,16 @@ def _create_data(
         name="김담당",
         phone_number="010-1234-5678",
         account_type=AccountType.USER,
-        center_id=7,
+        center_id=center_id,
         is_active=True,
         is_password_change_required=True,
     )
 
 
 async def test_create_account_valid_data_saves_all_fields(repository: AccountRepository) -> None:
-    account = await repository.create_account(_create_data("kim@kindoc.care"))
+    center = await create_checkup_center()
+
+    account = await repository.create_account(_create_data("kim@kindoc.care", center_id=center.id))
 
     saved = await Account.get(id=account.id)
     assert saved.user_key == "0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f"
@@ -48,7 +53,7 @@ async def test_create_account_valid_data_saves_all_fields(repository: AccountRep
     assert (saved.phone_number, saved.account_type, saved.center_id) == (
         "010-1234-5678",
         AccountType.USER,
-        7,
+        center.id,
     )
     assert saved.is_active is True
     assert saved.is_password_change_required is True
@@ -321,3 +326,20 @@ async def test_delete_account_with_password_history_raises_integrity_error(
 
     with pytest.raises(IntegrityError):
         await account.delete()
+
+
+async def test_create_account_unknown_center_raises_integrity_error(
+    repository: AccountRepository,
+) -> None:
+    # 계정의 소속 센터는 외래키다 (0009 마이그레이션).
+    with pytest.raises(IntegrityError):
+        await repository.create_account(_create_data("kim@kindoc.care", center_id=999_999))
+
+
+async def test_delete_center_with_account_raises_integrity_error() -> None:
+    # 담당자가 있는 센터는 지울 수 없다 (RESTRICT).
+    center = await create_checkup_center()
+    await create_account(account_type=AccountType.USER, center_id=center.id)
+
+    with pytest.raises(IntegrityError):
+        await center.delete()

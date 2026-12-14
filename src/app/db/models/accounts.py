@@ -2,6 +2,7 @@ from tortoise import fields
 from tortoise.models import Model
 
 from app.db.base import BaseMixin
+from app.db.models.checkup_centers import CheckupCenter
 from app.enums.accounts import AccountType
 
 
@@ -23,8 +24,15 @@ class Account(Model, BaseMixin):
     name = fields.CharField(max_length=30, description="이름")
     phone_number = fields.CharField(max_length=100, default="", description="전화번호")
     account_type = fields.CharEnumField(AccountType, max_length=20, description="계정 유형")
-    # 센터 테이블을 만들 때 외래키로 연결한다. 관리자는 소속 센터가 없다.
-    center_id = fields.BigIntField(null=True, description="소속 센터 번호 (병원 담당자)")
+    # 관리자는 소속 센터가 없다. 담당자가 있는 센터는 지울 수 없다.
+    center: fields.ForeignKeyNullableRelation[CheckupCenter] = fields.ForeignKeyField(
+        "models.CheckupCenter",
+        related_name="accounts",
+        null=True,
+        on_delete=fields.RESTRICT,
+        description="소속 센터 (병원 담당자)",
+    )
+    center_id: int | None
     # 기본값을 두지 않는다. 계정을 만드는 코드가 반드시 값을 넣는다.
     is_active = fields.BooleanField(description="사용 여부. 거짓이면 로그인할 수 없다")
     # 기본값을 두지 않는다. 계정을 만드는 코드가 반드시 값을 넣는다. 비밀번호를 바꾸면 거짓이 된다.

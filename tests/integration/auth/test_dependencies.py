@@ -21,6 +21,7 @@ from app.auth.schemas import CurrentAccount
 from app.db.models import Account, AuditLog
 from app.enums.accounts import AccountType
 from tests.factories.accounts import PASSWORD, create_account
+from tests.factories.checkup_centers import create_checkup_center
 
 _ACCOUNT_URL = "/test-only/current-account"
 _ADMIN_URL = "/test-only/current-admin"
@@ -72,7 +73,9 @@ async def test_current_account_valid_token_returns_account_and_records_visit(
     client: AsyncClient,
 ) -> None:
     account = await create_account(
-        email="kim@kindoc.care", account_type=AccountType.USER, center_id=7
+        email="kim@kindoc.care",
+        account_type=AccountType.USER,
+        center_id=(await create_checkup_center()).id,
     )
     access_token, _ = await _login(client)
     before = datetime.now(UTC)
@@ -89,7 +92,7 @@ async def test_current_account_valid_token_returns_account_and_records_visit(
         "user_key": account.user_key,
         "name": "홍길동",
         "account_type": "USER",
-        "center_id": 7,
+        "center_id": account.center_id,
         "is_password_change_required": False,
     }
     saved = await Account.get(id=account.id)
@@ -145,7 +148,11 @@ async def test_current_account_stopped_account_returns_401_unauthenticated(
 async def test_current_admin_hospital_account_returns_403_admin_required(
     client: AsyncClient,
 ) -> None:
-    await create_account(email="kim@kindoc.care", account_type=AccountType.USER, center_id=7)
+    await create_account(
+        email="kim@kindoc.care",
+        account_type=AccountType.USER,
+        center_id=(await create_checkup_center()).id,
+    )
     access_token, _ = await _login(client)
 
     response = await client.get(_ADMIN_URL, headers=_bearer(access_token))
@@ -169,7 +176,9 @@ async def test_current_admin_ended_session_returns_401_before_admin_check(
 ) -> None:
     # 끝난 로그인의 토큰이면 관리자 여부를 보기 전에 401 이다.
     account = await create_account(
-        email="kim@kindoc.care", account_type=AccountType.USER, center_id=7
+        email="kim@kindoc.care",
+        account_type=AccountType.USER,
+        center_id=(await create_checkup_center()).id,
     )
     access_token, _ = await _login(client)
     await Account.filter(id=account.id).update(refresh_token_hash="")
@@ -189,7 +198,7 @@ async def test_current_account_change_required_returns_403_without_log(
     await create_account(
         email="kim@kindoc.care",
         account_type=account_type,
-        center_id=None if account_type == AccountType.ADMIN else 7,
+        center_id=None if account_type == AccountType.ADMIN else (await create_checkup_center()).id,
         is_password_change_required=True,
     )
     access_token, _ = await _login(client)

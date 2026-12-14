@@ -7,6 +7,7 @@ from httpx import AsyncClient
 from app.db.models import Account
 from app.enums.accounts import AccountType
 from tests.factories.accounts import PASSWORD, create_account
+from tests.factories.checkup_centers import create_checkup_center
 
 _ME_URL = "/api/v1/accounts/me"
 
@@ -23,7 +24,9 @@ def _bearer(access_token: str) -> dict[str, str]:
 
 async def test_get_my_account_valid_token_returns_my_account(client: AsyncClient) -> None:
     account = await create_account(
-        email="kim@kindoc.care", account_type=AccountType.USER, center_id=7
+        email="kim@kindoc.care",
+        account_type=AccountType.USER,
+        center_id=(await create_checkup_center()).id,
     )
     await create_account(email="lee@kindoc.care")
     access_token = await _login(client, "kim@kindoc.care")
@@ -40,7 +43,7 @@ async def test_get_my_account_valid_token_returns_my_account(client: AsyncClient
         "email": "kim@kindoc.care",
         "name": "홍길동",
         "account_type": "USER",
-        "center_id": 7,
+        "center_id": account.center_id,
         "is_active": True,
         "is_password_change_required": False,
     }

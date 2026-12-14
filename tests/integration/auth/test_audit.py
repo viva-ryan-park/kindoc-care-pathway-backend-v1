@@ -12,6 +12,7 @@ from app.db.models import Account, AuditLog
 from app.enums.accounts import AccountType
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
 from tests.factories.accounts import PASSWORD, create_account
+from tests.factories.checkup_centers import create_checkup_center
 
 _LOGIN_URL = "/api/v1/auth/login"
 _HEADERS = {"X-Forwarded-For": "198.51.100.9", "User-Agent": "Chrome/1"}
@@ -34,7 +35,9 @@ async def _logs(action: AuditAction) -> list[AuditLog]:
 
 async def test_login_success_saves_log_by_account(client: AsyncClient) -> None:
     account = await create_account(
-        email="kim@kindoc.care", account_type=AccountType.USER, center_id=7
+        email="kim@kindoc.care",
+        account_type=AccountType.USER,
+        center_id=(await create_checkup_center()).id,
     )
 
     await _login(client)
@@ -44,7 +47,7 @@ async def test_login_success_saves_log_by_account(client: AsyncClient) -> None:
         account.id,
         "홍길동",
         AuditActorType.USER,
-        7,
+        account.center_id,
     )
     assert (log.target_type, log.target_id, log.reason) == (
         AuditTargetType.ACCOUNT,
