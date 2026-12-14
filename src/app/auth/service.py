@@ -6,7 +6,7 @@ from tortoise.transactions import in_transaction
 
 from app.accounts.schemas import LoginCheckOutcome, PasswordChangeOutcome
 from app.accounts.service import AccountService
-from app.audit_logs.schemas import ANONYMOUS_ACTOR, AuditActor, AuditEntry
+from app.audit_logs.schemas import ANONYMOUS_ACTOR, AuditEntry, account_actor
 from app.audit_logs.service import AuditLogService
 from app.auth.exceptions import (
     AccountInactiveError,
@@ -39,7 +39,7 @@ from app.auth.schemas import (
 from app.core.config import Settings
 from app.core.exceptions import ApiError
 from app.enums.accounts import AccountType
-from app.enums.audit_logs import AuditAction, AuditActorType, AuditReason, AuditTargetType
+from app.enums.audit_logs import AuditAction, AuditReason, AuditTargetType
 from app.enums.login_locks import LoginLockScope
 from app.lib.tokens import (
     InvalidTokenError,
@@ -132,9 +132,7 @@ class AuthService:
             await self.audit_service.record(
                 AuditEntry(
                     action=AuditAction.LOGIN_SUCCEEDED,
-                    actor=_account_actor(
-                        account.id, account.name, account.account_type, account.center_id
-                    ),
+                    actor=account_actor(account),
                     target_type=AuditTargetType.ACCOUNT,
                     target_id=str(account.id),
                     # is_force 로 이전 로그인을 끝내고 들어왔다.
@@ -301,9 +299,7 @@ class AuthService:
             await self.audit_service.record(
                 AuditEntry(
                     action=AuditAction.LOGOUT,
-                    actor=_account_actor(
-                        account.id, account.name, account.account_type, account.center_id
-                    ),
+                    actor=account_actor(account),
                     target_type=AuditTargetType.ACCOUNT,
                     target_id=str(account.id),
                     ip_address=client.ip_address,
@@ -418,9 +414,7 @@ class AuthService:
         await self.audit_service.record(
             AuditEntry(
                 action=action,
-                actor=_account_actor(
-                    account.id, account.name, account.account_type, account.center_id
-                ),
+                actor=account_actor(account),
                 target_type=AuditTargetType.ACCOUNT,
                 target_id=str(account.id),
                 reason=reason,
@@ -547,14 +541,6 @@ def _lock_error(lock: LoginLockState) -> LoginLockedError | AccountLockedError:
     if lock.retry_after_minutes is None:
         return AccountLockedError()
     return LoginLockedError(lock.retry_after_minutes)
-
-
-def _account_actor(
-    account_id: int, name: str, account_type: AccountType, center_id: int | None
-) -> AuditActor:
-    """본인 확인이 끝난 계정이 한 사람일 때."""
-    actor_type = AuditActorType.ADMIN if account_type == AccountType.ADMIN else AuditActorType.USER
-    return AuditActor(account_id=account_id, name=name, actor_type=actor_type, center_id=center_id)
 
 
 def _target_id(account_id: int | None) -> str | None:

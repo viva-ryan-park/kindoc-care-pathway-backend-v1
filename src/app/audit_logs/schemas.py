@@ -1,6 +1,7 @@
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
+from app.enums.accounts import AccountType
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
 
 
@@ -20,6 +21,33 @@ ANONYMOUS_ACTOR = AuditActor(
 SYSTEM_ACTOR = AuditActor(
     account_id=None, name=None, actor_type=AuditActorType.SYSTEM, center_id=None
 )
+
+
+class AuditableAccount(Protocol):
+    """한 사람으로 남길 수 있는 계정의 모양. 이 값들을 가진 스키마면 그대로 넘긴다.
+
+    다른 도메인의 스키마(auth 의 CurrentAccount, accounts 의 LoginAccount)를
+    import 하지 않으려고 모양만 정한다.
+    """
+
+    @property
+    def id(self) -> int: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def account_type(self) -> AccountType: ...
+    @property
+    def center_id(self) -> int | None: ...
+
+
+def account_actor(account: AuditableAccount) -> AuditActor:
+    """본인 확인이 끝난 계정이 한 사람일 때. 관리자면 ADMIN, 병원 담당자면 USER 다."""
+    actor_type = (
+        AuditActorType.ADMIN if account.account_type == AccountType.ADMIN else AuditActorType.USER
+    )
+    return AuditActor(
+        account_id=account.id, name=account.name, actor_type=actor_type, center_id=account.center_id
+    )
 
 
 @dataclass(frozen=True)
