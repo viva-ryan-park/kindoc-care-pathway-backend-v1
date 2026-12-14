@@ -73,7 +73,8 @@ async def refresh(
 
     - 401 SESSION_EXPIRED: 리프레시 토큰이 끝났거나, 쿠키가 없거나, 로그아웃한 뒤
     - 401 INVALID_TOKEN: 리프레시 토큰이 틀림
-    - 401 SESSION_REPLACED: 다른 곳에서 로그인했거나 다른 탭이 먼저 갱신함. 한 번 더 갱신해 본다
+    - 401 SESSION_REPLACED: 다른 곳에서 로그인했거나 다른 탭이 먼저 갱신함. 한 번 더 갱신해 본다.
+      그래도 같으면 다른 곳에서 로그인한 것이다. DELETE /auth/refresh-cookie 로 쿠키를 지운다
     - 403 ACCOUNT_STOPPED: 사용이 중지된 계정
     - 403 ACCOUNT_INACTIVE: 오래 접속하지 않아 막힌 계정
 
@@ -104,6 +105,27 @@ async def logout(
     await service.logout(current_account, client)
     _delete_refresh_cookie(response, settings)
     return ok(None)
+
+
+@router.delete(
+    "/refresh-cookie",
+    response_model=None,
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="리프레시 토큰 쿠키 지우기",
+)
+async def delete_refresh_cookie(settings: Annotated[Settings, Depends(get_settings)]) -> Response:
+    """이 브라우저의 리프레시 토큰 쿠키만 지운다. 로그인하지 않아도 부를 수 있다.
+
+    토큰 갱신이 두 번 SESSION_REPLACED 로 실패해,
+    화면이 다른 곳에서 로그인한 것으로 확정했을 때 부른다.
+    SESSION_REPLACED 는 다른 탭이 먼저 갱신한 경우와 구분할 수 없어
+    갱신 API 가 쿠키를 지우지 않는다.
+
+    세션·계정·감사 기록은 바꾸지 않는다.
+    """
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    _delete_refresh_cookie(response, settings)
+    return response
 
 
 @router.post(

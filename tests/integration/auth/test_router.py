@@ -6,13 +6,14 @@ from http.cookies import SimpleCookie
 from httpx import AsyncClient, Response
 
 from app.auth.router import REFRESH_COOKIE_NAME
-from app.db.models import Account
+from app.db.models import Account, AuditLog
 from app.lib.tokens import hash_token
 from tests.factories.accounts import PASSWORD, create_account
 
 _LOGIN_URL = "/api/v1/auth/login"
 _REFRESH_URL = "/api/v1/auth/refresh"
 _LOGOUT_URL = "/api/v1/auth/logout"
+_REFRESH_COOKIE_URL = "/api/v1/auth/refresh-cookie"
 
 
 async def test_login_valid_credentials_returns_access_token_and_account(
@@ -361,3 +362,29 @@ async def test_logout_no_token_returns_401_unauthenticated(client: AsyncClient) 
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "UNAUTHENTICATED"
     assert "set-cookie" not in response.headers
+
+
+async def test_delete_refresh_cookie_without_token_returns_204_and_clears_cookie(
+    client: AsyncClient,
+) -> None:
+    response = await client.delete(_REFRESH_COOKIE_URL)
+
+    assert response.status_code == 204
+    assert response.content == b""
+    _assert_refresh_cookie_cleared(response)
+
+
+async def test_delete_refresh_cookie_keeps_session_and_saves_no_log(client: AsyncClient) -> None:
+    account = await create_account(email="kim@kindoc.care")
+    current = await _login(client)
+    log_count = await AuditLog.all().count()
+
+    response = await client.delete(
+        _REFRESH_COOKIE_URL, headers={"Cookie": f"{REFRESH_COOKIE_NAME}={current}"}
+    )
+
+    assert response.status_code == 204
+    # 이 브라우저의 쿠키만 지운다. 세션(저장된 리프레시 토큰)과 감사 기록은 그대로다.
+    saved = await Account.get(id=account.id)
+    assert saved.refresh_token_hash == hash_token(current)
+    assert await AuditLog.all().count() == log_count
