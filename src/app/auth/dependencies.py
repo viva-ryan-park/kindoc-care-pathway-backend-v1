@@ -32,16 +32,30 @@ def get_client_info(request: Request) -> ClientInfo:
     return ClientInfo(ip_address=get_client_ip(), user_agent=request.headers.get("user-agent"))
 
 
-async def get_current_account(
+async def get_current_account_before_password_change(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
     client: Annotated[ClientInfo, Depends(get_client_info)],
     service: Annotated[AuthService, Depends(get_auth_service)],
 ) -> CurrentAccount:
-    """로그인한 계정. 로그인이 필요한 모든 API 가 이 의존성을 쓴다.
+    """로그인한 계정. 비밀번호를 바꿔야 하는 계정도 막지 않는다.
 
+    비밀번호 변경, 로그아웃, 내 정보처럼 비밀번호를 바꾸기 전에도 써야 하는 API 만 쓴다.
     확인에 실패하면 401 UNAUTHENTICATED. 화면은 토큰을 갱신하고 다시 요청한다.
     """
     return await service.authenticate(credentials.credentials if credentials else None, client)
+
+
+async def get_current_account(
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_before_password_change)],
+    service: Annotated[AuthService, Depends(get_auth_service)],
+) -> CurrentAccount:
+    """로그인한 계정. 로그인이 필요한 API 는 기본으로 이 의존성을 쓴다.
+
+    확인에 실패하면 401 UNAUTHENTICATED. 화면은 토큰을 갱신하고 다시 요청한다.
+    비밀번호를 바꿔야 하는 계정이면 403 PASSWORD_CHANGE_REQUIRED.
+    """
+    service.ensure_password_changed(current_account)
+    return current_account
 
 
 async def get_current_admin(
@@ -50,7 +64,8 @@ async def get_current_admin(
 ) -> CurrentAccount:
     """로그인한 관리자. 관리자만 쓰는 API 가 이 의존성을 쓴다.
 
-    get_current_account 를 통과한 뒤, 병원 담당자면 403 ADMIN_REQUIRED.
+    get_current_account 를 통과한 뒤(비밀번호를 바꿔야 하면 그쪽 403 이 먼저),
+    병원 담당자면 403 ADMIN_REQUIRED.
     """
     service.ensure_admin(current_account)
     return current_account

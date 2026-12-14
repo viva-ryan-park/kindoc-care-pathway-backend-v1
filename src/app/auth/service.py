@@ -16,6 +16,7 @@ from app.auth.exceptions import (
     DuplicateSessionError,
     LoginFailedError,
     LoginLockedError,
+    PasswordChangeRequiredError,
     PasswordReusedError,
     RefreshAccountStoppedError,
     SessionExpiredError,
@@ -141,7 +142,9 @@ class AuthService:
                 )
             )
 
-        return self._login_result(tokens, account.name, account.account_type)
+        return self._login_result(
+            tokens, account.name, account.account_type, account.is_password_change_required
+        )
 
     async def refresh(self, refresh_token: str | None, client: ClientInfo) -> TokenRefreshResult:
         """쿠키의 리프레시 토큰으로 새 액세스·리프레시 토큰을 발급한다.
@@ -260,7 +263,16 @@ class AuthService:
             name=account.name,
             account_type=account.account_type,
             center_id=account.center_id,
+            is_password_change_required=account.is_password_change_required,
         )
+
+    def ensure_password_changed(self, account: CurrentAccount) -> None:
+        """비밀번호를 바꿔야 하는 계정이면 PasswordChangeRequiredError.
+
+        감사 기록은 남기지 않는다.
+        """
+        if account.is_password_change_required:
+            raise PasswordChangeRequiredError()
 
     def ensure_admin(self, account: CurrentAccount) -> None:
         """관리자가 아니면 AdminRequiredError."""
@@ -333,7 +345,10 @@ class AuthService:
                 account,
                 client,
             )
-        return self._login_result(tokens, account.name, account.account_type)
+        # 바꿨으므로 비밀번호 변경 필요 여부는 거짓이다.
+        return self._login_result(
+            tokens, account.name, account.account_type, is_password_change_required=False
+        )
 
     def _issue_login_tokens(self, user_key: str) -> _IssuedTokens:
         """로그인 유효 시간으로 액세스·리프레시 토큰을 만든다. 두 토큰은 같은 시각에 끝난다."""
@@ -360,7 +375,11 @@ class AuthService:
         )
 
     def _login_result(
-        self, tokens: _IssuedTokens, name: str, account_type: AccountType
+        self,
+        tokens: _IssuedTokens,
+        name: str,
+        account_type: AccountType,
+        is_password_change_required: bool,
     ) -> LoginResult:
         response = LoginResponse(
             access_token=tokens.access_token,
@@ -368,6 +387,7 @@ class AuthService:
             refresh_token_expires_at=tokens.expires_at,
             name=name,
             account_type=account_type,
+            is_password_change_required=is_password_change_required,
         )
         return LoginResult(
             response=response,

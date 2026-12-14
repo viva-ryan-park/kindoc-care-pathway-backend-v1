@@ -41,6 +41,9 @@ class AccountResponse(Schema):
     account_type: AccountType = Field(description="계정 유형")
     center_id: int | None = Field(description="소속 센터 번호 (병원 담당자)")
     is_active: bool = Field(description="사용 여부")
+    is_password_change_required: bool = Field(
+        description="비밀번호 변경 필요 여부. 참이면 바꾸기 전까지 다른 기능을 쓸 수 없다"
+    )
     last_visit_at: KstDatetime | None = Field(description="마지막 접속 시각")
 
 
@@ -67,6 +70,9 @@ class LoginAccount(Schema):
     name: str = Field(description="이름")
     account_type: AccountType = Field(description="계정 유형")
     center_id: int | None = Field(description="소속 센터 번호 (병원 담당자)")
+    is_password_change_required: bool = Field(
+        description="비밀번호 변경 필요 여부. 참이면 바꾸기 전까지 다른 기능을 쓸 수 없다"
+    )
     has_active_session: bool = Field(
         description="이미 로그인된 곳이 있는지. 리프레시 토큰이 아직 끝나지 않았으면 참"
     )
@@ -81,6 +87,9 @@ class SessionAccount(Schema):
     account_type: AccountType = Field(description="계정 유형")
     center_id: int | None = Field(description="소속 센터 번호 (병원 담당자)")
     is_active: bool = Field(description="사용 여부")
+    is_password_change_required: bool = Field(
+        description="비밀번호 변경 필요 여부. 참이면 바꾸기 전까지 다른 기능을 쓸 수 없다"
+    )
     refresh_token_hash: str = Field(description="리프레시 토큰 해시. 비어 있으면 로그아웃한 상태")
 
 

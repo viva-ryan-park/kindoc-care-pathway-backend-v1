@@ -350,6 +350,7 @@ async def test_get_account_known_id_returns_response(
         "account_type": AccountType.USER,
         "center_id": 7,
         "is_active": True,
+        "is_password_change_required": False,
         "last_visit_at": visited_at,
     }
 
@@ -570,3 +571,16 @@ async def test_change_password_unknown_account_raises_not_found(
         )
 
     repository.update_password.assert_not_awaited()
+
+
+async def test_verify_login_change_required_account_returns_change_required(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_by_email.return_value = build_account(
+        id=5, is_password_change_required=True
+    )
+
+    check = await service.verify_login("kim@kindoc.care", PASSWORD)
+
+    assert check.account is not None
+    assert check.account.is_password_change_required is True

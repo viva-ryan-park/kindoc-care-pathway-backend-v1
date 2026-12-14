@@ -65,7 +65,10 @@ async def test_change_password_valid_returns_new_tokens_and_cookie(client: Async
         "refresh_token_expires_at",
         "name",
         "account_type",
+        "is_password_change_required",
     }
+    # 바꾸기 전에는 변경이 필요한 계정이었지만, 바꿨으므로 거짓이다.
+    assert data["is_password_change_required"] is False
     assert data["access_token"] != access_token
     cookie = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME]
     assert (cookie["path"], cookie["max-age"], cookie["httponly"]) == (

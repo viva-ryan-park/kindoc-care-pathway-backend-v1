@@ -26,6 +26,7 @@ from app.auth.exceptions import (
     DuplicateSessionError,
     LoginFailedError,
     LoginLockedError,
+    PasswordChangeRequiredError,
     PasswordReusedError,
     RefreshAccountStoppedError,
     SessionExpiredError,
@@ -67,6 +68,7 @@ def account_service(mocker: MockerFixture) -> AsyncMock:
             name="김담당",
             account_type=AccountType.USER,
             center_id=7,
+            is_password_change_required=False,
             has_active_session=False,
         ),
     )
@@ -445,7 +447,12 @@ async def test_authenticate_valid_token_returns_current_account(
 
     account_service.get_session_account.assert_awaited_once_with(_USER_KEY)
     assert account == CurrentAccount(
-        id=5, user_key=_USER_KEY, name="김담당", account_type=AccountType.USER, center_id=7
+        id=5,
+        user_key=_USER_KEY,
+        name="김담당",
+        account_type=AccountType.USER,
+        center_id=7,
+        is_password_change_required=False,
     )
 
 
@@ -517,7 +524,12 @@ async def test_authenticate_unknown_account_raises_unauthenticated(
 
 def test_ensure_admin_hospital_account_raises_admin_required(service: AuthService) -> None:
     account = CurrentAccount(
-        id=5, user_key=_USER_KEY, name="김담당", account_type=AccountType.USER, center_id=7
+        id=5,
+        user_key=_USER_KEY,
+        name="김담당",
+        account_type=AccountType.USER,
+        center_id=7,
+        is_password_change_required=False,
     )
 
     with pytest.raises(AdminRequiredError):
@@ -526,7 +538,12 @@ def test_ensure_admin_hospital_account_raises_admin_required(service: AuthServic
 
 def test_ensure_admin_admin_account_passes(service: AuthService) -> None:
     account = CurrentAccount(
-        id=5, user_key=_USER_KEY, name="홍길동", account_type=AccountType.ADMIN, center_id=None
+        id=5,
+        user_key=_USER_KEY,
+        name="홍길동",
+        account_type=AccountType.ADMIN,
+        center_id=None,
+        is_password_change_required=False,
     )
 
     service.ensure_admin(account)
@@ -536,7 +553,12 @@ async def test_logout_clears_refresh_token_of_current_account(
     service: AuthService, account_service: AsyncMock
 ) -> None:
     account = CurrentAccount(
-        id=5, user_key=_USER_KEY, name="김담당", account_type=AccountType.USER, center_id=7
+        id=5,
+        user_key=_USER_KEY,
+        name="김담당",
+        account_type=AccountType.USER,
+        center_id=7,
+        is_password_change_required=False,
     )
 
     await service.logout(account, _CLIENT)
@@ -548,7 +570,12 @@ async def test_logout_records_logout_by_account(
     service: AuthService, audit_service: AsyncMock
 ) -> None:
     account = CurrentAccount(
-        id=5, user_key=_USER_KEY, name="김담당", account_type=AccountType.USER, center_id=7
+        id=5,
+        user_key=_USER_KEY,
+        name="김담당",
+        account_type=AccountType.USER,
+        center_id=7,
+        is_password_change_required=False,
     )
 
     await service.logout(account, _CLIENT)
@@ -826,7 +853,12 @@ async def test_login_duplicate_session_clears_failures(
 
 
 _CURRENT_ACCOUNT = CurrentAccount(
-    id=5, user_key=_USER_KEY, name="김담당", account_type=AccountType.USER, center_id=7
+    id=5,
+    user_key=_USER_KEY,
+    name="김담당",
+    account_type=AccountType.USER,
+    center_id=7,
+    is_password_change_required=False,
 )
 _NEW_PASSWORD = "NewPassword2@"  # pragma: allowlist secret (테스트 전용 값)
 
@@ -974,3 +1006,57 @@ async def test_change_password_history_count_setting_is_used(
 
     assert account_service.check_password_change.await_args.kwargs["history_count"] == 5
     assert account_service.change_password.await_args.kwargs["history_count"] == 5
+
+
+async def test_authenticate_change_required_account_returns_change_required(
+    service: AuthService, account_service: AsyncMock
+) -> None:
+    account_service.get_session_account.return_value = build_session_account(
+        user_key=_USER_KEY, is_password_change_required=True
+    )
+
+    account = await service.authenticate(_access_token(), _CLIENT)
+
+    assert account.is_password_change_required is True
+
+
+def test_ensure_password_changed_change_required_raises_password_change_required(
+    service: AuthService,
+) -> None:
+    account = _CURRENT_ACCOUNT.model_copy(update={"is_password_change_required": True})
+
+    with pytest.raises(PasswordChangeRequiredError):
+        service.ensure_password_changed(account)
+
+
+def test_ensure_password_changed_not_required_passes(service: AuthService) -> None:
+    service.ensure_password_changed(_CURRENT_ACCOUNT)
+
+
+@pytest.mark.parametrize("is_password_change_required", [False, True])
+async def test_login_valid_credentials_returns_change_required(
+    service: AuthService, account_service: AsyncMock, is_password_change_required: bool
+) -> None:
+    check: LoginCheck = account_service.verify_login.return_value
+    assert check.account is not None
+    account = check.account.model_copy(
+        update={"is_password_change_required": is_password_change_required}
+    )
+    account_service.verify_login.return_value = LoginCheck(
+        outcome=LoginCheckOutcome.PASSED, account_id=5, account=account
+    )
+
+    result = await service.login(_request(), _CLIENT)
+
+    assert result.response.is_password_change_required is is_password_change_required
+
+
+async def test_change_password_change_required_returns_not_required(
+    service: AuthService, account_service: AsyncMock
+) -> None:
+    _with_password_check(account_service, PasswordChangeOutcome.PASSED, was_change_required=True)
+    account = _CURRENT_ACCOUNT.model_copy(update={"is_password_change_required": True})
+
+    result = await service.change_password(account, _password_change_request(), _CLIENT)
+
+    assert result.response.is_password_change_required is False

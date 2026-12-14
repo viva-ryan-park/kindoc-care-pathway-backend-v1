@@ -2,7 +2,11 @@ from typing import Annotated, cast
 
 from fastapi import APIRouter, Cookie, Depends, Request, Response, status
 
-from app.auth.dependencies import get_auth_service, get_client_info, get_current_account
+from app.auth.dependencies import (
+    get_auth_service,
+    get_client_info,
+    get_current_account_before_password_change,
+)
 from app.auth.exceptions import RefreshCookieClearedError
 from app.auth.schemas import (
     ClientInfo,
@@ -85,7 +89,7 @@ async def refresh(
 )
 async def logout(
     response: Response,
-    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_before_password_change)],
     client: Annotated[ClientInfo, Depends(get_client_info)],
     service: Annotated[AuthService, Depends(get_auth_service)],
     settings: Annotated[Settings, Depends(get_settings)],
@@ -108,7 +112,7 @@ async def logout(
 async def change_password(
     request: PasswordChangeRequest,
     response: Response,
-    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_before_password_change)],
     client: Annotated[ClientInfo, Depends(get_client_info)],
     service: Annotated[AuthService, Depends(get_auth_service)],
     settings: Annotated[Settings, Depends(get_settings)],

@@ -11,19 +11,30 @@ import pytest
 from fastapi import Depends, FastAPI
 from httpx import AsyncClient
 
-from app.auth.dependencies import get_current_account, get_current_admin
+from app.auth.dependencies import (
+    get_current_account,
+    get_current_account_before_password_change,
+    get_current_admin,
+)
 from app.auth.router import REFRESH_COOKIE_NAME
 from app.auth.schemas import CurrentAccount
-from app.db.models import Account
+from app.db.models import Account, AuditLog
 from app.enums.accounts import AccountType
 from tests.factories.accounts import PASSWORD, create_account
 
 _ACCOUNT_URL = "/test-only/current-account"
 _ADMIN_URL = "/test-only/current-admin"
+_BEFORE_CHANGE_URL = "/test-only/current-account-before-password-change"
 
 
 async def _current_account(
     account: Annotated[CurrentAccount, Depends(get_current_account)],
+) -> CurrentAccount:
+    return account
+
+
+async def _current_account_before_password_change(
+    account: Annotated[CurrentAccount, Depends(get_current_account_before_password_change)],
 ) -> CurrentAccount:
     return account
 
@@ -41,6 +52,9 @@ def _test_routes(app: FastAPI) -> None:
     if _ACCOUNT_URL not in paths:
         app.add_api_route(_ACCOUNT_URL, _current_account, methods=["GET"])
         app.add_api_route(_ADMIN_URL, _current_admin, methods=["GET"])
+        app.add_api_route(
+            _BEFORE_CHANGE_URL, _current_account_before_password_change, methods=["GET"]
+        )
 
 
 async def _login(client: AsyncClient, email: str = "kim@kindoc.care") -> tuple[str, str]:
@@ -76,6 +90,7 @@ async def test_current_account_valid_token_returns_account_and_records_visit(
         "name": "홍길동",
         "account_type": "USER",
         "center_id": 7,
+        "is_password_change_required": False,
     }
     saved = await Account.get(id=account.id)
     assert saved.last_visit_at is not None
@@ -160,6 +175,49 @@ async def test_current_admin_ended_session_returns_401_before_admin_check(
     await Account.filter(id=account.id).update(refresh_token_hash="")
 
     response = await client.get(_ADMIN_URL, headers=_bearer(access_token))
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHENTICATED"
+
+
+@pytest.mark.parametrize("url", [_ACCOUNT_URL, _ADMIN_URL])
+@pytest.mark.parametrize("account_type", [AccountType.ADMIN, AccountType.USER])
+async def test_current_account_change_required_returns_403_without_log(
+    client: AsyncClient, url: str, account_type: AccountType
+) -> None:
+    # 병원 담당자가 관리자 API 를 불러도 비밀번호 변경 필요가 먼저다.
+    await create_account(
+        email="kim@kindoc.care",
+        account_type=account_type,
+        center_id=None if account_type == AccountType.ADMIN else 7,
+        is_password_change_required=True,
+    )
+    access_token, _ = await _login(client)
+    logs_before = await AuditLog.all().count()
+
+    response = await client.get(url, headers=_bearer(access_token))
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "PASSWORD_CHANGE_REQUIRED"
+    assert await AuditLog.all().count() == logs_before
+
+
+async def test_current_account_before_password_change_change_required_returns_account(
+    client: AsyncClient,
+) -> None:
+    await create_account(email="kim@kindoc.care", is_password_change_required=True)
+    access_token, _ = await _login(client)
+
+    response = await client.get(_BEFORE_CHANGE_URL, headers=_bearer(access_token))
+
+    assert response.status_code == 200
+    assert response.json()["is_password_change_required"] is True
+
+
+async def test_current_account_before_password_change_without_token_returns_401(
+    client: AsyncClient,
+) -> None:
+    response = await client.get(_BEFORE_CHANGE_URL)
 
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "UNAUTHENTICATED"

@@ -32,8 +32,10 @@ async def test_login_valid_credentials_returns_access_token_and_account(
         "refresh_token_expires_at",
         "name",
         "account_type",
+        "is_password_change_required",
     }
     assert (data["name"], data["account_type"]) == ("홍길동", "ADMIN")
+    assert data["is_password_change_required"] is False
     assert data["access_token_expires_at"].endswith("+09:00")
 
 

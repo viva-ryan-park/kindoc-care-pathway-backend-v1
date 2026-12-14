@@ -106,6 +106,7 @@ class AccountService:
             name=account.name,
             account_type=account.account_type,
             center_id=account.center_id,
+            is_password_change_required=account.is_password_change_required,
             has_active_session=_has_active_session(account),
         )
         return LoginCheck(

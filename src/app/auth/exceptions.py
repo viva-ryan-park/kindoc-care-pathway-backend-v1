@@ -113,6 +113,16 @@ class UnauthenticatedError(UnauthorizedError):
     message = "로그인이 필요합니다."
 
 
+class PasswordChangeRequiredError(ForbiddenError):
+    """비밀번호를 바꿔야 하는 계정이다 (관리자가 만들었거나 초기화한 계정).
+
+    비밀번호 변경·로그아웃·내 정보 말고는 바꾸기 전까지 쓸 수 없다.
+    """
+
+    code = "PASSWORD_CHANGE_REQUIRED"
+    message = "비밀번호를 변경한 뒤 이용할 수 있습니다."
+
+
 class AdminRequiredError(ForbiddenError):
     """관리자만 쓰는 API 를 병원 담당자가 불렀다."""
 
