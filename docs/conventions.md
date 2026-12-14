@@ -386,6 +386,9 @@ class OrderResponse(Schema):
   ```
 
   이유: 목록 화면의 페이지 처리를 클라이언트가 한 가지 코드로 하기 위해서다.
+- 페이지 없이 전체를 주는 목록(선택지 등)은 `data` 에 배열을 그대로 넣는다: `ok(list[XxxResponse])`.
+  `{"groups": [...]}` 처럼 이름 있는 칸으로 감싸지 않는다.
+  이유: 기존 서비스가 감싼 것은 응답 도구(`ApiResponseBuilder.data(**kwargs)`)가 배열을 받지 못해서였다. `ok()` 는 배열을 받는다.
 - 페이지 파라미터는 `?page=1&size=20`, size 최대 100. `core/pagination.py` 를 쓴다:
   router 는 `Annotated[PageParams, Depends()]` 로 받고, repository 는 `paginate(queryset, params)`,
   service 는 `to_page_response(page, XxxResponse)` 로 응답을 만든다.

@@ -64,7 +64,6 @@ class CheckupCenter(Model, BaseMixin):
     hospital_category_id: int
     tel = fields.CharField(max_length=20, description="연락처")
     address_full = fields.CharField(max_length=300, description="주소 (도로명과 상세 주소)")
-    address_jibun = fields.CharField(max_length=300, null=True, description="지번 주소")
     # 꺼지면 병원 담당자의 데이터 범위에서 빠지고, 이 센터로 데이터를 넣을 수 없다.
     # 로그인은 막지 않는다.
     is_operation = fields.BooleanField(default=True, description="운영 여부")

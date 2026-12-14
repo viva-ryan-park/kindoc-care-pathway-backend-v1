@@ -7,11 +7,13 @@ from app.db.models import CenterGroup, CheckupCenter, HospitalCategory
 _sequence = count(1)
 
 
-async def create_hospital_category(*, name: str = "종합병원", sort: int = 1) -> HospitalCategory:
-    """DB 에 저장한다 (통합 테스트용)."""
+async def create_hospital_category(
+    *, name: str = "종합병원", code: str | None = None, sort: int = 1
+) -> HospitalCategory:
+    """DB 에 저장한다 (통합 테스트용). 코드를 주지 않으면 겹치지 않는 코드를 붙인다."""
     number = next(_sequence)
     return await HospitalCategory.create(
-        legacy_code=number, name=name, code=f"C{number}", sort=sort
+        legacy_code=number, name=name, code=code or f"C{number}", sort=sort
     )
 
 
@@ -26,6 +28,7 @@ async def create_checkup_center(
     name_kor: str = "강남센터",
     group: CenterGroup | None = None,
     hospital_category: HospitalCategory | None = None,
+    tel: str = "0212345678",
     is_operation: bool = True,
 ) -> CheckupCenter:
     """DB 에 저장한다 (통합 테스트용). 코드를 주지 않으면 겹치지 않는 코드를 붙인다.
@@ -37,7 +40,7 @@ async def create_checkup_center(
         name_kor=name_kor,
         group=group,
         hospital_category=hospital_category or await create_hospital_category(),
-        tel="0212345678",
+        tel=tel,
         address_full="서울 강남구 테헤란로 123, 5층",
         is_operation=is_operation,
     )

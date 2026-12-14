@@ -1,8 +1,13 @@
-"""센터 테이블 제약 통합 테스트 (실제 MySQL)."""
+"""센터 repository·테이블 제약 통합 테스트 (실제 MySQL)."""
+
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from tortoise.exceptions import IntegrityError
 
+from app.checkup_centers.repository import CheckupCenterRepository
+from app.core.pagination import PageParams
+from app.db.models import CheckupCenter
 from tests.factories.checkup_centers import (
     create_center_group,
     create_checkup_center,
@@ -32,3 +37,116 @@ async def test_delete_hospital_category_with_center_raises_integrity_error() -> 
 
     with pytest.raises(IntegrityError):
         await category.delete()
+
+
+async def test_find_checkup_centers_paged_orders_by_updated_at_then_id() -> None:
+    repository = CheckupCenterRepository()
+    first = await create_checkup_center()
+    second = await create_checkup_center()
+    third = await create_checkup_center()
+    # 같은 시각이면 번호가 큰 순서, 최근에 고친 센터가 맨 앞.
+    same_time = datetime(2026, 1, 1, tzinfo=UTC)
+    await CheckupCenter.filter(id__in=[first.id, second.id]).update(updated_at=same_time)
+    await CheckupCenter.filter(id=third.id).update(updated_at=same_time - timedelta(days=1))
+    await CheckupCenter.filter(id=first.id).update(updated_at=same_time + timedelta(days=1))
+
+    page = await repository.find_checkup_centers_paged(PageParams(page=1, size=20))
+
+    assert [center.id for center in page.items] == [first.id, second.id, third.id]
+    assert page.total == 3
+
+
+async def test_find_checkup_centers_paged_search_matches_name_or_tel() -> None:
+    repository = CheckupCenterRepository()
+    by_name = await create_checkup_center(name_kor="KMI 강남센터", tel="0211112222")
+    by_tel = await create_checkup_center(name_kor="여의도센터", tel="0233334444")
+    await create_checkup_center(name_kor="부산센터", tel="0515556666")
+
+    name_page = await repository.find_checkup_centers_paged(
+        PageParams(page=1, size=20), search="강남"
+    )
+    tel_page = await repository.find_checkup_centers_paged(
+        PageParams(page=1, size=20), search="3333"
+    )
+
+    assert [center.id for center in name_page.items] == [by_name.id]
+    assert [center.id for center in tel_page.items] == [by_tel.id]
+
+
+async def test_find_checkup_centers_paged_filters_combine() -> None:
+    repository = CheckupCenterRepository()
+    category = await create_hospital_category()
+    group = await create_center_group()
+    matched = await create_checkup_center(
+        hospital_category=category, group=group, is_operation=False
+    )
+    await create_checkup_center(hospital_category=category, group=group, is_operation=True)
+    await create_checkup_center(group=group, is_operation=False)
+    await create_checkup_center(hospital_category=category, is_operation=False)
+
+    page = await repository.find_checkup_centers_paged(
+        PageParams(page=1, size=20),
+        hospital_category_id=category.id,
+        is_operation=False,
+        group_id=group.id,
+    )
+
+    assert [center.id for center in page.items] == [matched.id]
+    # 응답에 쓰는 이름이 조인되어 있다.
+    assert page.items[0].hospital_category.name == "종합병원"
+    assert page.items[0].group is not None
+    assert page.items[0].group.group_name == "KMI"
+
+
+async def test_find_checkup_centers_paged_pages() -> None:
+    repository = CheckupCenterRepository()
+    for _ in range(3):
+        await create_checkup_center()
+
+    page = await repository.find_checkup_centers_paged(PageParams(page=2, size=2))
+
+    assert len(page.items) == 1
+    assert (page.page, page.size, page.total, page.pages) == (2, 2, 3, 2)
+
+
+async def test_get_checkup_center_joins_names_or_returns_none() -> None:
+    repository = CheckupCenterRepository()
+    center = await create_checkup_center(group=await create_center_group())
+
+    found = await repository.get_checkup_center(center.id)
+    missing = await repository.get_checkup_center(999_999)
+
+    assert found is not None
+    assert found.hospital_category.name == "종합병원"
+    assert found.group is not None
+    assert found.group.group_name == "KMI"
+    assert missing is None
+
+
+async def test_exists_checkup_center_code() -> None:
+    repository = CheckupCenterRepository()
+    await create_checkup_center(code="H00001")
+
+    assert await repository.exists_checkup_center_code("H00001") is True
+    assert await repository.exists_checkup_center_code("H00002") is False
+
+
+async def test_get_hospital_category_by_code() -> None:
+    repository = CheckupCenterRepository()
+    category = await create_hospital_category(code="HC2")
+
+    found = await repository.get_hospital_category_by_code("HC2")
+
+    assert found is not None
+    assert found.id == category.id
+    assert await repository.get_hospital_category_by_code("HC99") is None
+
+
+async def test_find_center_groups_orders_by_id() -> None:
+    repository = CheckupCenterRepository()
+    first = await create_center_group(group_name="하나로")
+    second = await create_center_group(group_name="KMI")
+
+    groups = await repository.find_center_groups()
+
+    assert [group.id for group in groups] == [first.id, second.id]

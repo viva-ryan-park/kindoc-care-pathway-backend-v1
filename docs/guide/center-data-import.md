@@ -11,7 +11,7 @@
 
 | 차례 | 테이블 | 방법 |
 |---|---|---|
-| 1 | `hospital_categories` (병원규모) | 담당자가 기존 값을 보고 직접 넣는다 |
+| 1 | `hospital_categories` (병원규모) | 기존 테이블 데이터를 그대로 넣는다 (칸이 같다) |
 | 2 | `center_groups` (병원대분류) | 기존 테이블 데이터를 그대로 넣는다 (칸이 같다) |
 | 3 | `checkup_centers` (센터) | 기존 테이블에서 Pathway 칸만 골라 넣는다 (칸이 다르다) |
 
@@ -22,20 +22,14 @@
 
 ## 1. 병원규모 (`hospital_categories`)
 
-기존 DB 에서 값을 본다.
+칸이 기존과 같으므로 데이터만 뽑아 그대로 넣는다. 쓰지 않는 병원규모도 모두 넣는다 (기존과 같은 데이터).
+관리자 화면의 병원규모 선택지는 화면 코드에 고정된 4개(HC1~HC4)이고, API 는 받은 이름·코드로 이 테이블에서 찾는다.
 
-```sql
--- 기존 DB
-SELECT id, created_at, updated_at, node_code, name, description, code, sort
-FROM hospital_categories ORDER BY id;
-```
-
-Pathway DB 에 같은 id 로 넣는다. 칸 이름과 형식이 기존과 같다.
-
-```sql
--- Pathway DB (값은 위 결과로 채운다)
-INSERT INTO hospital_categories (id, created_at, updated_at, node_code, name, description, code, sort)
-VALUES (1, '2021-01-01 00:00:00', '2021-01-01 00:00:00', 100, '종합병원', '', 'A', 1);
+```bash
+# 기존 DB
+mysqldump --no-create-info --complete-insert --skip-triggers <기존 DB 이름> hospital_categories > hospital_categories.sql
+# Pathway DB
+mysql <Pathway DB 이름> < hospital_categories.sql
 ```
 
 ## 2. 병원대분류 (`center_groups`)
@@ -72,9 +66,9 @@ mysql <Pathway DB 이름> < checkup_centers_full.sql
 -- Pathway DB
 INSERT INTO checkup_centers
     (id, created_at, updated_at, code, name_kor, group_id, hospital_category_id,
-     tel, address_full, address_jibun, is_operation)
+     tel, address_full, is_operation)
 SELECT id, created_at, updated_at, code, name_kor, group_id, hospital_category_id,
-       tel, address_full, address_jibun, is_operation
+       tel, address_full, is_operation
 FROM legacy_checkup_centers;
 
 DROP TABLE legacy_checkup_centers;
