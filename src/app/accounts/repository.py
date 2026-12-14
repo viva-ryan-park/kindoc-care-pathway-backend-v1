@@ -6,7 +6,7 @@ from app.db.models import Account, PasswordHistory
 
 class AccountRepository:
     async def create_account(self, data: AccountCreateData) -> Account:
-        return await Account.create(
+        account = await Account.create(
             user_key=data.user_key,
             email=data.email,
             password_hash=data.password_hash,
@@ -17,6 +17,9 @@ class AccountRepository:
             is_active=data.is_active,
             is_password_change_required=data.is_password_change_required,
         )
+        # 응답에 소속 센터가 들어가므로 함께 가져온다.
+        await account.fetch_related("center")
+        return account
 
     async def get_account_by_email(self, email: str) -> Account | None:
         # DB 정렬 규칙이 대소문자를 구분하지 않아 대소문자만 다른 주소도 찾는다.
@@ -32,7 +35,8 @@ class AccountRepository:
         )
 
     async def get_account(self, account_id: int) -> Account | None:
-        return await Account.get_or_none(id=account_id)
+        # 응답에 소속 센터가 들어가므로 함께 가져온다.
+        return await Account.get_or_none(id=account_id).select_related("center")
 
     async def get_account_by_user_key(self, user_key: str) -> Account | None:
         return await Account.get_or_none(user_key=user_key)

@@ -5,7 +5,7 @@ from itertools import count
 from uuid import uuid4
 
 from app.accounts.schemas import SessionAccount
-from app.db.models import Account
+from app.db.models import Account, CheckupCenter
 from app.enums.accounts import AccountType
 
 _sequence = count(1)
@@ -50,15 +50,15 @@ def build_account(
     name: str = "홍길동",
     phone_number: str = "",
     account_type: AccountType = AccountType.ADMIN,
-    center_id: int | None = None,
+    center: CheckupCenter | None = None,
     is_active: bool = True,
     is_password_change_required: bool = False,
     refresh_token_hash: str = "",
     refresh_token_expires_at: datetime | None = None,
 ) -> Account:
-    """DB 에 저장하지 않은 모델 객체 (단위 테스트용)."""
+    """DB 에 저장하지 않은 모델 객체 (단위 테스트용). 소속 센터를 함께 조회한 상태로 만든다."""
     now = datetime.now(UTC)
-    return Account(
+    account = Account(
         id=id,
         user_key=user_key,
         email=email,
@@ -66,7 +66,7 @@ def build_account(
         name=name,
         phone_number=phone_number,
         account_type=account_type,
-        center_id=center_id,
+        center_id=center.id if center is not None else None,
         is_active=is_active,
         is_password_change_required=is_password_change_required,
         refresh_token_hash=refresh_token_hash,
@@ -74,6 +74,9 @@ def build_account(
         created_at=now,
         updated_at=now,
     )
+    # DB 없이 만든 객체에는 함께 조회한 센터가 없어 따로 넣는다.
+    account.center = center
+    return account
 
 
 def build_session_account(

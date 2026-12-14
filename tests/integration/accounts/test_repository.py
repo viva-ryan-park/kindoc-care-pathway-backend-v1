@@ -62,6 +62,42 @@ async def test_create_account_valid_data_saves_all_fields(repository: AccountRep
     assert saved.last_visit_at is None
 
 
+async def test_create_account_returns_account_with_center(repository: AccountRepository) -> None:
+    center = await create_checkup_center(name_kor="KMI 강남")
+
+    account = await repository.create_account(_create_data("kim@kindoc.care", center_id=center.id))
+
+    # 응답에 쓰도록 소속 센터를 함께 가져온다.
+    assert account.center is not None
+    assert (account.center.id, account.center.name_kor) == (center.id, "KMI 강남")
+
+
+async def test_create_account_no_center_returns_null_center(repository: AccountRepository) -> None:
+    account = await repository.create_account(_create_data("kim@kindoc.care"))
+
+    assert account.center is None
+
+
+async def test_get_account_returns_account_with_center(repository: AccountRepository) -> None:
+    center = await create_checkup_center(name_kor="KMI 강남")
+    created = await create_account(center_id=center.id)
+
+    account = await repository.get_account(created.id)
+
+    assert account is not None
+    assert account.center is not None
+    assert account.center.name_kor == "KMI 강남"
+
+
+async def test_get_account_no_center_returns_null_center(repository: AccountRepository) -> None:
+    created = await create_account()
+
+    account = await repository.get_account(created.id)
+
+    assert account is not None
+    assert account.center is None
+
+
 async def test_create_account_email_differs_only_in_case_raises_integrity_error(
     repository: AccountRepository,
 ) -> None:

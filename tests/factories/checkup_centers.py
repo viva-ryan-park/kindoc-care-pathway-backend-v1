@@ -22,6 +22,21 @@ async def create_center_group(*, group_name: str = "KMI") -> CenterGroup:
     return await CenterGroup.create(group_name=group_name)
 
 
+def build_checkup_center(
+    *, id: int = 7, code: str = "H00007", name_kor: str = "KMI 강남"
+) -> CheckupCenter:
+    """DB 에 저장하지 않은 모델 객체 (단위 테스트용)."""
+    return CheckupCenter(
+        id=id,
+        code=code,
+        name_kor=name_kor,
+        hospital_category_id=1,
+        tel="0212345678",
+        address_full="서울 강남구 테헤란로 123, 5층",
+        is_operation=True,
+    )
+
+
 async def create_checkup_center(
     *,
     code: str | None = None,

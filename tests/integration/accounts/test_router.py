@@ -23,10 +23,9 @@ def _bearer(access_token: str) -> dict[str, str]:
 
 
 async def test_get_my_account_valid_token_returns_my_account(client: AsyncClient) -> None:
+    center = await create_checkup_center(code="H00007", name_kor="KMI 강남")
     account = await create_account(
-        email="kim@kindoc.care",
-        account_type=AccountType.USER,
-        center_id=(await create_checkup_center()).id,
+        email="kim@kindoc.care", account_type=AccountType.USER, center_id=center.id
     )
     await create_account(email="lee@kindoc.care")
     access_token = await _login(client, "kim@kindoc.care")
@@ -43,7 +42,7 @@ async def test_get_my_account_valid_token_returns_my_account(client: AsyncClient
         "email": "kim@kindoc.care",
         "name": "홍길동",
         "accountType": "USER",
-        "centerId": account.center_id,
+        "center": {"id": center.id, "name": "KMI 강남", "code": "H00007"},
         "isActive": True,
         "isPasswordChangeRequired": False,
     }
@@ -53,6 +52,16 @@ async def test_get_my_account_valid_token_returns_my_account(client: AsyncClient
     saved = await Account.get(id=account.id)
     assert saved.last_visit_at is not None
     assert datetime.fromisoformat(last_visit_at) == saved.last_visit_at.replace(microsecond=0)
+
+
+async def test_get_my_account_admin_returns_null_center(client: AsyncClient) -> None:
+    await create_account(email="admin@kindoc.care", account_type=AccountType.ADMIN)
+    access_token = await _login(client, "admin@kindoc.care")
+
+    response = await client.get(_ME_URL, headers=_bearer(access_token))
+
+    assert response.status_code == 200
+    assert response.json()["data"]["center"] is None
 
 
 async def test_get_my_account_no_token_returns_401_unauthenticated(

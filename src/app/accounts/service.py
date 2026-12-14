@@ -8,6 +8,7 @@ from tortoise.transactions import in_transaction
 from app.accounts.exceptions import AccountEmailDuplicatedError, AccountNotFoundError
 from app.accounts.repository import AccountRepository
 from app.accounts.schemas import (
+    AccountCenter,
     AccountCreateData,
     AccountCreateRequest,
     AccountLoginRecord,
@@ -76,7 +77,7 @@ class AccountService:
             # 이메일 중복은 DB 고유 제약으로 막는다.
             # 먼저 조회해서 확인하면 동시에 들어온 두 요청이 모두 통과할 수 있다.
             raise AccountEmailDuplicatedError() from error
-        return AccountResponse.model_validate(account)
+        return _to_response(account)
 
     async def get_account_id_by_email(self, email: str) -> int | None:
         """이메일로 계정 번호만 찾는다. 없으면 None.
@@ -257,7 +258,30 @@ class AccountService:
         account = await self.repository.get_account(account_id)
         if account is None:
             raise AccountNotFoundError()
-        return AccountResponse.model_validate(account)
+        return _to_response(account)
+
+
+def _to_response(account: Account) -> AccountResponse:
+    """계정 응답으로 바꾼다. 소속 센터를 함께 조회한 계정이어야 한다 (repository 가 가져온다).
+
+    센터 칸 이름이 모델과 달라(name_kor → name) 직접 바꾼다.
+    """
+    center = account.center
+    return AccountResponse(
+        id=account.id,
+        user_key=account.user_key,
+        email=account.email,
+        name=account.name,
+        account_type=account.account_type,
+        center=(
+            AccountCenter(id=center.id, name=center.name_kor, code=center.code)
+            if center is not None
+            else None
+        ),
+        is_active=account.is_active,
+        is_password_change_required=account.is_password_change_required,
+        last_visit_at=account.last_visit_at,
+    )
 
 
 def _is_inactive(account: Account, now: datetime, inactive_days: int) -> bool:

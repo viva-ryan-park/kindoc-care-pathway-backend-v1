@@ -33,13 +33,23 @@ class AccountCreateRequest(RequestSchema):
         return value
 
 
+class AccountCenter(Schema):
+    """계정의 소속 센터. 기존 내 정보(MeDTO.center)와 같은 칸."""
+
+    id: int = Field(description="센터 번호")
+    name: str = Field(description="병원명")
+    code: str = Field(description="병원코드")
+
+
 class AccountResponse(Schema):
     id: int = Field(description="계정 번호")
     user_key: str = Field(description="계정 키 (UUID)")
     email: str = Field(description="로그인 아이디 (이메일)")
     name: str = Field(description="이름")
     account_type: AccountType = Field(description="계정 유형")
-    center_id: int | None = Field(description="소속 센터 번호 (병원 담당자)")
+    center: AccountCenter | None = Field(
+        description="소속 센터 (병원 담당자). 관리자처럼 소속이 없으면 null"
+    )
     is_active: bool = Field(description="사용 여부")
     is_password_change_required: bool = Field(
         description="비밀번호 변경 필요 여부. 참이면 바꾸기 전까지 다른 기능을 쓸 수 없다"

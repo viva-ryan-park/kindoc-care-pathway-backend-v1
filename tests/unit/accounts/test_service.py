@@ -32,6 +32,7 @@ from app.enums.accounts import AccountType
 from app.enums.audit_logs import AuditAction, AuditReason, AuditTargetType
 from app.lib.passwords import verify_password
 from tests.factories.accounts import PASSWORD, build_account
+from tests.factories.checkup_centers import build_checkup_center
 
 # 미사용 차단 기간 (설정 기본값과 같다)
 _INACTIVE_DAYS = 90
@@ -139,7 +140,7 @@ async def test_verify_login_valid_credentials_returns_passed_with_account(
     service: AccountService, repository: AsyncMock
 ) -> None:
     repository.get_account_by_email.return_value = build_account(
-        id=5, name="김담당", account_type=AccountType.USER, center_id=7
+        id=5, name="김담당", account_type=AccountType.USER, center=build_checkup_center(id=7)
     )
 
     check = await service.verify_login("kim@kindoc.care", PASSWORD, inactive_days=_INACTIVE_DAYS)
@@ -320,7 +321,7 @@ async def test_get_session_account_known_user_key_returns_name_type_and_center(
     service: AccountService, repository: AsyncMock
 ) -> None:
     repository.get_account_by_user_key.return_value = build_account(
-        id=5, name="김담당", account_type=AccountType.USER, center_id=7
+        id=5, name="김담당", account_type=AccountType.USER, center=build_checkup_center(id=7)
     )
 
     account = await service.get_session_account(
@@ -348,7 +349,10 @@ async def test_get_account_known_id_returns_response(
 ) -> None:
     visited_at = datetime(2026, 12, 11, 6, 0, tzinfo=UTC)
     account = build_account(
-        id=5, email="kim@kindoc.care", account_type=AccountType.USER, center_id=7
+        id=5,
+        email="kim@kindoc.care",
+        account_type=AccountType.USER,
+        center=build_checkup_center(id=7),
     )
     account.last_visit_at = visited_at
     repository.get_account.return_value = account
@@ -362,11 +366,21 @@ async def test_get_account_known_id_returns_response(
         "email": "kim@kindoc.care",
         "name": "홍길동",
         "account_type": AccountType.USER,
-        "center_id": 7,
+        "center": {"id": 7, "name": "KMI 강남", "code": "H00007"},
         "is_active": True,
         "is_password_change_required": False,
         "last_visit_at": visited_at,
     }
+
+
+async def test_get_account_no_center_returns_null_center(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = build_account(id=5, account_type=AccountType.ADMIN)
+
+    response = await service.get_account(5)
+
+    assert response.center is None
 
 
 async def test_get_account_unknown_id_raises_not_found(
