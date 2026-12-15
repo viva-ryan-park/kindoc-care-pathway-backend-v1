@@ -130,6 +130,26 @@ async def update_checkup_center(
     return ok(await service.update_checkup_center(center_id, request, current_account, client))
 
 
+@router.delete(
+    "/{centerId}",
+    response_model=None,
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="센터 삭제",
+)
+async def delete_checkup_center(
+    center_id: Annotated[int, Path(alias="centerId", description="센터 번호")],
+    current_account: Annotated[CurrentAccount, Depends(get_current_admin)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[CheckupCenterService, Depends(get_checkup_center_service)],
+) -> None:
+    """계정이 붙지 않은 센터만 지운다. 병원대분류는 그대로 둔다.
+
+    - 404 CENTER_NOT_FOUND: 없는 센터
+    - 409 CENTER_IN_USE: 계정이 붙은 센터. 운영 여부를 끈다
+    """
+    await service.delete_checkup_center(center_id, current_account, client)
+
+
 @center_group_router.get(
     "",
     response_model=ApiResponse[list[CenterGroupResponse]],

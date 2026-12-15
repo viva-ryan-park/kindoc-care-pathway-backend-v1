@@ -13,6 +13,7 @@ from app.audit_logs.service import AuditLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.exceptions import (
     CenterCodeDuplicatedError,
+    CenterInUseError,
     CheckupCenterNotFoundError,
     HospitalCategoryNotFoundError,
 )
@@ -572,3 +573,60 @@ async def test_update_checkup_center_all_fields_maps_to_db_columns(
             "is_operation": False,
         },
     )
+
+
+async def test_delete_checkup_center_deletes_and_records_values_before(
+    service: CheckupCenterService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    center = _center(mocker, id=12, group=_group(mocker, id=4), is_operation=False)
+    repository.get_checkup_center.return_value = center
+
+    await service.delete_checkup_center(12, _ADMIN, _CLIENT)
+
+    repository.delete_checkup_center.assert_awaited_once_with(center)
+    audit_service.record.assert_awaited_once_with(
+        _entry(
+            AuditAction.CENTER_DELETED,
+            AuditTargetType.CHECKUP_CENTER,
+            12,
+            before_value={
+                "code": "H00001",
+                "name_kor": "강남센터",
+                "hospital_category_id": 11,
+                "tel": "0212345678",
+                "address_full": "서울 강남구 테헤란로 123, 5층",
+                "group_id": 4,
+                "is_operation": False,
+            },
+        )
+    )
+
+
+async def test_delete_checkup_center_unknown_id_raises_not_found(
+    service: CheckupCenterService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.get_checkup_center.return_value = None
+
+    with pytest.raises(CheckupCenterNotFoundError):
+        await service.delete_checkup_center(99, _ADMIN, _CLIENT)
+
+    repository.delete_checkup_center.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+async def test_delete_checkup_center_integrity_error_raises_in_use(
+    service: CheckupCenterService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    repository.get_checkup_center.return_value = _center(mocker, id=12)
+    repository.delete_checkup_center.side_effect = IntegrityError("foreign key")
+
+    with pytest.raises(CenterInUseError):
+        await service.delete_checkup_center(12, _ADMIN, _CLIENT)
+
+    audit_service.record.assert_not_awaited()

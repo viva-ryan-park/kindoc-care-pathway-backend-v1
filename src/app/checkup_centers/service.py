@@ -8,6 +8,7 @@ from app.audit_logs.service import AuditLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.exceptions import (
     CenterCodeDuplicatedError,
+    CenterInUseError,
     CheckupCenterNotFoundError,
     HospitalCategoryNotFoundError,
 )
@@ -145,6 +146,33 @@ class CheckupCenterService:
         if await self.repository.exists_checkup_center_code(code):
             raise CenterCodeDuplicatedError()
 
+    async def delete_checkup_center(
+        self, center_id: int, account: CurrentAccount, client: ClientInfo
+    ) -> None:
+        """센터를 지우고 지우기 전 값을 감사 기록에 남긴다. 병원대분류는 그대로 둔다.
+
+        - 없는 센터: CheckupCenterNotFoundError (404)
+        - 계정이 붙은 센터: CenterInUseError (409)
+        """
+        try:
+            async with in_transaction():
+                center = await self.repository.get_checkup_center(center_id)
+                if center is None:
+                    raise CheckupCenterNotFoundError()
+                before_value = _center_values(center)
+                await self.repository.delete_checkup_center(center)
+                await self._record(
+                    AuditAction.CENTER_DELETED,
+                    AuditTargetType.CHECKUP_CENTER,
+                    center_id,
+                    account_actor(account),
+                    client,
+                    before_value=before_value,
+                )
+        except IntegrityError as error:
+            # 계정이 붙은 센터는 외래키(RESTRICT)가 막는다.
+            raise CenterInUseError() from error
+
     async def list_center_groups(self) -> list[CenterGroupResponse]:
         groups = await self.repository.find_center_groups()
         return [CenterGroupResponse(id=group.id, name=group.group_name) for group in groups]
@@ -239,6 +267,19 @@ def _audit_values(data: CheckupCenterCreateData) -> dict[str, Any]:
         "address_full": data.address_full,
         "group_id": data.group_id,
         "is_operation": data.is_operation,
+    }
+
+
+def _center_values(center: CheckupCenter) -> dict[str, Any]:
+    """감사 기록에 남길 저장된 센터 값. 등록 때 남기는 칸과 같다."""
+    return {
+        "code": center.code,
+        "name_kor": center.name_kor,
+        "hospital_category_id": center.hospital_category_id,
+        "tel": center.tel,
+        "address_full": center.address_full,
+        "group_id": center.group_id,
+        "is_operation": center.is_operation,
     }
 
 

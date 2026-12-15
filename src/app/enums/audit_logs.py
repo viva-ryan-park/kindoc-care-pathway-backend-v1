@@ -36,6 +36,8 @@ class AuditAction(StrEnum):
     CENTER_CREATED = "CENTER_CREATED"
     # before_value·after_value 에 바뀐 칸만. 바뀐 칸이 없으면 남기지 않는다.
     CENTER_UPDATED = "CENTER_UPDATED"
+    # before_value 에 지우기 전 칸 전부.
+    CENTER_DELETED = "CENTER_DELETED"
     # 센터 등록·수정 때 병원대분류가 새로 생겼다. after_value 에 이름.
     CENTER_GROUP_CREATED = "CENTER_GROUP_CREATED"
 

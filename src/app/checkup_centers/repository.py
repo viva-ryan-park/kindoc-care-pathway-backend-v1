@@ -64,6 +64,9 @@ class CheckupCenterRepository:
         """changes: 바꿀 DB 칸 이름과 새 값."""
         await center.update_from_dict(changes).save()
 
+    async def delete_checkup_center(self, center: CheckupCenter) -> None:
+        await center.delete()
+
     async def get_hospital_category_by_code(self, code: str) -> HospitalCategory | None:
         return await HospitalCategory.get_or_none(code=code)
 

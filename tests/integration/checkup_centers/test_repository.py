@@ -251,3 +251,12 @@ async def test_get_or_create_center_group_name_differs_in_case_returns_existing(
     group, is_created = await repository.get_or_create_center_group("kmi")
 
     assert (group.id, is_created) == (existing.id, False)
+
+
+async def test_delete_checkup_center_removes_row() -> None:
+    repository = CheckupCenterRepository()
+    center = await create_checkup_center()
+
+    await repository.delete_checkup_center(center)
+
+    assert not await CheckupCenter.filter(id=center.id).exists()

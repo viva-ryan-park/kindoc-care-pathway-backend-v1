@@ -2,7 +2,9 @@
 
 import pytest
 from httpx import AsyncClient
+from pytest_mock import MockerFixture
 
+from app.audit_logs.service import AuditLogService
 from app.db.models import AuditLog, CenterGroup, CheckupCenter
 from app.enums.accounts import AccountType
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
@@ -497,6 +499,92 @@ async def test_create_update_checkup_center_hospital_account_returns_403(
     url = _CENTERS_URL if method == "POST" else f"{_CENTERS_URL}/{center.id}"
 
     response = await client.request(method, url, json=_create_body(), headers=headers)
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ADMIN_REQUIRED"
+
+
+async def test_delete_checkup_center_returns_204_and_records_values_before(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    category = await create_hospital_category(name="종합병원")
+    group = await create_center_group(group_name="KMI")
+    center = await create_checkup_center(
+        code="H00012", name_kor="KMI 강남", hospital_category=category, group=group
+    )
+
+    response = await client.delete(f"{_CENTERS_URL}/{center.id}", headers=headers)
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert not await CheckupCenter.filter(id=center.id).exists()
+    # 병원대분류는 지우지 않는다.
+    assert await CenterGroup.filter(id=group.id).exists()
+    log = await AuditLog.get(action=AuditAction.CENTER_DELETED)
+    assert (log.target_type, log.target_id) == (AuditTargetType.CHECKUP_CENTER, str(center.id))
+    assert log.before_value == {
+        "code": "H00012",
+        "name_kor": "KMI 강남",
+        "hospital_category_id": category.id,
+        "tel": "0212345678",
+        "address_full": "서울 강남구 테헤란로 123, 5층",
+        "group_id": group.id,
+        "is_operation": True,
+    }
+    assert log.after_value is None
+    assert log.actor_type == AuditActorType.ADMIN
+
+
+async def test_delete_checkup_center_with_account_returns_409_and_keeps_all(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    center = await create_checkup_center()
+    await create_account(
+        email="kim@kindoc.care", account_type=AccountType.USER, center_id=center.id
+    )
+
+    response = await client.delete(f"{_CENTERS_URL}/{center.id}", headers=headers)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "CENTER_IN_USE"
+    assert await CheckupCenter.filter(id=center.id).exists()
+    assert not await AuditLog.filter(action=AuditAction.CENTER_DELETED).exists()
+
+
+async def test_delete_checkup_center_audit_failure_keeps_center(
+    client: AsyncClient, mocker: MockerFixture
+) -> None:
+    headers = await _admin_headers(client)
+    center = await create_checkup_center()
+    # 감사 기록이 실패하면 삭제도 취소된다 (같은 트랜잭션).
+    mocker.patch.object(AuditLogService, "record", side_effect=RuntimeError("audit failed"))
+
+    response = await client.delete(f"{_CENTERS_URL}/{center.id}", headers=headers)
+
+    assert response.status_code == 500
+    assert await CheckupCenter.filter(id=center.id).exists()
+
+
+async def test_delete_checkup_center_unknown_id_returns_404(client: AsyncClient) -> None:
+    headers = await _admin_headers(client)
+
+    response = await client.delete(f"{_CENTERS_URL}/999999", headers=headers)
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "CENTER_NOT_FOUND"
+
+
+async def test_delete_checkup_center_hospital_account_returns_403(client: AsyncClient) -> None:
+    center = await create_checkup_center()
+    account = await create_account(account_type=AccountType.USER, center_id=center.id)
+    login = await client.post(
+        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
+    )
+    headers = {"Authorization": f"Bearer {login.json()['data']['accessToken']}"}
+
+    response = await client.delete(f"{_CENTERS_URL}/{center.id}", headers=headers)
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "ADMIN_REQUIRED"
