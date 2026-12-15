@@ -1,3 +1,11 @@
+from typing import Any
+
+from tortoise.exceptions import IntegrityError
+from tortoise.transactions import in_transaction
+
+from app.audit_logs.schemas import AuditActor, AuditEntry, account_actor
+from app.audit_logs.service import AuditLogService
+from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.exceptions import (
     CenterCodeDuplicatedError,
     CheckupCenterNotFoundError,
@@ -6,18 +14,23 @@ from app.checkup_centers.exceptions import (
 from app.checkup_centers.repository import CheckupCenterRepository
 from app.checkup_centers.schemas import (
     CenterGroupResponse,
+    CheckupCenterCreateData,
+    CheckupCenterCreateRequest,
     CheckupCenterListItem,
     CheckupCenterListQuery,
     CheckupCenterResponse,
+    CheckupCenterUpdateRequest,
 )
 from app.core.pagination import to_page_response
 from app.core.responses import PageResponse
 from app.db.models import CheckupCenter
+from app.enums.audit_logs import AuditAction, AuditTargetType
 
 
 class CheckupCenterService:
-    def __init__(self, repository: CheckupCenterRepository) -> None:
+    def __init__(self, repository: CheckupCenterRepository, audit_service: AuditLogService) -> None:
         self.repository = repository
+        self.audit_service = audit_service
 
     async def list_checkup_centers(
         self, query: CheckupCenterListQuery
@@ -42,17 +55,87 @@ class CheckupCenterService:
         center = await self.repository.get_checkup_center(center_id)
         if center is None:
             raise CheckupCenterNotFoundError()
-        return CheckupCenterResponse(
-            id=center.id,
-            name=center.name_kor,
-            code=center.code,
-            category=center.hospital_category.name,
-            tel=center.tel,
-            address=center.address_full,
-            is_group=center.group is not None,
-            group_name=_group_name(center),
-            is_operation=center.is_operation,
-        )
+        return _to_response(center)
+
+    async def create_checkup_center(
+        self, request: CheckupCenterCreateRequest, account: CurrentAccount, client: ClientInfo
+    ) -> CheckupCenterResponse:
+        """센터를 등록하고 감사 기록을 남긴다.
+
+        기존과 같이 병원카테고리 → 병원대분류 → 병원코드 순서로 본다.
+
+        - 없는 병원카테고리 이름: HospitalCategoryNotFoundError (404)
+        - 이미 있는 병원코드: CenterCodeDuplicatedError (409)
+        """
+        actor = account_actor(account)
+        try:
+            async with in_transaction():
+                hospital_category_id = await self._hospital_category_id(request.category)
+                group_id = await self._group_id(request.is_group, request.group_name, actor, client)
+                if await self.repository.exists_checkup_center_code(request.code):
+                    raise CenterCodeDuplicatedError()
+                data = CheckupCenterCreateData(
+                    code=request.code,
+                    name_kor=request.name,
+                    hospital_category_id=hospital_category_id,
+                    tel=request.tel,
+                    address_full=request.address,
+                    group_id=group_id,
+                    is_operation=request.is_operation,
+                )
+                center = await self.repository.create_checkup_center(data)
+                await self._record(
+                    AuditAction.CENTER_CREATED,
+                    AuditTargetType.CHECKUP_CENTER,
+                    center.id,
+                    actor,
+                    client,
+                    after_value=_audit_values(data),
+                )
+        except IntegrityError as error:
+            # 위에서 확인한 뒤 같은 병원코드가 동시에 저장되면 DB 고유 제약이 막는다.
+            raise CenterCodeDuplicatedError() from error
+        return await self.get_checkup_center(center.id)
+
+    async def update_checkup_center(
+        self,
+        center_id: int,
+        request: CheckupCenterUpdateRequest,
+        account: CurrentAccount,
+        client: ClientInfo,
+    ) -> CheckupCenterResponse:
+        """보낸 칸 가운데 바뀐 칸만 저장하고 감사 기록에 이전·새 값을 남긴다.
+
+        바뀐 칸이 없으면 저장도 기록도 하지 않는다. 확인 순서와 오류는 등록과 같고,
+        없는 센터는 CheckupCenterNotFoundError (404).
+        """
+        actor = account_actor(account)
+        try:
+            async with in_transaction():
+                center = await self.repository.get_checkup_center(center_id)
+                if center is None:
+                    raise CheckupCenterNotFoundError()
+                changes = await self._changes(center, request, actor, client)
+                if "code" in changes and await self.repository.exists_checkup_center_code(
+                    changes["code"], exclude_center_id=center.id
+                ):
+                    raise CenterCodeDuplicatedError()
+                if changes:
+                    before_value = {name: getattr(center, name) for name in changes}
+                    await self.repository.update_checkup_center(center, changes)
+                    await self._record(
+                        AuditAction.CENTER_UPDATED,
+                        AuditTargetType.CHECKUP_CENTER,
+                        center.id,
+                        actor,
+                        client,
+                        before_value=before_value,
+                        after_value=changes,
+                    )
+        except IntegrityError as error:
+            # 위에서 확인한 뒤 같은 병원코드가 동시에 저장되면 DB 고유 제약이 막는다.
+            raise CenterCodeDuplicatedError() from error
+        return await self.get_checkup_center(center_id)
 
     async def ensure_center_code_available(self, code: str) -> None:
         """새 센터에 쓸 수 있는 병원코드인지 확인한다.
@@ -65,6 +148,112 @@ class CheckupCenterService:
     async def list_center_groups(self) -> list[CenterGroupResponse]:
         groups = await self.repository.find_center_groups()
         return [CenterGroupResponse(id=group.id, name=group.group_name) for group in groups]
+
+    async def _changes(
+        self,
+        center: CheckupCenter,
+        request: CheckupCenterUpdateRequest,
+        actor: AuditActor,
+        client: ClientInfo,
+    ) -> dict[str, Any]:
+        """보낸 칸을 DB 칸 이름과 값으로 바꾸고, 지금 값과 다른 것만 돌려준다."""
+        sent = request.model_dump(by_alias=False, exclude_none=True)
+        values: dict[str, Any] = {}
+        if "name" in sent:
+            values["name_kor"] = sent["name"]
+        if "code" in sent:
+            values["code"] = sent["code"]
+        if "category" in sent:
+            values["hospital_category_id"] = await self._hospital_category_id(sent["category"])
+        if "is_group" in sent:
+            values["group_id"] = await self._group_id(
+                sent["is_group"], sent["group_name"], actor, client
+            )
+        if "tel" in sent:
+            values["tel"] = sent["tel"]
+        if "address" in sent:
+            values["address_full"] = sent["address"]
+        if "is_operation" in sent:
+            values["is_operation"] = sent["is_operation"]
+        return {name: value for name, value in values.items() if getattr(center, name) != value}
+
+    async def _hospital_category_id(self, name: str) -> int:
+        hospital_category = await self.repository.get_hospital_category_by_name(name)
+        if hospital_category is None:
+            raise HospitalCategoryNotFoundError()
+        hospital_category_id: int = hospital_category.id
+        return hospital_category_id
+
+    async def _group_id(
+        self, is_group: bool, group_name: str, actor: AuditActor, client: ClientInfo
+    ) -> int | None:
+        """병원대분류 번호. 없으면 None. 이름으로 찾고 없으면 만들어 감사 기록을 남긴다."""
+        # 기존과 같이 병원대분류가 없으면 이름을 보내도 쓰지 않는다.
+        if not is_group:
+            return None
+        group, is_created = await self.repository.get_or_create_center_group(group_name)
+        if is_created:
+            await self._record(
+                AuditAction.CENTER_GROUP_CREATED,
+                AuditTargetType.CENTER_GROUP,
+                group.id,
+                actor,
+                client,
+                after_value={"group_name": group.group_name},
+            )
+        group_id: int = group.id
+        return group_id
+
+    async def _record(
+        self,
+        action: AuditAction,
+        target_type: AuditTargetType,
+        target_id: int,
+        actor: AuditActor,
+        client: ClientInfo,
+        *,
+        before_value: dict[str, Any] | None = None,
+        after_value: dict[str, Any] | None = None,
+    ) -> None:
+        await self.audit_service.record(
+            AuditEntry(
+                action=action,
+                actor=actor,
+                target_type=target_type,
+                target_id=str(target_id),
+                before_value=before_value,
+                after_value=after_value,
+                ip_address=client.ip_address,
+                user_agent=client.user_agent,
+            )
+        )
+
+
+def _audit_values(data: CheckupCenterCreateData) -> dict[str, Any]:
+    """감사 기록에 남길 등록 값. 키는 DB 칸 이름이다."""
+    return {
+        "code": data.code,
+        "name_kor": data.name_kor,
+        "hospital_category_id": data.hospital_category_id,
+        "tel": data.tel,
+        "address_full": data.address_full,
+        "group_id": data.group_id,
+        "is_operation": data.is_operation,
+    }
+
+
+def _to_response(center: CheckupCenter) -> CheckupCenterResponse:
+    return CheckupCenterResponse(
+        id=center.id,
+        name=center.name_kor,
+        code=center.code,
+        category=center.hospital_category.name,
+        tel=center.tel,
+        address=center.address_full,
+        is_group=center.group is not None,
+        group_name=_group_name(center),
+        is_operation=center.is_operation,
+    )
 
 
 def _group_name(center: CheckupCenter) -> str:

@@ -1,20 +1,42 @@
 """CheckupCenterService 단위 테스트 — repository 를 mock 으로 바꿔 업무 규칙만 본다."""
 
+from contextlib import nullcontext
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi_pagination import Page
 from pytest_mock import MockerFixture
+from tortoise.exceptions import IntegrityError
 
+from app.audit_logs.schemas import AuditEntry, account_actor
+from app.audit_logs.service import AuditLogService
+from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.exceptions import (
     CenterCodeDuplicatedError,
     CheckupCenterNotFoundError,
     HospitalCategoryNotFoundError,
 )
 from app.checkup_centers.repository import CheckupCenterRepository
-from app.checkup_centers.schemas import CheckupCenterListQuery
+from app.checkup_centers.schemas import (
+    CheckupCenterCreateData,
+    CheckupCenterCreateRequest,
+    CheckupCenterListQuery,
+    CheckupCenterUpdateRequest,
+)
 from app.checkup_centers.service import CheckupCenterService
 from app.db.models import CenterGroup, CheckupCenter, HospitalCategory
+from app.enums.accounts import AccountType
+from app.enums.audit_logs import AuditAction, AuditTargetType
+
+_ADMIN = CurrentAccount(
+    id=1,
+    user_key="0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f",
+    name="김관리",
+    account_type=AccountType.ADMIN,
+    center_id=None,
+    is_password_change_required=False,
+)
+_CLIENT = ClientInfo(ip_address="203.0.113.5", user_agent="Chrome/1")
 
 
 @pytest.fixture
@@ -25,8 +47,20 @@ def repository(mocker: MockerFixture) -> AsyncMock:
 
 
 @pytest.fixture
-def service(repository: AsyncMock) -> CheckupCenterService:
-    return CheckupCenterService(repository)
+def audit_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(AuditLogService, instance=True)
+    return mock
+
+
+@pytest.fixture(autouse=True)
+def _no_transaction(mocker: MockerFixture) -> None:
+    # 단위 테스트에는 DB 연결이 없다. 트랜잭션은 통합 테스트에서 본다.
+    mocker.patch("app.checkup_centers.service.in_transaction", return_value=nullcontext())
+
+
+@pytest.fixture
+def service(repository: AsyncMock, audit_service: AsyncMock) -> CheckupCenterService:
+    return CheckupCenterService(repository, audit_service)
 
 
 def _query(**fields: object) -> CheckupCenterListQuery:
@@ -56,7 +90,9 @@ def _center(
         code="H00001",
         name_kor="강남센터",
         group=group,
+        group_id=None if group is None else group.id,
         hospital_category=category,
+        hospital_category_id=category.id,
         tel="0212345678",
         address_full="서울 강남구 테헤란로 123, 5층",
         is_operation=is_operation,
@@ -205,3 +241,334 @@ async def test_list_center_groups_returns_id_and_name(
         {"id": 1, "name": "KMI"},
         {"id": 2, "name": "하나로"},
     ]
+
+
+def _create_request(**fields: object) -> CheckupCenterCreateRequest:
+    values: dict[str, object] = {
+        "name": "강남센터",
+        "code": "H00001",
+        "category": "종합병원",
+        "tel": "0212345678",
+        "address": "서울 강남구 테헤란로 123, 5층",
+        "is_group": True,
+        "group_name": "KMI",
+    }
+    return CheckupCenterCreateRequest.model_validate(values | fields, by_name=True)
+
+
+def _update_request(**fields: object) -> CheckupCenterUpdateRequest:
+    return CheckupCenterUpdateRequest.model_validate(fields, by_name=True)
+
+
+def _entry(
+    action: AuditAction,
+    target_type: AuditTargetType,
+    target_id: int,
+    *,
+    before_value: dict[str, object] | None = None,
+    after_value: dict[str, object] | None = None,
+) -> AuditEntry:
+    return AuditEntry(
+        action=action,
+        actor=account_actor(_ADMIN),
+        target_type=target_type,
+        target_id=str(target_id),
+        before_value=before_value,
+        after_value=after_value,
+        ip_address="203.0.113.5",
+        user_agent="Chrome/1",
+    )
+
+
+def _category(mocker: MockerFixture, *, id: int = 11) -> HospitalCategory:
+    category: HospitalCategory = mocker.Mock(spec=HospitalCategory, id=id)
+    return category
+
+
+async def test_create_checkup_center_new_group_saves_center_and_records_both(
+    service: CheckupCenterService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    repository.get_hospital_category_by_name.return_value = _category(mocker)
+    repository.get_or_create_center_group.return_value = (_group(mocker, id=4), True)
+    repository.exists_checkup_center_code.return_value = False
+    repository.create_checkup_center.return_value = _center(mocker, id=12)
+    repository.get_checkup_center.return_value = _center(mocker, id=12, group=_group(mocker, id=4))
+
+    result = await service.create_checkup_center(_create_request(), _ADMIN, _CLIENT)
+
+    repository.get_hospital_category_by_name.assert_awaited_once_with("종합병원")
+    repository.get_or_create_center_group.assert_awaited_once_with("KMI")
+    repository.exists_checkup_center_code.assert_awaited_once_with("H00001")
+    data = CheckupCenterCreateData(
+        code="H00001",
+        name_kor="강남센터",
+        hospital_category_id=11,
+        tel="0212345678",
+        address_full="서울 강남구 테헤란로 123, 5층",
+        group_id=4,
+        is_operation=True,
+    )
+    repository.create_checkup_center.assert_awaited_once_with(data)
+    assert [call.args[0] for call in audit_service.record.await_args_list] == [
+        _entry(
+            AuditAction.CENTER_GROUP_CREATED,
+            AuditTargetType.CENTER_GROUP,
+            4,
+            after_value={"group_name": "KMI"},
+        ),
+        _entry(
+            AuditAction.CENTER_CREATED,
+            AuditTargetType.CHECKUP_CENTER,
+            12,
+            after_value={
+                "code": "H00001",
+                "name_kor": "강남센터",
+                "hospital_category_id": 11,
+                "tel": "0212345678",
+                "address_full": "서울 강남구 테헤란로 123, 5층",
+                "group_id": 4,
+                "is_operation": True,
+            },
+        ),
+    ]
+    # 응답은 저장한 뒤 다시 읽은 센터 상세다.
+    repository.get_checkup_center.assert_awaited_once_with(12)
+    assert (result.id, result.is_group, result.group_name) == (12, True, "KMI")
+
+
+async def test_create_checkup_center_existing_group_records_center_only(
+    service: CheckupCenterService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    repository.get_hospital_category_by_name.return_value = _category(mocker)
+    repository.get_or_create_center_group.return_value = (_group(mocker, id=4), False)
+    repository.exists_checkup_center_code.return_value = False
+    repository.create_checkup_center.return_value = _center(mocker, id=12)
+    repository.get_checkup_center.return_value = _center(mocker, id=12)
+
+    await service.create_checkup_center(_create_request(is_operation=False), _ADMIN, _CLIENT)
+
+    assert repository.create_checkup_center.await_args.args[0].group_id == 4
+    assert repository.create_checkup_center.await_args.args[0].is_operation is False
+    actions = [call.args[0].action for call in audit_service.record.await_args_list]
+    assert actions == [AuditAction.CENTER_CREATED]
+
+
+async def test_create_checkup_center_no_group_ignores_group_name(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.get_hospital_category_by_name.return_value = _category(mocker)
+    repository.exists_checkup_center_code.return_value = False
+    repository.create_checkup_center.return_value = _center(mocker, id=12)
+    repository.get_checkup_center.return_value = _center(mocker, id=12)
+
+    await service.create_checkup_center(
+        _create_request(is_group=False, group_name="KMI"), _ADMIN, _CLIENT
+    )
+
+    repository.get_or_create_center_group.assert_not_awaited()
+    assert repository.create_checkup_center.await_args.args[0].group_id is None
+
+
+async def test_create_checkup_center_unknown_category_raises_not_found(
+    service: CheckupCenterService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.get_hospital_category_by_name.return_value = None
+
+    with pytest.raises(HospitalCategoryNotFoundError):
+        await service.create_checkup_center(_create_request(), _ADMIN, _CLIENT)
+
+    repository.get_or_create_center_group.assert_not_awaited()
+    repository.create_checkup_center.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+async def test_create_checkup_center_existing_code_raises_conflict(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.get_hospital_category_by_name.return_value = _category(mocker)
+    repository.get_or_create_center_group.return_value = (_group(mocker, id=4), False)
+    repository.exists_checkup_center_code.return_value = True
+
+    with pytest.raises(CenterCodeDuplicatedError):
+        await service.create_checkup_center(_create_request(), _ADMIN, _CLIENT)
+
+    repository.create_checkup_center.assert_not_awaited()
+
+
+async def test_create_checkup_center_integrity_error_raises_conflict(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.get_hospital_category_by_name.return_value = _category(mocker)
+    repository.get_or_create_center_group.return_value = (_group(mocker, id=4), False)
+    repository.exists_checkup_center_code.return_value = False
+    repository.create_checkup_center.side_effect = IntegrityError("duplicate code")
+
+    with pytest.raises(CenterCodeDuplicatedError):
+        await service.create_checkup_center(_create_request(), _ADMIN, _CLIENT)
+
+
+async def test_update_checkup_center_changed_fields_saves_and_records_only_changes(
+    service: CheckupCenterService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    center = _center(mocker, id=12)
+    repository.get_checkup_center.return_value = center
+    # 연락처는 지금 값과 같아 바뀐 칸에 들어가지 않는다.
+    request = _update_request(name="강남센터2", tel="0212345678", is_operation=False)
+
+    await service.update_checkup_center(12, request, _ADMIN, _CLIENT)
+
+    changes = {"name_kor": "강남센터2", "is_operation": False}
+    repository.update_checkup_center.assert_awaited_once_with(center, changes)
+    audit_service.record.assert_awaited_once_with(
+        _entry(
+            AuditAction.CENTER_UPDATED,
+            AuditTargetType.CHECKUP_CENTER,
+            12,
+            before_value={"name_kor": "강남센터", "is_operation": True},
+            after_value=changes,
+        )
+    )
+    repository.exists_checkup_center_code.assert_not_awaited()
+
+
+async def test_update_checkup_center_nothing_changed_skips_save_and_record(
+    service: CheckupCenterService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    repository.get_checkup_center.return_value = _center(mocker, id=12)
+    repository.get_hospital_category_by_name.return_value = _category(mocker)
+
+    result = await service.update_checkup_center(
+        12, _update_request(name="강남센터", category="종합병원"), _ADMIN, _CLIENT
+    )
+
+    repository.update_checkup_center.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+    assert result.id == 12
+
+
+async def test_update_checkup_center_unknown_id_raises_not_found(
+    service: CheckupCenterService, repository: AsyncMock
+) -> None:
+    repository.get_checkup_center.return_value = None
+
+    with pytest.raises(CheckupCenterNotFoundError):
+        await service.update_checkup_center(99, _update_request(name="A"), _ADMIN, _CLIENT)
+
+
+async def test_update_checkup_center_code_used_by_other_raises_conflict(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.get_checkup_center.return_value = _center(mocker, id=12)
+    repository.exists_checkup_center_code.return_value = True
+
+    with pytest.raises(CenterCodeDuplicatedError):
+        await service.update_checkup_center(12, _update_request(code="H00002"), _ADMIN, _CLIENT)
+
+    repository.exists_checkup_center_code.assert_awaited_once_with("H00002", exclude_center_id=12)
+    repository.update_checkup_center.assert_not_awaited()
+
+
+async def test_update_checkup_center_integrity_error_raises_conflict(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.get_checkup_center.return_value = _center(mocker, id=12)
+    repository.exists_checkup_center_code.return_value = False
+    repository.update_checkup_center.side_effect = IntegrityError("duplicate code")
+
+    with pytest.raises(CenterCodeDuplicatedError):
+        await service.update_checkup_center(12, _update_request(code="H00002"), _ADMIN, _CLIENT)
+
+
+async def test_update_checkup_center_group_off_clears_group(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    center = _center(mocker, id=12, group=_group(mocker, id=3))
+    repository.get_checkup_center.return_value = center
+
+    await service.update_checkup_center(
+        12, _update_request(is_group=False, group_name="KMI"), _ADMIN, _CLIENT
+    )
+
+    repository.get_or_create_center_group.assert_not_awaited()
+    repository.update_checkup_center.assert_awaited_once_with(center, {"group_id": None})
+
+
+async def test_update_checkup_center_new_group_records_group_and_center(
+    service: CheckupCenterService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    center = _center(mocker, id=12, group=_group(mocker, id=3))
+    repository.get_checkup_center.return_value = center
+    repository.get_or_create_center_group.return_value = (
+        _group(mocker, id=4, group_name="하나로"),
+        True,
+    )
+
+    await service.update_checkup_center(
+        12, _update_request(is_group=True, group_name="하나로"), _ADMIN, _CLIENT
+    )
+
+    repository.update_checkup_center.assert_awaited_once_with(center, {"group_id": 4})
+    actions = [call.args[0].action for call in audit_service.record.await_args_list]
+    assert actions == [AuditAction.CENTER_GROUP_CREATED, AuditAction.CENTER_UPDATED]
+
+
+async def test_update_checkup_center_unknown_category_raises_not_found(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.get_checkup_center.return_value = _center(mocker, id=12)
+    repository.get_hospital_category_by_name.return_value = None
+
+    with pytest.raises(HospitalCategoryNotFoundError):
+        await service.update_checkup_center(12, _update_request(category="없음"), _ADMIN, _CLIENT)
+
+    repository.update_checkup_center.assert_not_awaited()
+
+
+async def test_update_checkup_center_all_fields_maps_to_db_columns(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    center = _center(mocker, id=12)
+    repository.get_checkup_center.return_value = center
+    repository.get_hospital_category_by_name.return_value = _category(mocker, id=21)
+    repository.get_or_create_center_group.return_value = (_group(mocker, id=4), False)
+    repository.exists_checkup_center_code.return_value = False
+    request = _update_request(
+        name="강남센터2",
+        code="H00002",
+        category="의원",
+        tel="021111",
+        address="서울 서초구",
+        is_group=True,
+        group_name="KMI",
+        is_operation=False,
+    )
+
+    await service.update_checkup_center(12, request, _ADMIN, _CLIENT)
+
+    repository.update_checkup_center.assert_awaited_once_with(
+        center,
+        {
+            "name_kor": "강남센터2",
+            "code": "H00002",
+            "hospital_category_id": 21,
+            "group_id": 4,
+            "tel": "021111",
+            "address_full": "서울 서초구",
+            "is_operation": False,
+        },
+    )

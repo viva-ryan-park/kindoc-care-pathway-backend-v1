@@ -3,7 +3,9 @@
 import pytest
 from httpx import AsyncClient
 
+from app.db.models import AuditLog, CenterGroup, CheckupCenter
 from app.enums.accounts import AccountType
+from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import (
     create_center_group,
@@ -219,3 +221,282 @@ async def test_center_apis_no_token_returns_401(client: AsyncClient, url: str) -
     response = await client.get(url)
 
     assert response.status_code == 401
+
+
+def _create_body(**fields: object) -> dict[str, object]:
+    body: dict[str, object] = {
+        "name": "KMI 강남",
+        "code": "H00012",
+        "category": "종합병원",
+        "tel": "02-1234-5678",
+        "address": "서울 강남구 테헤란로 1",
+        "isGroup": True,
+        "groupName": "KMI",
+    }
+    return body | fields
+
+
+async def test_create_checkup_center_new_group_returns_201_and_records_audit(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    category = await create_hospital_category(name="종합병원")
+    body = _create_body(name="  KMI 강남 ", isOperation=False)
+
+    response = await client.post(
+        _CENTERS_URL, json=body, headers=headers | {"X-Forwarded-For": "203.0.113.5"}
+    )
+
+    assert response.status_code == 201
+    data = response.json()["data"]
+    center = await CheckupCenter.get(id=data["id"])
+    group = await CenterGroup.get(group_name="KMI")
+    assert data == {
+        "id": center.id,
+        "name": "KMI 강남",
+        "code": "H00012",
+        "category": "종합병원",
+        "tel": "02-1234-5678",
+        "address": "서울 강남구 테헤란로 1",
+        "isGroup": True,
+        "groupName": "KMI",
+        "isOperation": False,
+    }
+    assert (center.hospital_category_id, center.group_id) == (category.id, group.id)
+    logs = await AuditLog.filter(target_type__not=AuditTargetType.ACCOUNT).order_by("id")
+    assert [(log.action, log.target_type, log.target_id) for log in logs] == [
+        (AuditAction.CENTER_GROUP_CREATED, AuditTargetType.CENTER_GROUP, str(group.id)),
+        (AuditAction.CENTER_CREATED, AuditTargetType.CHECKUP_CENTER, str(center.id)),
+    ]
+    assert logs[0].after_value == {"group_name": "KMI"}
+    assert logs[1].before_value is None
+    assert logs[1].after_value == {
+        "code": "H00012",
+        "name_kor": "KMI 강남",
+        "hospital_category_id": category.id,
+        "tel": "02-1234-5678",
+        "address_full": "서울 강남구 테헤란로 1",
+        "group_id": group.id,
+        "is_operation": False,
+    }
+    assert all(log.actor_type == AuditActorType.ADMIN for log in logs)
+    assert all(log.ip_address == "203.0.113.5" for log in logs)
+
+
+async def test_create_checkup_center_group_name_differs_in_case_uses_existing_group(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    await create_hospital_category(name="종합병원")
+    group = await create_center_group(group_name="KMI")
+
+    response = await client.post(_CENTERS_URL, json=_create_body(groupName="kmi"), headers=headers)
+
+    assert response.status_code == 201
+    assert response.json()["data"]["groupName"] == "KMI"
+    assert await CenterGroup.all().count() == 1
+    center = await CheckupCenter.get(id=response.json()["data"]["id"])
+    assert center.group_id == group.id
+    logs = await AuditLog.filter(target_type__not=AuditTargetType.ACCOUNT)
+    assert [log.action for log in logs] == [AuditAction.CENTER_CREATED]
+
+
+async def test_create_checkup_center_no_group_ignores_group_name(client: AsyncClient) -> None:
+    headers = await _admin_headers(client)
+    await create_hospital_category(name="종합병원")
+
+    response = await client.post(
+        _CENTERS_URL, json=_create_body(isGroup=False, groupName="KMI"), headers=headers
+    )
+
+    assert response.status_code == 201
+    assert (response.json()["data"]["isGroup"], response.json()["data"]["groupName"]) == (
+        False,
+        "",
+    )
+    assert await CenterGroup.all().count() == 0
+
+
+async def test_create_checkup_center_existing_code_returns_409_and_saves_nothing(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    category = await create_hospital_category(name="종합병원")
+    await create_checkup_center(code="H00012", hospital_category=category)
+    center_count = await CheckupCenter.all().count()
+
+    response = await client.post(
+        _CENTERS_URL, json=_create_body(groupName="새 그룹"), headers=headers
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "CENTER_CODE_DUPLICATED"
+    # 같은 요청에서 만든 병원대분류와 감사 기록도 함께 취소된다.
+    assert await CheckupCenter.all().count() == center_count
+    assert not await CenterGroup.filter(group_name="새 그룹").exists()
+    assert not await AuditLog.filter(target_type__not=AuditTargetType.ACCOUNT).exists()
+
+
+async def test_create_checkup_center_unknown_category_returns_404(client: AsyncClient) -> None:
+    headers = await _admin_headers(client)
+
+    response = await client.post(_CENTERS_URL, json=_create_body(), headers=headers)
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "HOSPITAL_CATEGORY_NOT_FOUND"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"isGroup": True, "groupName": "  "},
+        {"name": "   "},
+        {"code": "X00012"},
+        {"tel": "0" * 21},
+        {"is_group": True},
+    ],
+)
+async def test_create_checkup_center_invalid_body_returns_400(
+    client: AsyncClient, fields: dict[str, object]
+) -> None:
+    headers = await _admin_headers(client)
+    await create_hospital_category(name="종합병원")
+
+    response = await client.post(_CENTERS_URL, json=_create_body(**fields), headers=headers)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_update_checkup_center_changed_fields_returns_detail_and_records_changes(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    category = await create_hospital_category(name="종합병원")
+    center = await create_checkup_center(
+        code="H00012", name_kor="KMI 강남", hospital_category=category
+    )
+
+    response = await client.patch(
+        f"{_CENTERS_URL}/{center.id}",
+        json={"name": "KMI 강남센터", "tel": "0212345678", "isOperation": False},
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"] == {
+        "id": center.id,
+        "name": "KMI 강남센터",
+        "code": "H00012",
+        "category": "종합병원",
+        "tel": "0212345678",
+        "address": "서울 강남구 테헤란로 123, 5층",
+        "isGroup": False,
+        "groupName": "",
+        "isOperation": False,
+    }
+    saved = await CheckupCenter.get(id=center.id)
+    assert (saved.name_kor, saved.is_operation) == ("KMI 강남센터", False)
+    log = await AuditLog.get(action=AuditAction.CENTER_UPDATED)
+    assert (log.target_type, log.target_id) == (AuditTargetType.CHECKUP_CENTER, str(center.id))
+    # 연락처는 지금 값과 같아 남지 않는다.
+    assert log.before_value == {"name_kor": "KMI 강남", "is_operation": True}
+    assert log.after_value == {"name_kor": "KMI 강남센터", "is_operation": False}
+
+
+async def test_update_checkup_center_group_and_category_changes_ids(client: AsyncClient) -> None:
+    headers = await _admin_headers(client)
+    await create_hospital_category(name="의원")
+    center = await create_checkup_center(group=await create_center_group(group_name="KMI"))
+
+    response = await client.patch(
+        f"{_CENTERS_URL}/{center.id}",
+        json={"category": "의원", "isGroup": True, "groupName": "하나로"},
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert (data["category"], data["isGroup"], data["groupName"]) == ("의원", True, "하나로")
+    new_group = await CenterGroup.get(group_name="하나로")
+    saved = await CheckupCenter.get(id=center.id)
+    assert saved.group_id == new_group.id
+
+
+async def test_update_checkup_center_nothing_changed_saves_no_audit(client: AsyncClient) -> None:
+    headers = await _admin_headers(client)
+    center = await create_checkup_center(name_kor="KMI 강남")
+    before = await CheckupCenter.get(id=center.id)
+
+    response = await client.patch(
+        f"{_CENTERS_URL}/{center.id}", json={"name": " KMI 강남 "}, headers=headers
+    )
+
+    assert response.status_code == 200
+    assert not await AuditLog.filter(action=AuditAction.CENTER_UPDATED).exists()
+    saved = await CheckupCenter.get(id=center.id)
+    assert saved.updated_at == before.updated_at
+
+
+async def test_update_checkup_center_unknown_id_returns_404(client: AsyncClient) -> None:
+    headers = await _admin_headers(client)
+
+    response = await client.patch(f"{_CENTERS_URL}/999999", json={"name": "A"}, headers=headers)
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "CENTER_NOT_FOUND"
+
+
+async def test_update_checkup_center_code_used_by_other_returns_409(client: AsyncClient) -> None:
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00001")
+    center = await create_checkup_center(code="H00002")
+
+    response = await client.patch(
+        f"{_CENTERS_URL}/{center.id}", json={"code": "H00001"}, headers=headers
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "CENTER_CODE_DUPLICATED"
+
+
+async def test_update_checkup_center_same_code_returns_200(client: AsyncClient) -> None:
+    headers = await _admin_headers(client)
+    center = await create_checkup_center(code="H00002")
+
+    response = await client.patch(
+        f"{_CENTERS_URL}/{center.id}", json={"code": "H00002"}, headers=headers
+    )
+
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize("fields", [{"isGroup": True}, {"groupName": "KMI"}])
+async def test_update_checkup_center_group_field_alone_returns_400(
+    client: AsyncClient, fields: dict[str, object]
+) -> None:
+    headers = await _admin_headers(client)
+    center = await create_checkup_center()
+
+    response = await client.patch(f"{_CENTERS_URL}/{center.id}", json=fields, headers=headers)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+async def test_create_update_checkup_center_hospital_account_returns_403(
+    client: AsyncClient, method: str
+) -> None:
+    center = await create_checkup_center()
+    account = await create_account(account_type=AccountType.USER, center_id=center.id)
+    login = await client.post(
+        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
+    )
+    headers = {"Authorization": f"Bearer {login.json()['data']['accessToken']}"}
+    url = _CENTERS_URL if method == "POST" else f"{_CENTERS_URL}/{center.id}"
+
+    response = await client.request(method, url, json=_create_body(), headers=headers)
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ADMIN_REQUIRED"

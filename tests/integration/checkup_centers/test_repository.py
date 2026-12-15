@@ -6,8 +6,9 @@ import pytest
 from tortoise.exceptions import IntegrityError
 
 from app.checkup_centers.repository import CheckupCenterRepository
+from app.checkup_centers.schemas import CheckupCenterCreateData
 from app.core.pagination import PageQuery
-from app.db.models import CheckupCenter
+from app.db.models import CenterGroup, CheckupCenter
 from tests.factories.checkup_centers import (
     create_center_group,
     create_checkup_center,
@@ -169,3 +170,84 @@ async def test_find_center_groups_orders_by_id() -> None:
     groups = await repository.find_center_groups()
 
     assert [group.id for group in groups] == [first.id, second.id]
+
+
+async def test_create_checkup_center_saves_all_fields() -> None:
+    repository = CheckupCenterRepository()
+    category = await create_hospital_category()
+    group = await create_center_group()
+
+    center = await repository.create_checkup_center(
+        CheckupCenterCreateData(
+            code="H00012",
+            name_kor="KMI 강남",
+            hospital_category_id=category.id,
+            tel="02-1234-5678",
+            address_full="서울 강남구 테헤란로 1",
+            group_id=group.id,
+            is_operation=False,
+        )
+    )
+
+    saved = await CheckupCenter.get(id=center.id)
+    assert (saved.code, saved.name_kor, saved.tel, saved.address_full) == (
+        "H00012",
+        "KMI 강남",
+        "02-1234-5678",
+        "서울 강남구 테헤란로 1",
+    )
+    assert (saved.hospital_category_id, saved.group_id, saved.is_operation) == (
+        category.id,
+        group.id,
+        False,
+    )
+
+
+async def test_update_checkup_center_saves_changes_only() -> None:
+    repository = CheckupCenterRepository()
+    center = await create_checkup_center(name_kor="KMI 강남", group=await create_center_group())
+    loaded = await repository.get_checkup_center(center.id)
+    assert loaded is not None
+
+    await repository.update_checkup_center(loaded, {"name_kor": "KMI 강남센터", "group_id": None})
+
+    saved = await CheckupCenter.get(id=center.id)
+    assert (saved.name_kor, saved.group_id, saved.code) == ("KMI 강남센터", None, center.code)
+
+
+async def test_exists_checkup_center_code_excludes_given_center() -> None:
+    repository = CheckupCenterRepository()
+    center = await create_checkup_center(code="H00012")
+
+    assert await repository.exists_checkup_center_code("H00012") is True
+    assert (
+        await repository.exists_checkup_center_code("H00012", exclude_center_id=center.id) is False
+    )
+
+
+async def test_get_hospital_category_by_name_returns_match() -> None:
+    repository = CheckupCenterRepository()
+    category = await create_hospital_category(name="의원")
+
+    found = await repository.get_hospital_category_by_name("의원")
+
+    assert found is not None
+    assert found.id == category.id
+    assert await repository.get_hospital_category_by_name("없음") is None
+
+
+async def test_get_or_create_center_group_new_name_creates() -> None:
+    repository = CheckupCenterRepository()
+    group, is_created = await repository.get_or_create_center_group("KMI")
+
+    assert is_created is True
+    assert await CenterGroup.filter(id=group.id, group_name="KMI").exists()
+
+
+async def test_get_or_create_center_group_name_differs_in_case_returns_existing() -> None:
+    repository = CheckupCenterRepository()
+    existing = await create_center_group(group_name="KMI")
+
+    group, is_created = await repository.get_or_create_center_group("kmi")
+
+    assert (group.id, is_created) == (existing.id, False)

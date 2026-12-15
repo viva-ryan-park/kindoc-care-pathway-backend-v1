@@ -1,6 +1,9 @@
+from typing import Any
+
 from fastapi_pagination import Page
 from tortoise.expressions import Q
 
+from app.checkup_centers.schemas import CheckupCenterCreateData
 from app.core.pagination import PageQuery, paginate
 from app.db.models import CenterGroup, CheckupCenter, HospitalCategory
 
@@ -37,11 +40,43 @@ class CheckupCenterRepository:
             queryset = queryset.filter(group_id=group_id)
         return await paginate(queryset, page_query)
 
-    async def exists_checkup_center_code(self, code: str) -> bool:
-        return await CheckupCenter.filter(code=code).exists()
+    async def exists_checkup_center_code(
+        self, code: str, *, exclude_center_id: int | None = None
+    ) -> bool:
+        """exclude_center_id: 수정할 때 자기 센터는 빼고 본다."""
+        queryset = CheckupCenter.filter(code=code)
+        if exclude_center_id is not None:
+            queryset = queryset.exclude(id=exclude_center_id)
+        return await queryset.exists()
+
+    async def create_checkup_center(self, data: CheckupCenterCreateData) -> CheckupCenter:
+        return await CheckupCenter.create(
+            code=data.code,
+            name_kor=data.name_kor,
+            hospital_category_id=data.hospital_category_id,
+            tel=data.tel,
+            address_full=data.address_full,
+            group_id=data.group_id,
+            is_operation=data.is_operation,
+        )
+
+    async def update_checkup_center(self, center: CheckupCenter, changes: dict[str, Any]) -> None:
+        """changes: 바꿀 DB 칸 이름과 새 값."""
+        await center.update_from_dict(changes).save()
 
     async def get_hospital_category_by_code(self, code: str) -> HospitalCategory | None:
         return await HospitalCategory.get_or_none(code=code)
+
+    async def get_hospital_category_by_name(self, name: str) -> HospitalCategory | None:
+        return await HospitalCategory.get_or_none(name=name)
+
+    async def get_or_create_center_group(self, group_name: str) -> tuple[CenterGroup, bool]:
+        """이름으로 찾고 없으면 만든다. 새로 만들었으면 두 번째 값이 참.
+
+        DB 비교 규칙이 대소문자를 가리지 않아 KMI 로 kmi 를 찾는다.
+        동시에 같은 이름을 만들면 고유 제약에 걸린 쪽이 다시 조회한다 (Tortoise get_or_create).
+        """
+        return await CenterGroup.get_or_create(group_name=group_name)
 
     async def find_center_groups(self) -> list[CenterGroup]:
         return await CenterGroup.all().order_by("id")
