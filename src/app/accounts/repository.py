@@ -15,6 +15,7 @@ class AccountRepository:
             account_type=data.account_type,
             center_id=data.center_id,
             is_active=data.is_active,
+            is_account_manager=data.is_account_manager,
             is_password_change_required=data.is_password_change_required,
         )
         # 응답에 소속 센터가 들어가므로 함께 가져온다.

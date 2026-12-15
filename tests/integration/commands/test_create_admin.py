@@ -28,6 +28,7 @@ async def test_create_admin_valid_input_saves_active_admin_account(app: FastAPI)
     assert (account.name, account.account_type) == ("홍길동", AccountType.ADMIN)
     assert account.center_id is None
     assert account.is_active is True
+    assert account.is_account_manager is True
     assert account.is_password_change_required is False
     assert verify_password(PASSWORD, account.password_hash)
 

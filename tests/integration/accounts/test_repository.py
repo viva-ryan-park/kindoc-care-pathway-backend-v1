@@ -24,6 +24,7 @@ def _create_data(
     email: str,
     user_key: str = "0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f",
     center_id: int | None = None,
+    is_account_manager: bool = False,
 ) -> AccountCreateData:
     return AccountCreateData(
         user_key=user_key,
@@ -34,6 +35,7 @@ def _create_data(
         account_type=AccountType.USER,
         center_id=center_id,
         is_active=True,
+        is_account_manager=is_account_manager,
         is_password_change_required=True,
     )
 
@@ -56,10 +58,22 @@ async def test_create_account_valid_data_saves_all_fields(repository: AccountRep
         center.id,
     )
     assert saved.is_active is True
+    assert saved.is_account_manager is False
     assert saved.is_password_change_required is True
     assert saved.refresh_token_hash == ""
     assert saved.refresh_token_expires_at is None
     assert saved.last_visit_at is None
+
+
+async def test_create_account_account_manager_saves_account_manager(
+    repository: AccountRepository,
+) -> None:
+    account = await repository.create_account(
+        _create_data("kim@kindoc.care", is_account_manager=True)
+    )
+
+    saved = await Account.get(id=account.id)
+    assert saved.is_account_manager is True
 
 
 async def test_create_account_returns_account_with_center(repository: AccountRepository) -> None:

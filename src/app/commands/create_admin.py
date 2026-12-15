@@ -1,6 +1,7 @@
 """첫 관리자 계정을 만든다.
 
 공개 가입 경로가 없으므로 첫 관리자는 서버에서 이 명령으로만 만든다. 그 뒤의 계정은 관리자가 만든다.
+이 명령으로 만든 관리자는 언제나 계정 관리 권한을 가진다.
 비밀번호는 명령 인자로 받지 않는다. 셸 기록과 프로세스 목록에 남기 때문이다.
 
     make create-admin email=admin@kindoc.care name=홍길동
@@ -53,6 +54,8 @@ async def create_admin(email: str, name: str, read_password: PasswordReader = ge
             request,
             SYSTEM_ACTOR,
             reason=AuditReason.SERVER_COMMAND,
+            # 첫 관리자가 다른 계정을 만들 수 있어야 하므로 언제나 계정 관리 권한을 준다.
+            is_account_manager=True,
             # 서버에서 직접 정한 비밀번호라 처음 로그인할 때 바꾸게 하지 않는다.
             is_password_change_required=False,
         )

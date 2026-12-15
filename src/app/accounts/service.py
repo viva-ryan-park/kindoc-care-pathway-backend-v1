@@ -39,13 +39,14 @@ class AccountService:
         actor: AuditActor,
         *,
         reason: str | None = None,
+        is_account_manager: bool,
         is_password_change_required: bool,
     ) -> AccountResponse:
         """계정을 만들고 감사 기록을 남긴다. 이메일이 이미 있으면 AccountEmailDuplicatedError.
 
         actor 는 만든 사람이다 (서버 명령이면 SYSTEM_ACTOR). 계정과 기록은 함께 저장된다.
-        is_password_change_required 는 기본값을 두지 않는다. 만드는 곳마다 처음 로그인할 때
-        비밀번호를 바꾸게 할지 정한다.
+        is_account_manager 와 is_password_change_required 는 기본값을 두지 않는다. 만드는 곳마다
+        계정 관리 권한을 줄지, 처음 로그인할 때 비밀번호를 바꾸게 할지 정한다.
         """
         # bcrypt 는 CPU 를 오래 쓰므로 다른 스레드에서 돌려 다른 요청을 막지 않는다.
         password_hash = await asyncio.to_thread(hash_password, request.password)
@@ -59,6 +60,7 @@ class AccountService:
             account_type=request.account_type,
             center_id=request.center_id,
             is_active=True,
+            is_account_manager=is_account_manager,
             is_password_change_required=is_password_change_required,
         )
         try:

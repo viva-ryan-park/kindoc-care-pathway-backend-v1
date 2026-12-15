@@ -69,6 +69,7 @@ class AccountCreateData:
     account_type: AccountType
     center_id: int | None
     is_active: bool
+    is_account_manager: bool
     is_password_change_required: bool
 
 

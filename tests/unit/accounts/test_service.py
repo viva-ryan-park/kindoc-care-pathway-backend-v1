@@ -81,7 +81,9 @@ async def test_create_account_valid_request_saves_hashed_password_and_active(
 ) -> None:
     repository.create_account.return_value = build_account(id=5)
 
-    await service.create_account(_create_request(), SYSTEM_ACTOR, is_password_change_required=False)
+    await service.create_account(
+        _create_request(), SYSTEM_ACTOR, is_account_manager=False, is_password_change_required=False
+    )
 
     data: AccountCreateData = repository.create_account.await_args.args[0]
     assert (data.email, data.name, data.phone_number) == (
@@ -91,6 +93,7 @@ async def test_create_account_valid_request_saves_hashed_password_and_active(
     )
     assert (data.account_type, data.center_id) == (AccountType.USER, 7)
     assert data.is_active is True
+    assert data.is_account_manager is False
     assert data.is_password_change_required is False
     assert data.password_hash != PASSWORD
     assert verify_password(PASSWORD, data.password_hash)
@@ -102,7 +105,7 @@ async def test_create_account_valid_request_returns_response_without_password(
     repository.create_account.return_value = build_account(id=5, email="kim@kindoc.care")
 
     response = await service.create_account(
-        _create_request(), SYSTEM_ACTOR, is_password_change_required=False
+        _create_request(), SYSTEM_ACTOR, is_account_manager=False, is_password_change_required=False
     )
 
     assert (response.id, response.email) == (5, "kim@kindoc.care")
@@ -116,7 +119,10 @@ async def test_create_account_duplicated_email_raises_duplicated_error(
 
     with pytest.raises(AccountEmailDuplicatedError):
         await service.create_account(
-            _create_request(), SYSTEM_ACTOR, is_password_change_required=False
+            _create_request(),
+            SYSTEM_ACTOR,
+            is_account_manager=False,
+            is_password_change_required=False,
         )
 
     audit_service.record.assert_not_awaited()
@@ -127,8 +133,12 @@ async def test_create_account_valid_request_saves_uuid_user_key_without_prefix(
 ) -> None:
     repository.create_account.return_value = build_account(id=5)
 
-    await service.create_account(_create_request(), SYSTEM_ACTOR, is_password_change_required=False)
-    await service.create_account(_create_request(), SYSTEM_ACTOR, is_password_change_required=False)
+    await service.create_account(
+        _create_request(), SYSTEM_ACTOR, is_account_manager=False, is_password_change_required=False
+    )
+    await service.create_account(
+        _create_request(), SYSTEM_ACTOR, is_account_manager=False, is_password_change_required=False
+    )
 
     first, second = (call.args[0].user_key for call in repository.create_account.await_args_list)
     # 접두어 없이 UUID 문자열 그대로다. UUID 가 아니면 UUID() 가 ValueError 를 낸다.
@@ -401,6 +411,7 @@ async def test_create_account_valid_request_records_account_created(
         _create_request(),
         SYSTEM_ACTOR,
         reason=AuditReason.SERVER_COMMAND,
+        is_account_manager=False,
         is_password_change_required=False,
     )
 
@@ -437,10 +448,25 @@ async def test_create_account_change_required_saves_change_required(
 ) -> None:
     repository.create_account.return_value = build_account(id=5)
 
-    await service.create_account(_create_request(), SYSTEM_ACTOR, is_password_change_required=True)
+    await service.create_account(
+        _create_request(), SYSTEM_ACTOR, is_account_manager=False, is_password_change_required=True
+    )
 
     data: AccountCreateData = repository.create_account.await_args.args[0]
     assert data.is_password_change_required is True
+
+
+async def test_create_account_account_manager_saves_account_manager(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.create_account.return_value = build_account(id=5)
+
+    await service.create_account(
+        _create_request(), SYSTEM_ACTOR, is_account_manager=True, is_password_change_required=False
+    )
+
+    data: AccountCreateData = repository.create_account.await_args.args[0]
+    assert data.is_account_manager is True
 
 
 @pytest.mark.parametrize(
