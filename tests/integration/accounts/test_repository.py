@@ -7,7 +7,12 @@ from fastapi import FastAPI
 from tortoise.exceptions import IntegrityError
 
 from app.accounts.repository import AccountRepository
-from app.accounts.schemas import AccountCreateData, AccountLoginRecord, PasswordUpdateData
+from app.accounts.schemas import (
+    AccountCreateData,
+    AccountListQuery,
+    AccountLoginRecord,
+    PasswordUpdateData,
+)
 from app.db.models import Account, PasswordHistory
 from app.enums.accounts import AccountType
 from tests.factories.accounts import PASSWORD_HASH, create_account
@@ -393,3 +398,88 @@ async def test_delete_center_with_account_raises_integrity_error() -> None:
 
     with pytest.raises(IntegrityError):
         await center.delete()
+
+
+def _list_query(page: int = 1, size: int = 50) -> AccountListQuery:
+    return AccountListQuery.model_validate({"page": page, "size": size}, by_name=True)
+
+
+async def test_find_accounts_paged_no_filter_returns_all_in_creation_order(
+    repository: AccountRepository,
+) -> None:
+    center = await create_checkup_center(name_kor="KMI 강남")
+    first = await create_account(account_type=AccountType.USER, center_id=center.id)
+    second = await create_account()
+    third = await create_account(is_active=False)
+
+    page = await repository.find_accounts_paged(_list_query())
+
+    assert [account.id for account in page.items] == [first.id, second.id, third.id]
+    assert page.total == 3
+    # 응답에 쓰는 소속 센터를 함께 가져온다.
+    assert page.items[0].center is not None
+    assert page.items[0].center.name_kor == "KMI 강남"
+
+
+async def test_find_accounts_paged_page_returns_that_page(repository: AccountRepository) -> None:
+    accounts = [await create_account() for _ in range(3)]
+
+    page = await repository.find_accounts_paged(_list_query(page=2, size=2))
+
+    assert [account.id for account in page.items] == [accounts[2].id]
+    assert (page.total, page.pages) == (3, 2)
+
+
+async def test_find_accounts_paged_search_matches_name_or_center_name(
+    repository: AccountRepository,
+) -> None:
+    gangnam = await create_checkup_center(name_kor="KMI 강남")
+    busan = await create_checkup_center(name_kor="부산센터")
+    by_center = await create_account(account_type=AccountType.USER, center_id=gangnam.id)
+    by_name = await create_account()
+    await Account.filter(id=by_name.id).update(name="강남구")
+    await create_account(account_type=AccountType.USER, center_id=busan.id)
+
+    page = await repository.find_accounts_paged(_list_query(), search="강남")
+
+    assert [account.id for account in page.items] == [by_center.id, by_name.id]
+
+
+async def test_find_accounts_paged_filters_return_matching_only(
+    repository: AccountRepository,
+) -> None:
+    center = await create_checkup_center()
+    other_center = await create_checkup_center()
+    target = await create_account(account_type=AccountType.USER, center_id=center.id)
+    await create_account(account_type=AccountType.USER, center_id=center.id, is_active=False)
+    await create_account(account_type=AccountType.USER, center_id=other_center.id)
+    await create_account(account_type=AccountType.ADMIN)
+
+    page = await repository.find_accounts_paged(
+        _list_query(), center_id=center.id, account_type=AccountType.USER, is_active=True
+    )
+
+    assert [account.id for account in page.items] == [target.id]
+
+
+async def test_find_accounts_paged_account_type_filter_returns_that_type(
+    repository: AccountRepository,
+) -> None:
+    center = await create_checkup_center()
+    admin = await create_account(account_type=AccountType.ADMIN)
+    await create_account(account_type=AccountType.USER, center_id=center.id)
+
+    page = await repository.find_accounts_paged(_list_query(), account_type=AccountType.ADMIN)
+
+    assert [account.id for account in page.items] == [admin.id]
+
+
+async def test_find_accounts_paged_is_active_filter_returns_stopped(
+    repository: AccountRepository,
+) -> None:
+    await create_account()
+    stopped = await create_account(is_active=False)
+
+    page = await repository.find_accounts_paged(_list_query(), is_active=False)
+
+    assert [account.id for account in page.items] == [stopped.id]

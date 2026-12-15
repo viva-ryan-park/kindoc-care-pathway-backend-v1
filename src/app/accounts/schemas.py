@@ -4,6 +4,8 @@ from enum import StrEnum
 
 from pydantic import EmailStr, Field, field_validator
 
+from app.core.constants import MAX_PAGE_SIZE
+from app.core.pagination import PageQuery
 from app.core.schemas import KstDatetime, RequestSchema, Schema
 from app.enums.accounts import AccountType
 from app.lib.passwords import RULE_DESCRIPTION, is_valid_password
@@ -12,6 +14,10 @@ from app.lib.passwords import RULE_DESCRIPTION, is_valid_password
 _EMAIL_MAX_LENGTH = 255
 _NAME_MAX_LENGTH = 30
 _PHONE_NUMBER_MAX_LENGTH = 100
+# 이름(30자)·병원명(100자) 칸 가운데 긴 쪽에 맞춘다.
+_SEARCH_MAX_LENGTH = 100
+# 기존 계정 목록과 같은 한 페이지 항목 수. 공통 기본값(20)과 다르다.
+_ACCOUNT_LIST_PAGE_SIZE = 50
 
 
 class AccountCreateRequest(RequestSchema):
@@ -60,6 +66,41 @@ class AccountResponse(Schema):
         description="비밀번호 변경 필요 여부. 참이면 바꾸기 전까지 다른 기능을 쓸 수 없다"
     )
     last_visit_at: KstDatetime | None = Field(description="마지막 접속 시각")
+
+
+class AccountListQuery(PageQuery):
+    """계정 목록 검색 조건과 페이지 (쿼리 파라미터). 모두 선택."""
+
+    size: int = Field(
+        default=_ACCOUNT_LIST_PAGE_SIZE,
+        ge=1,
+        le=MAX_PAGE_SIZE,
+        description=f"한 페이지 항목 수 (기본 {_ACCOUNT_LIST_PAGE_SIZE}, 최대 {MAX_PAGE_SIZE})",
+    )
+    search: str | None = Field(
+        default=None,
+        max_length=_SEARCH_MAX_LENGTH,
+        description="이름 또는 소속 센터 병원명에 이 글자가 들어간 계정만",
+    )
+    center_id: int | None = Field(default=None, description="이 센터 소속 계정만")
+    account_type: AccountType | None = Field(default=None, description="이 계정 유형만")
+    is_active: bool | None = Field(default=None, description="이 사용 여부의 계정만")
+
+
+class AccountListItem(Schema):
+    """계정 목록의 한 줄."""
+
+    id: int = Field(description="계정 번호")
+    user_key: str = Field(description="계정 키 (UUID)")
+    account_type: AccountType = Field(description="계정 유형")
+    center: AccountCenter | None = Field(
+        description="소속 센터 (병원 담당자). 관리자처럼 소속이 없으면 null"
+    )
+    name: str = Field(description="이름")
+    email: str = Field(description="로그인 아이디 (이메일)")
+    last_visit_at: KstDatetime | None = Field(description="마지막 접속 시각. 접속한 적 없으면 null")
+    is_active: bool = Field(description="사용 여부")
+    is_account_manager: bool = Field(description="계정 관리 권한")
 
 
 @dataclass(frozen=True)

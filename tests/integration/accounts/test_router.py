@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 
+import pytest
 from httpx import AsyncClient
 
 from app.db.models import Account
@@ -10,6 +11,7 @@ from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
 
 _ME_URL = "/api/v1/accounts/me"
+_ACCOUNTS_URL = "/api/v1/accounts"
 
 
 async def _login(client: AsyncClient, email: str) -> str:
@@ -94,6 +96,119 @@ async def test_get_my_account_after_logout_returns_401_unauthenticated(
     await client.post("/api/v1/auth/logout", headers=_bearer(access_token))
 
     response = await client.get(_ME_URL, headers=_bearer(access_token))
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHENTICATED"
+
+
+async def test_list_accounts_admin_returns_page(client: AsyncClient) -> None:
+    admin = await create_account(email="admin@kindoc.care", is_account_manager=True)
+    center = await create_checkup_center(code="H00007", name_kor="KMI 강남")
+    user = await create_account(
+        email="kim@kindoc.care", account_type=AccountType.USER, center_id=center.id
+    )
+    access_token = await _login(client, "admin@kindoc.care")
+
+    response = await client.get(_ACCOUNTS_URL, headers=_bearer(access_token))
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    # 관리자는 이 요청으로 로그인했으므로 마지막 접속 시각이 있다.
+    admin_last_visit_at = data["items"][0].pop("lastVisitAt")
+    assert admin_last_visit_at.endswith("+09:00")
+    assert data == {
+        "items": [
+            {
+                "id": admin.id,
+                "userKey": admin.user_key,
+                "accountType": "ADMIN",
+                "center": None,
+                "name": "홍길동",
+                "email": "admin@kindoc.care",
+                "isActive": True,
+                "isAccountManager": True,
+            },
+            {
+                "id": user.id,
+                "userKey": user.user_key,
+                "accountType": "USER",
+                "center": {"id": center.id, "name": "KMI 강남", "code": "H00007"},
+                "name": "홍길동",
+                "email": "kim@kindoc.care",
+                "lastVisitAt": None,
+                "isActive": True,
+                "isAccountManager": False,
+            },
+        ],
+        "pageData": {"page": 1, "pages": 1, "size": 50, "total": 2},
+    }
+
+
+async def test_list_accounts_camel_case_query_filters_and_pages(client: AsyncClient) -> None:
+    await create_account(email="admin@kindoc.care")
+    gangnam = await create_checkup_center(name_kor="KMI 강남")
+    busan = await create_checkup_center(name_kor="부산센터")
+    target = await create_account(account_type=AccountType.USER, center_id=gangnam.id)
+    await create_account(account_type=AccountType.USER, center_id=gangnam.id, is_active=False)
+    await create_account(account_type=AccountType.USER, center_id=busan.id)
+    access_token = await _login(client, "admin@kindoc.care")
+
+    response = await client.get(
+        _ACCOUNTS_URL,
+        params={
+            "search": "강남",
+            "centerId": gangnam.id,
+            "accountType": "USER",
+            "isActive": "true",
+            "page": 1,
+            "size": 10,
+        },
+        headers=_bearer(access_token),
+    )
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert [item["id"] for item in data["items"]] == [target.id]
+    assert data["pageData"] == {"page": 1, "pages": 1, "size": 10, "total": 1}
+
+
+@pytest.mark.parametrize(
+    ("params", "location"),
+    [
+        ({"center_id": "1"}, ["query", "center_id"]),
+        ({"accountType": "MANAGER"}, ["query", "accountType"]),
+        ({"size": "101"}, ["query", "size"]),
+    ],
+)
+async def test_list_accounts_invalid_query_returns_400(
+    client: AsyncClient, params: dict[str, str], location: list[str]
+) -> None:
+    await create_account(email="admin@kindoc.care")
+    access_token = await _login(client, "admin@kindoc.care")
+
+    response = await client.get(_ACCOUNTS_URL, params=params, headers=_bearer(access_token))
+
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR"
+    assert [item["location"] for item in error["details"]] == [location]
+
+
+async def test_list_accounts_hospital_account_returns_403(client: AsyncClient) -> None:
+    center = await create_checkup_center()
+    await create_account(
+        email="kim@kindoc.care", account_type=AccountType.USER, center_id=center.id
+    )
+    access_token = await _login(client, "kim@kindoc.care")
+
+    response = await client.get(_ACCOUNTS_URL, headers=_bearer(access_token))
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ADMIN_REQUIRED"
+
+
+async def test_list_accounts_no_token_returns_401(client: AsyncClient) -> None:
+    response = await client.get(_ACCOUNTS_URL)
 
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "UNAUTHENTICATED"

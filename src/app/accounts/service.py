@@ -11,6 +11,8 @@ from app.accounts.schemas import (
     AccountCenter,
     AccountCreateData,
     AccountCreateRequest,
+    AccountListItem,
+    AccountListQuery,
     AccountLoginRecord,
     AccountResponse,
     LoginAccount,
@@ -23,6 +25,8 @@ from app.accounts.schemas import (
 )
 from app.audit_logs.schemas import AuditActor, AuditEntry
 from app.audit_logs.service import AuditLogService
+from app.core.pagination import to_page_response
+from app.core.responses import PageResponse
 from app.db.models import Account
 from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.lib.passwords import hash_password, verify_password
@@ -256,6 +260,16 @@ class AccountService:
             ),
         )
 
+    async def list_accounts(self, query: AccountListQuery) -> PageResponse[AccountListItem]:
+        page = await self.repository.find_accounts_paged(
+            query,
+            search=query.search,
+            center_id=query.center_id,
+            account_type=query.account_type,
+            is_active=query.is_active,
+        )
+        return to_page_response(page, _to_list_item)
+
     async def get_account(self, account_id: int) -> AccountResponse:
         account = await self.repository.get_account(account_id)
         if account is None:
@@ -263,23 +277,38 @@ class AccountService:
         return _to_response(account)
 
 
-def _to_response(account: Account) -> AccountResponse:
-    """계정 응답으로 바꾼다. 소속 센터를 함께 조회한 계정이어야 한다 (repository 가 가져온다).
-
-    센터 칸 이름이 모델과 달라(name_kor → name) 직접 바꾼다.
-    """
+def _to_center(account: Account) -> AccountCenter | None:
+    # 센터 칸 이름이 모델과 달라(name_kor → name) 직접 바꾼다.
     center = account.center
+    if center is None:
+        return None
+    return AccountCenter(id=center.id, name=center.name_kor, code=center.code)
+
+
+def _to_list_item(account: Account) -> AccountListItem:
+    """계정 목록의 한 줄로 바꾼다. 소속 센터를 함께 조회한 계정이어야 한다."""
+    return AccountListItem(
+        id=account.id,
+        user_key=account.user_key,
+        account_type=account.account_type,
+        center=_to_center(account),
+        name=account.name,
+        email=account.email,
+        last_visit_at=account.last_visit_at,
+        is_active=account.is_active,
+        is_account_manager=account.is_account_manager,
+    )
+
+
+def _to_response(account: Account) -> AccountResponse:
+    """계정 응답으로 바꾼다. 소속 센터를 함께 조회한 계정이어야 한다 (repository 가 가져온다)."""
     return AccountResponse(
         id=account.id,
         user_key=account.user_key,
         email=account.email,
         name=account.name,
         account_type=account.account_type,
-        center=(
-            AccountCenter(id=center.id, name=center.name_kor, code=center.code)
-            if center is not None
-            else None
-        ),
+        center=_to_center(account),
         is_active=account.is_active,
         is_account_manager=account.is_account_manager,
         is_password_change_required=account.is_password_change_required,

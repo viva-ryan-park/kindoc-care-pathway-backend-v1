@@ -8,6 +8,7 @@ from uuid import UUID
 
 import bcrypt
 import pytest
+from fastapi_pagination import Page
 from pydantic import ValidationError
 from pytest_mock import MockerFixture
 from tortoise.exceptions import IntegrityError
@@ -17,6 +18,7 @@ from app.accounts.repository import AccountRepository
 from app.accounts.schemas import (
     AccountCreateData,
     AccountCreateRequest,
+    AccountListQuery,
     AccountLoginRecord,
     LoginCheck,
     LoginCheckOutcome,
@@ -352,6 +354,73 @@ async def test_clear_refresh_token_passes_to_repository(
     await service.clear_refresh_token(5)
 
     repository.clear_refresh_token.assert_awaited_once_with(5)
+
+
+async def test_list_accounts_query_passes_filters_and_returns_items(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    visited_at = datetime(2026, 12, 11, 6, 0, tzinfo=UTC)
+    account = build_account(
+        id=5,
+        email="kim@kindoc.care",
+        account_type=AccountType.USER,
+        center=build_checkup_center(id=7),
+    )
+    account.last_visit_at = visited_at
+    repository.find_accounts_paged.return_value = Page[Account](
+        items=[account], page=2, size=10, total=11, pages=2
+    )
+    query = AccountListQuery.model_validate(
+        {
+            "search": "김",
+            "center_id": 7,
+            "account_type": AccountType.USER,
+            "is_active": True,
+            "page": 2,
+            "size": 10,
+        },
+        by_name=True,
+    )
+
+    result = await service.list_accounts(query)
+
+    repository.find_accounts_paged.assert_awaited_once_with(
+        query, search="김", center_id=7, account_type=AccountType.USER, is_active=True
+    )
+    assert result.model_dump(by_alias=False) == {
+        "items": [
+            {
+                "id": 5,
+                "user_key": account.user_key,
+                "account_type": AccountType.USER,
+                "center": {"id": 7, "name": "KMI 강남", "code": "H00007"},
+                "name": "홍길동",
+                "email": "kim@kindoc.care",
+                "last_visit_at": visited_at,
+                "is_active": True,
+                "is_account_manager": False,
+            }
+        ],
+        "page_data": {"page": 2, "pages": 2, "size": 10, "total": 11},
+    }
+
+
+async def test_list_accounts_admin_returns_null_center_and_account_manager(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    account = build_account(id=1, account_type=AccountType.ADMIN, is_account_manager=True)
+    repository.find_accounts_paged.return_value = Page[Account](
+        items=[account], page=1, size=50, total=1, pages=1
+    )
+    query = AccountListQuery()
+
+    result = await service.list_accounts(query)
+
+    repository.find_accounts_paged.assert_awaited_once_with(
+        query, search=None, center_id=None, account_type=None, is_active=None
+    )
+    [item] = result.items
+    assert (item.center, item.is_account_manager, item.last_visit_at) == (None, True, None)
 
 
 async def test_get_account_known_id_returns_response(

@@ -1,13 +1,13 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 
 from app.accounts.dependencies import get_account_service
-from app.accounts.schemas import AccountResponse
+from app.accounts.schemas import AccountListItem, AccountListQuery, AccountResponse
 from app.accounts.service import AccountService
-from app.auth.dependencies import get_current_account_before_password_change
+from app.auth.dependencies import get_current_account_before_password_change, get_current_admin
 from app.auth.schemas import CurrentAccount
-from app.core.responses import ApiResponse, ok
+from app.core.responses import ApiResponse, PageResponse, ok
 
 router = APIRouter(prefix="/accounts", tags=["계정"])
 
@@ -28,3 +28,19 @@ async def get_my_account(
     비밀번호를 바꿔야 하는 계정도 받을 수 있다 (is_password_change_required 가 참).
     """
     return ok(await service.get_account(current_account.id))
+
+
+@router.get(
+    "",
+    response_model=ApiResponse[PageResponse[AccountListItem]],
+    status_code=status.HTTP_200_OK,
+    summary="계정 목록",
+    # 관리자는 누구나 본다. 병원 담당자는 403 ADMIN_REQUIRED.
+    dependencies=[Depends(get_current_admin)],
+)
+async def list_accounts(
+    query: Annotated[AccountListQuery, Query()],
+    service: Annotated[AccountService, Depends(get_account_service)],
+) -> ApiResponse[PageResponse[AccountListItem]]:
+    """만든 순서. 사용 여부와 관계없이 모든 계정을 본다."""
+    return ok(await service.list_accounts(query))

@@ -1,7 +1,12 @@
 from datetime import UTC, datetime
 
+from fastapi_pagination import Page
+from tortoise.expressions import Q
+
 from app.accounts.schemas import AccountCreateData, AccountLoginRecord, PasswordUpdateData
+from app.core.pagination import PageQuery, paginate
 from app.db.models import Account, PasswordHistory
+from app.enums.accounts import AccountType
 
 
 class AccountRepository:
@@ -21,6 +26,29 @@ class AccountRepository:
         # 응답에 소속 센터가 들어가므로 함께 가져온다.
         await account.fetch_related("center")
         return account
+
+    async def find_accounts_paged(
+        self,
+        page_query: PageQuery,
+        *,
+        search: str | None = None,
+        center_id: int | None = None,
+        account_type: AccountType | None = None,
+        is_active: bool | None = None,
+    ) -> Page[Account]:
+        # 만든 순서. 응답에 소속 센터가 들어가므로 함께 가져온다.
+        queryset = Account.all().select_related("center").order_by("id")
+        if search is not None:
+            queryset = queryset.filter(
+                Q(name__icontains=search) | Q(center__name_kor__icontains=search)
+            )
+        if center_id is not None:
+            queryset = queryset.filter(center_id=center_id)
+        if account_type is not None:
+            queryset = queryset.filter(account_type=account_type)
+        if is_active is not None:
+            queryset = queryset.filter(is_active=is_active)
+        return await paginate(queryset, page_query)
 
     async def get_account_by_email(self, email: str) -> Account | None:
         # DB 정렬 규칙이 대소문자를 구분하지 않아 대소문자만 다른 주소도 찾는다.
