@@ -13,6 +13,7 @@ def _account(account_role: AccountRole, center_id: int | None) -> CurrentAccount
         name="김담당",
         account_role=account_role,
         center_id=center_id,
+        is_account_manager=False,
         is_password_change_required=False,
     )
 

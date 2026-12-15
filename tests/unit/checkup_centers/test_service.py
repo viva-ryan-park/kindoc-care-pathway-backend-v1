@@ -14,6 +14,7 @@ from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.exceptions import (
     CenterCodeDuplicatedError,
     CenterInUseError,
+    CenterNotOperatingError,
     CheckupCenterNotFoundError,
     HospitalCategoryNotFoundError,
 )
@@ -35,6 +36,7 @@ _ADMIN = CurrentAccount(
     name="김관리",
     account_role=AccountRole.ADMIN,
     center_id=None,
+    is_account_manager=False,
     is_password_change_required=False,
 )
 _CLIENT = ClientInfo(ip_address="203.0.113.5", user_agent="Chrome/1")
@@ -630,3 +632,31 @@ async def test_delete_checkup_center_integrity_error_raises_in_use(
         await service.delete_checkup_center(12, _ADMIN, _CLIENT)
 
     audit_service.record.assert_not_awaited()
+
+
+async def test_ensure_center_operating_operating_center_passes(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.get_checkup_center.return_value = _center(mocker, id=7)
+
+    await service.ensure_center_operating(7)
+
+    repository.get_checkup_center.assert_awaited_once_with(7)
+
+
+async def test_ensure_center_operating_unknown_center_raises_not_found(
+    service: CheckupCenterService, repository: AsyncMock
+) -> None:
+    repository.get_checkup_center.return_value = None
+
+    with pytest.raises(CheckupCenterNotFoundError):
+        await service.ensure_center_operating(7)
+
+
+async def test_ensure_center_operating_not_operating_raises_not_operating(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.get_checkup_center.return_value = _center(mocker, id=7, is_operation=False)
+
+    with pytest.raises(CenterNotOperatingError):
+        await service.ensure_center_operating(7)

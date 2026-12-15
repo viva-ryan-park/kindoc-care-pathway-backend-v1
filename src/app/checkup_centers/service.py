@@ -9,6 +9,7 @@ from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.exceptions import (
     CenterCodeDuplicatedError,
     CenterInUseError,
+    CenterNotOperatingError,
     CheckupCenterNotFoundError,
     HospitalCategoryNotFoundError,
 )
@@ -51,6 +52,18 @@ class CheckupCenterService:
             group_id=query.group_id,
         )
         return to_page_response(page, _to_list_item)
+
+    async def ensure_center_operating(self, center_id: int) -> None:
+        """운영 중인 센터인지 확인한다. 다른 도메인이 센터를 고를 때 쓴다.
+
+        - 없는 센터: CheckupCenterNotFoundError (404)
+        - 운영하지 않는 센터: CenterNotOperatingError (422)
+        """
+        center = await self.repository.get_checkup_center(center_id)
+        if center is None:
+            raise CheckupCenterNotFoundError()
+        if not center.is_operation:
+            raise CenterNotOperatingError()
 
     async def get_checkup_center(self, center_id: int) -> CheckupCenterResponse:
         center = await self.repository.get_checkup_center(center_id)

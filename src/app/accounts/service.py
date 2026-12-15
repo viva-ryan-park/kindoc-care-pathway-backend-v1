@@ -1,6 +1,7 @@
 import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from tortoise.exceptions import IntegrityError
 from tortoise.transactions import in_transaction
@@ -24,8 +25,10 @@ from app.accounts.schemas import (
     PasswordUpdateData,
     SessionAccount,
 )
-from app.audit_logs.schemas import AuditActor, AuditEntry
+from app.audit_logs.schemas import AuditActor, AuditEntry, account_actor
 from app.audit_logs.service import AuditLogService
+from app.auth.schemas import ClientInfo, CurrentAccount
+from app.checkup_centers.service import CheckupCenterService
 from app.core.pagination import to_page_response
 from app.core.responses import PageResponse
 from app.db.models import Account
@@ -35,9 +38,26 @@ from app.lib.passwords import hash_password, verify_password
 
 
 class AccountService:
-    def __init__(self, repository: AccountRepository, audit_service: AuditLogService) -> None:
+    def __init__(
+        self,
+        repository: AccountRepository,
+        audit_service: AuditLogService,
+        center_service: CheckupCenterService,
+    ) -> None:
         self.repository = repository
         self.audit_service = audit_service
+        self.center_service = center_service
+
+    async def create_managed_account(
+        self, request: AccountCreateRequest, account: CurrentAccount, client: ClientInfo
+    ) -> AccountDetailResponse:
+        """계정 관리자가 화면에서 계정을 만든다. 처음 로그인할 때 비밀번호를 바꾸게 한다.
+
+        관리자가 정한 비밀번호를 계속 쓰지 않게 하려는 것이다.
+        """
+        return await self.create_account(
+            request, account_actor(account), client=client, is_password_change_required=True
+        )
 
     async def create_account(
         self,
@@ -45,15 +65,20 @@ class AccountService:
         actor: AuditActor,
         *,
         reason: str | None = None,
-        is_account_manager: bool,
+        client: ClientInfo | None = None,
         is_password_change_required: bool,
-    ) -> AccountResponse:
-        """계정을 만들고 감사 기록을 남긴다. 이메일이 이미 있으면 AccountEmailDuplicatedError.
+    ) -> AccountDetailResponse:
+        """계정을 만들고 감사 기록을 남긴다. 계정과 기록은 함께 저장된다.
 
-        actor 는 만든 사람이다 (서버 명령이면 SYSTEM_ACTOR). 계정과 기록은 함께 저장된다.
-        is_account_manager 와 is_password_change_required 는 기본값을 두지 않는다. 만드는 곳마다
-        계정 관리 권한을 줄지, 처음 로그인할 때 비밀번호를 바꾸게 할지 정한다.
+        actor 는 만든 사람이다 (서버 명령이면 SYSTEM_ACTOR, client 없음).
+        is_password_change_required 는 기본값을 두지 않는다. 만드는 곳마다 정한다.
+
+        - 없는 센터: CheckupCenterNotFoundError (404)
+        - 운영하지 않는 센터: CenterNotOperatingError (422)
+        - 이미 있는 이메일: AccountEmailDuplicatedError (409)
         """
+        if request.center_id is not None:
+            await self.center_service.ensure_center_operating(request.center_id)
         # bcrypt 는 CPU 를 오래 쓰므로 다른 스레드에서 돌려 다른 요청을 막지 않는다.
         password_hash = await asyncio.to_thread(hash_password, request.password)
         data = AccountCreateData(
@@ -67,8 +92,8 @@ class AccountService:
             # 접속 서비스는 지금 하나뿐이라 요청에서 받지 않고 서버가 넣는다.
             access_service=AccessService.PATHWAY,
             center_id=request.center_id,
-            is_active=True,
-            is_account_manager=is_account_manager,
+            is_active=request.is_active,
+            is_account_manager=request.is_account_manager,
             is_password_change_required=is_password_change_required,
         )
         try:
@@ -81,13 +106,16 @@ class AccountService:
                         target_type=AuditTargetType.ACCOUNT,
                         target_id=str(account.id),
                         reason=reason,
+                        after_value=_created_values(data),
+                        ip_address=client.ip_address if client else None,
+                        user_agent=client.user_agent if client else None,
                     )
                 )
         except IntegrityError as error:
             # 이메일 중복은 DB 고유 제약으로 막는다.
             # 먼저 조회해서 확인하면 동시에 들어온 두 요청이 모두 통과할 수 있다.
             raise AccountEmailDuplicatedError() from error
-        return _to_response(account)
+        return _to_detail_response(account)
 
     async def get_account_id_by_email(self, email: str) -> int | None:
         """이메일로 계정 번호만 찾는다. 없으면 None.
@@ -164,6 +192,7 @@ class AccountService:
             account_role=account.account_role,
             center_id=account.center_id,
             is_active=account.is_active,
+            is_account_manager=account.is_account_manager,
             is_password_change_required=account.is_password_change_required,
             refresh_token_hash=account.refresh_token_hash,
             is_inactive=_is_inactive(account, datetime.now(UTC), inactive_days),
@@ -311,6 +340,21 @@ def _to_list_item(account: Account) -> AccountListItem:
         is_active=account.is_active,
         is_account_manager=account.is_account_manager,
     )
+
+
+def _created_values(data: AccountCreateData) -> dict[str, Any]:
+    """만들기 감사 기록의 새 값. 비밀번호 해시·계정 키는 넣지 않는다."""
+    return {
+        "email": data.email,
+        "name": data.name,
+        "phone_number": data.phone_number,
+        "account_role": data.account_role,
+        "access_service": data.access_service,
+        "center_id": data.center_id,
+        "is_account_manager": data.is_account_manager,
+        "is_active": data.is_active,
+        "is_password_change_required": data.is_password_change_required,
+    }
 
 
 def _to_detail_response(account: Account) -> AccountDetailResponse:

@@ -5,8 +5,9 @@ from datetime import UTC, datetime
 import pytest
 from httpx import AsyncClient
 
-from app.db.models import Account
+from app.db.models import Account, AuditLog
 from app.enums.accounts import AccountRole
+from app.enums.audit_logs import AuditAction
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
 
@@ -318,3 +319,189 @@ async def test_get_account_no_token_returns_401(client: AsyncClient) -> None:
 
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "UNAUTHENTICATED"
+
+
+_NEW_PASSWORD = "NewPassword1!"  # pragma: allowlist secret (테스트 전용 값)
+
+
+async def _manager_headers(client: AsyncClient) -> dict[str, str]:
+    await create_account(email="admin@kindoc.care", is_account_manager=True)
+    return _bearer(await _login(client, "admin@kindoc.care"))
+
+
+def _create_body(**fields: object) -> dict[str, object]:
+    return {
+        "email": "kim@kindoc.care",
+        "password": _NEW_PASSWORD,
+        "name": "김담당",
+        "accountRole": "ADMIN",
+        **fields,
+    }
+
+
+async def test_create_account_manager_returns_201_with_detail(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    center = await create_checkup_center(code="H00007", name_kor="KMI 강남")
+
+    response = await client.post(
+        _ACCOUNTS_URL,
+        headers=headers,
+        json=_create_body(accountRole="USER", centerId=center.id, phoneNumber="010-1234-5678"),
+    )
+
+    assert response.status_code == 201
+    data = response.json()["data"]
+    saved = await Account.get(email="kim@kindoc.care")
+    for key in ("createdAt", "updatedAt"):
+        assert data.pop(key).endswith("+09:00")
+    assert data == {
+        "id": saved.id,
+        "userKey": saved.user_key,
+        "accountRole": "USER",
+        "accessService": "PATHWAY",
+        "center": {"id": center.id, "name": "KMI 강남", "code": "H00007"},
+        "name": "김담당",
+        "email": "kim@kindoc.care",
+        "phoneNumber": "010-1234-5678",
+        "isActive": True,
+        "isAccountManager": False,
+        "isPasswordChangeRequired": True,
+        "lastVisitAt": None,
+        "lastVisitIpAddress": None,
+        "lastVisitUserAgent": None,
+    }
+
+
+async def test_create_account_manager_saves_requested_values_and_hashed_password(
+    client: AsyncClient,
+) -> None:
+    headers = await _manager_headers(client)
+
+    response = await client.post(
+        _ACCOUNTS_URL,
+        headers=headers,
+        json=_create_body(isAccountManager=True, isActive=False),
+    )
+
+    assert response.status_code == 201
+    saved = await Account.get(email="kim@kindoc.care")
+    assert (saved.is_account_manager, saved.is_active) == (True, False)
+    assert saved.password_hash != _NEW_PASSWORD
+
+
+async def test_create_account_manager_records_account_created(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    manager = await Account.get(email="admin@kindoc.care")
+
+    response = await client.post(
+        _ACCOUNTS_URL,
+        headers=headers | {"X-Forwarded-For": "198.51.100.9", "User-Agent": "Chrome/1"},
+        json=_create_body(),
+    )
+
+    assert response.status_code == 201
+    [log] = await AuditLog.filter(action=AuditAction.ACCOUNT_CREATED)
+    assert log.actor_account_id == manager.id
+    assert log.target_id == str(response.json()["data"]["id"])
+    assert (log.ip_address, log.user_agent) == ("198.51.100.9", "Chrome/1")
+    assert log.after_value == {
+        "email": "kim@kindoc.care",
+        "name": "김담당",
+        "phone_number": "",
+        "account_role": "ADMIN",
+        "access_service": "PATHWAY",
+        "center_id": None,
+        "is_account_manager": False,
+        "is_active": True,
+        "is_password_change_required": True,
+    }
+
+
+async def test_create_account_without_manager_permission_returns_403(
+    client: AsyncClient,
+) -> None:
+    await create_account(email="admin@kindoc.care", is_account_manager=False)
+    access_token = await _login(client, "admin@kindoc.care")
+
+    response = await client.post(_ACCOUNTS_URL, headers=_bearer(access_token), json=_create_body())
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ACCOUNT_MANAGER_REQUIRED"
+    assert not await Account.exists(email="kim@kindoc.care")
+
+
+async def test_create_account_hospital_account_returns_403(client: AsyncClient) -> None:
+    center = await create_checkup_center()
+    await create_account(
+        email="lee@kindoc.care", account_role=AccountRole.USER, center_id=center.id
+    )
+    access_token = await _login(client, "lee@kindoc.care")
+
+    response = await client.post(_ACCOUNTS_URL, headers=_bearer(access_token), json=_create_body())
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ADMIN_REQUIRED"
+
+
+async def test_create_account_no_token_returns_401(client: AsyncClient) -> None:
+    response = await client.post(_ACCOUNTS_URL, json=_create_body())
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHENTICATED"
+
+
+async def test_create_account_unknown_center_returns_404(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+
+    response = await client.post(
+        _ACCOUNTS_URL, headers=headers, json=_create_body(accountRole="USER", centerId=999999)
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "CENTER_NOT_FOUND"
+
+
+async def test_create_account_not_operating_center_returns_422(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    center = await create_checkup_center(is_operation=False)
+
+    response = await client.post(
+        _ACCOUNTS_URL, headers=headers, json=_create_body(accountRole="USER", centerId=center.id)
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "CENTER_NOT_OPERATING"
+    assert not await Account.exists(email="kim@kindoc.care")
+
+
+async def test_create_account_duplicated_email_returns_409(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    await create_account(email="kim@kindoc.care")
+
+    response = await client.post(_ACCOUNTS_URL, headers=headers, json=_create_body())
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "ACCOUNT_EMAIL_DUPLICATED"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"accountRole": "USER"},
+        {"accountRole": "ADMIN", "centerId": 1},
+        {"accountRole": "USER", "centerId": 1, "isAccountManager": True},
+        {"password": "short"},  # pragma: allowlist secret (테스트 전용 값)
+        {"accessService": "PATHWAY"},
+        {"is_active": True},
+    ],
+)
+async def test_create_account_invalid_body_returns_400(
+    client: AsyncClient, fields: dict[str, object]
+) -> None:
+    headers = await _manager_headers(client)
+
+    response = await client.post(_ACCOUNTS_URL, headers=headers, json=_create_body(**fields))
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert not await Account.exists(email="kim@kindoc.care")

@@ -93,6 +93,7 @@ async def test_current_account_valid_token_returns_account_and_records_visit(
         "name": "홍길동",
         "accountRole": "USER",
         "centerId": account.center_id,
+        "isAccountManager": False,
         "isPasswordChangeRequired": False,
     }
     saved = await Account.get(id=account.id)

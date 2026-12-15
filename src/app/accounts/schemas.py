@@ -1,8 +1,9 @@
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from typing import Self
 
-from pydantic import EmailStr, Field, field_validator
+from pydantic import EmailStr, Field, field_validator, model_validator
 
 from app.core.constants import MAX_PAGE_SIZE
 from app.core.pagination import PageQuery
@@ -29,7 +30,13 @@ class AccountCreateRequest(RequestSchema):
         default="", max_length=_PHONE_NUMBER_MAX_LENGTH, description="전화번호"
     )
     account_role: AccountRole = Field(description="계정 롤")
-    center_id: int | None = Field(default=None, description="소속 센터 번호 (병원 담당자)")
+    center_id: int | None = Field(
+        default=None, description="소속 센터 번호. 병원 담당자는 꼭 넣고, 관리자는 넣지 않는다"
+    )
+    is_account_manager: bool = Field(
+        default=False, description="계정 관리 권한. 관리자만 참으로 할 수 있다"
+    )
+    is_active: bool = Field(default=True, description="사용 여부")
 
     @field_validator("password")
     @classmethod
@@ -37,6 +44,23 @@ class AccountCreateRequest(RequestSchema):
         if not is_valid_password(value):
             raise ValueError(RULE_DESCRIPTION)
         return value
+
+    @model_validator(mode="after")
+    def _check_role_fields(self) -> Self:
+        _check_role_fields(self.account_role, self.center_id, self.is_account_manager)
+        return self
+
+
+def _check_role_fields(
+    account_role: AccountRole, center_id: int | None, is_account_manager: bool
+) -> None:
+    """롤에 맞지 않는 소속 센터·계정 관리 권한이면 ValueError (400)."""
+    if account_role == AccountRole.USER and center_id is None:
+        raise ValueError("병원 담당자는 소속 센터가 있어야 합니다.")
+    if account_role == AccountRole.ADMIN and center_id is not None:
+        raise ValueError("관리자는 소속 센터를 넣을 수 없습니다.")
+    if account_role == AccountRole.USER and is_account_manager:
+        raise ValueError("병원 담당자에게는 계정 관리 권한을 줄 수 없습니다.")
 
 
 class AccountCenter(Schema):
@@ -175,6 +199,7 @@ class SessionAccount(Schema):
     account_role: AccountRole = Field(description="계정 롤")
     center_id: int | None = Field(description="소속 센터 번호 (병원 담당자)")
     is_active: bool = Field(description="사용 여부")
+    is_account_manager: bool = Field(description="계정 관리 권한")
     is_password_change_required: bool = Field(
         description="비밀번호 변경 필요 여부. 참이면 바꾸기 전까지 다른 기능을 쓸 수 없다"
     )

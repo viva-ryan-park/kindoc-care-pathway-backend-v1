@@ -69,3 +69,16 @@ async def get_current_admin(
     """
     service.ensure_admin(current_account)
     return current_account
+
+
+async def get_current_account_manager(
+    current_account: Annotated[CurrentAccount, Depends(get_current_admin)],
+    service: Annotated[AuthService, Depends(get_auth_service)],
+) -> CurrentAccount:
+    """계정 관리 권한이 있는 관리자. 계정 만들기·고치기·초기화·잠금 풀기 API 가 쓴다.
+
+    get_current_admin 을 통과한 뒤(병원 담당자면 그쪽 403 이 먼저),
+    계정 관리 권한이 없으면 403 ACCOUNT_MANAGER_REQUIRED.
+    """
+    service.ensure_account_manager(current_account)
+    return current_account

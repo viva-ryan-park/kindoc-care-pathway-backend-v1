@@ -4,14 +4,20 @@ from fastapi import APIRouter, Depends, Path, Query, status
 
 from app.accounts.dependencies import get_account_service
 from app.accounts.schemas import (
+    AccountCreateRequest,
     AccountDetailResponse,
     AccountListItem,
     AccountListQuery,
     AccountResponse,
 )
 from app.accounts.service import AccountService
-from app.auth.dependencies import get_current_account_before_password_change, get_current_admin
-from app.auth.schemas import CurrentAccount
+from app.auth.dependencies import (
+    get_client_info,
+    get_current_account_before_password_change,
+    get_current_account_manager,
+    get_current_admin,
+)
+from app.auth.schemas import ClientInfo, CurrentAccount
 from app.core.responses import ApiResponse, PageResponse, ok
 
 router = APIRouter(prefix="/accounts", tags=["계정"])
@@ -66,3 +72,29 @@ async def get_account(
 ) -> ApiResponse[AccountDetailResponse]:
     """- 404 ACCOUNT_NOT_FOUND: 없는 계정"""
     return ok(await service.get_account_detail(account_id))
+
+
+@router.post(
+    "",
+    response_model=ApiResponse[AccountDetailResponse],
+    status_code=status.HTTP_201_CREATED,
+    summary="계정 만들기",
+)
+async def create_account(
+    request: AccountCreateRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_manager)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[AccountService, Depends(get_account_service)],
+) -> ApiResponse[AccountDetailResponse]:
+    """계정 관리자만 쓴다. 응답은 계정 상세와 같다.
+
+    서버가 서비스 구분(PATHWAY)을 넣고, 처음 로그인할 때 비밀번호를 바꾸게 한다.
+
+    - 400 VALIDATION_ERROR: 형식이 틀림, 비밀번호 규칙 위반, 병원 담당자인데 센터가 없음,
+      관리자인데 센터가 있음, 병원 담당자에게 계정 관리 권한을 줌
+    - 403 ACCOUNT_MANAGER_REQUIRED: 계정 관리 권한이 없음 (병원 담당자는 ADMIN_REQUIRED)
+    - 404 CENTER_NOT_FOUND: 없는 센터
+    - 409 ACCOUNT_EMAIL_DUPLICATED: 이미 있는 이메일
+    - 422 CENTER_NOT_OPERATING: 운영하지 않는 센터
+    """
+    return ok(await service.create_managed_account(request, current_account, client))

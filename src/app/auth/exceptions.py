@@ -152,6 +152,13 @@ class AdminRequiredError(ForbiddenError):
     message = "관리자 권한이 없습니다."
 
 
+class AccountManagerRequiredError(ForbiddenError):
+    """계정 관리 권한이 필요한 API 를 그 권한이 없는 관리자가 불렀다."""
+
+    code = "ACCOUNT_MANAGER_REQUIRED"
+    message = "계정 관리 권한이 없습니다."
+
+
 class CurrentPasswordMismatchError(BadRequestError):
     """비밀번호를 바꾸려는데 현재 비밀번호가 틀렸다.
 

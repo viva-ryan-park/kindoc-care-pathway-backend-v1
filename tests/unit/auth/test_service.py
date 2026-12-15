@@ -21,6 +21,7 @@ from app.audit_logs.service import AuditLogService
 from app.auth.exceptions import (
     AccountInactiveError,
     AccountLockedError,
+    AccountManagerRequiredError,
     AccountStoppedError,
     AdminRequiredError,
     CurrentPasswordMismatchError,
@@ -473,6 +474,7 @@ async def test_authenticate_valid_token_returns_current_account(
         name="김담당",
         account_role=AccountRole.USER,
         center_id=7,
+        is_account_manager=False,
         is_password_change_required=False,
     )
 
@@ -550,6 +552,7 @@ def test_ensure_admin_hospital_account_raises_admin_required(service: AuthServic
         name="김담당",
         account_role=AccountRole.USER,
         center_id=7,
+        is_account_manager=False,
         is_password_change_required=False,
     )
 
@@ -564,6 +567,7 @@ def test_ensure_admin_admin_account_passes(service: AuthService) -> None:
         name="홍길동",
         account_role=AccountRole.ADMIN,
         center_id=None,
+        is_account_manager=False,
         is_password_change_required=False,
     )
 
@@ -579,6 +583,7 @@ async def test_logout_clears_refresh_token_of_current_account(
         name="김담당",
         account_role=AccountRole.USER,
         center_id=7,
+        is_account_manager=False,
         is_password_change_required=False,
     )
 
@@ -596,6 +601,7 @@ async def test_logout_records_logout_by_account(
         name="김담당",
         account_role=AccountRole.USER,
         center_id=7,
+        is_account_manager=False,
         is_password_change_required=False,
     )
 
@@ -879,6 +885,7 @@ _CURRENT_ACCOUNT = CurrentAccount(
     name="김담당",
     account_role=AccountRole.USER,
     center_id=7,
+    is_account_manager=False,
     is_password_change_required=False,
 )
 _NEW_PASSWORD = "NewPassword2@"  # pragma: allowlist secret (테스트 전용 값)
@@ -1165,3 +1172,26 @@ async def test_login_and_refresh_pass_inactive_days_setting(
 
     assert account_service.verify_login.await_args.kwargs["inactive_days"] == 30
     assert account_service.get_session_account.await_args.kwargs["inactive_days"] == 30
+
+
+def _admin(*, is_account_manager: bool) -> CurrentAccount:
+    return CurrentAccount(
+        id=5,
+        user_key=_USER_KEY,
+        name="홍길동",
+        account_role=AccountRole.ADMIN,
+        center_id=None,
+        is_account_manager=is_account_manager,
+        is_password_change_required=False,
+    )
+
+
+def test_ensure_account_manager_without_permission_raises_manager_required(
+    service: AuthService,
+) -> None:
+    with pytest.raises(AccountManagerRequiredError):
+        service.ensure_account_manager(_admin(is_account_manager=False))
+
+
+def test_ensure_account_manager_with_permission_passes(service: AuthService) -> None:
+    service.ensure_account_manager(_admin(is_account_manager=True))

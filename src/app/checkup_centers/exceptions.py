@@ -1,4 +1,4 @@
-from app.core.exceptions import ConflictError, NotFoundError
+from app.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
 
 
 class CheckupCenterNotFoundError(NotFoundError):
@@ -19,3 +19,8 @@ class CenterCodeDuplicatedError(ConflictError):
 class CenterInUseError(ConflictError):
     code = "CENTER_IN_USE"
     message = "사용 중인 센터는 삭제할 수 없습니다. 사용 여부를 꺼 주세요."
+
+
+class CenterNotOperatingError(BusinessRuleError):
+    code = "CENTER_NOT_OPERATING"
+    message = "운영하지 않는 센터입니다."

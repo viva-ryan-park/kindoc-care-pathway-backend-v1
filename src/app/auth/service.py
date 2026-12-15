@@ -11,6 +11,7 @@ from app.audit_logs.service import AuditLogService
 from app.auth.exceptions import (
     AccountInactiveError,
     AccountLockedError,
+    AccountManagerRequiredError,
     AccountStoppedError,
     AdminRequiredError,
     CurrentPasswordMismatchError,
@@ -273,6 +274,7 @@ class AuthService:
             name=account.name,
             account_role=account.account_role,
             center_id=account.center_id,
+            is_account_manager=account.is_account_manager,
             is_password_change_required=account.is_password_change_required,
         )
 
@@ -288,6 +290,11 @@ class AuthService:
         """관리자가 아니면 AdminRequiredError."""
         if account.account_role != AccountRole.ADMIN:
             raise AdminRequiredError()
+
+    def ensure_account_manager(self, account: CurrentAccount) -> None:
+        """계정 관리 권한이 없으면 AccountManagerRequiredError."""
+        if not account.is_account_manager:
+            raise AccountManagerRequiredError()
 
     async def logout(self, account: CurrentAccount, client: ClientInfo) -> None:
         """리프레시 토큰을 비워 로그인을 끝낸다. 갖고 있던 액세스 토큰도 바로 쓸 수 없다.

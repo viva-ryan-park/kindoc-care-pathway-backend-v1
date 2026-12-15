@@ -71,6 +71,7 @@ class CurrentAccount(Schema):
     name: str = Field(description="이름")
     account_role: AccountRole = Field(description="계정 롤")
     center_id: int | None = Field(description="소속 센터 번호 (병원 담당자)")
+    is_account_manager: bool = Field(description="계정 관리 권한")
     is_password_change_required: bool = Field(
         description="비밀번호 변경 필요 여부. 참이면 바꾸기 전까지 다른 기능을 쓸 수 없다"
     )

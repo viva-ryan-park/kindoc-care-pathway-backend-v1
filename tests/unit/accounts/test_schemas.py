@@ -1,4 +1,4 @@
-"""계정 요청 스키마 — 이메일 형식, 목록 쿼리 기본값."""
+"""계정 요청 스키마 — 이메일 형식, 롤에 맞는 칸, 목록 쿼리 기본값."""
 
 import pytest
 from pydantic import ValidationError
@@ -37,3 +37,44 @@ def test_account_list_query_no_size_uses_50() -> None:
 def test_account_list_query_size_out_of_range_raises_validation_error(size: int) -> None:
     with pytest.raises(ValidationError):
         AccountListQuery.model_validate({"size": size}, by_name=True)
+
+
+def _role_request(**fields: object) -> AccountCreateRequest:
+    return AccountCreateRequest.model_validate(
+        {"email": "kim@kindoc.care", "password": PASSWORD, "name": "홍길동", **fields},
+        by_name=True,
+    )
+
+
+def test_account_create_request_no_manager_and_active_uses_defaults() -> None:
+    request = _role_request(account_role=AccountRole.USER, center_id=7)
+
+    assert request.is_account_manager is False
+    assert request.is_active is True
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"account_role": AccountRole.USER, "center_id": 7},
+        {"account_role": AccountRole.ADMIN, "is_account_manager": True},
+        {"account_role": AccountRole.ADMIN},
+    ],
+)
+def test_account_create_request_fields_fit_role_passes(fields: dict[str, object]) -> None:
+    _role_request(**fields)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"account_role": AccountRole.USER},
+        {"account_role": AccountRole.ADMIN, "center_id": 7},
+        {"account_role": AccountRole.USER, "center_id": 7, "is_account_manager": True},
+    ],
+)
+def test_account_create_request_fields_not_fit_role_raises_validation_error(
+    fields: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        _role_request(**fields)

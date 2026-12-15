@@ -27,8 +27,11 @@ from app.accounts.schemas import (
     PasswordUpdateData,
 )
 from app.accounts.service import AccountService
-from app.audit_logs.schemas import SYSTEM_ACTOR, AuditEntry
+from app.audit_logs.schemas import SYSTEM_ACTOR, AuditEntry, account_actor
 from app.audit_logs.service import AuditLogService
+from app.auth.schemas import ClientInfo, CurrentAccount
+from app.checkup_centers.exceptions import CenterNotOperatingError, CheckupCenterNotFoundError
+from app.checkup_centers.service import CheckupCenterService
 from app.db.models import Account
 from app.enums.accounts import AccessService, AccountRole
 from app.enums.audit_logs import AuditAction, AuditReason, AuditTargetType
@@ -60,8 +63,16 @@ def _no_transaction(mocker: MockerFixture) -> None:
 
 
 @pytest.fixture
-def service(repository: AsyncMock, audit_service: AsyncMock) -> AccountService:
-    return AccountService(repository, audit_service)
+def center_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(CheckupCenterService, instance=True)
+    return mock
+
+
+@pytest.fixture
+def service(
+    repository: AsyncMock, audit_service: AsyncMock, center_service: AsyncMock
+) -> AccountService:
+    return AccountService(repository, audit_service, center_service)
 
 
 def _create_request() -> AccountCreateRequest:
@@ -83,9 +94,7 @@ async def test_create_account_valid_request_saves_hashed_password_and_active(
 ) -> None:
     repository.create_account.return_value = build_account(id=5)
 
-    await service.create_account(
-        _create_request(), SYSTEM_ACTOR, is_account_manager=False, is_password_change_required=False
-    )
+    await service.create_account(_create_request(), SYSTEM_ACTOR, is_password_change_required=False)
 
     data: AccountCreateData = repository.create_account.await_args.args[0]
     assert (data.email, data.name, data.phone_number) == (
@@ -108,7 +117,7 @@ async def test_create_account_valid_request_returns_response_without_password(
     repository.create_account.return_value = build_account(id=5, email="kim@kindoc.care")
 
     response = await service.create_account(
-        _create_request(), SYSTEM_ACTOR, is_account_manager=False, is_password_change_required=False
+        _create_request(), SYSTEM_ACTOR, is_password_change_required=False
     )
 
     assert (response.id, response.email) == (5, "kim@kindoc.care")
@@ -124,7 +133,6 @@ async def test_create_account_duplicated_email_raises_duplicated_error(
         await service.create_account(
             _create_request(),
             SYSTEM_ACTOR,
-            is_account_manager=False,
             is_password_change_required=False,
         )
 
@@ -136,12 +144,8 @@ async def test_create_account_valid_request_saves_uuid_user_key_without_prefix(
 ) -> None:
     repository.create_account.return_value = build_account(id=5)
 
-    await service.create_account(
-        _create_request(), SYSTEM_ACTOR, is_account_manager=False, is_password_change_required=False
-    )
-    await service.create_account(
-        _create_request(), SYSTEM_ACTOR, is_account_manager=False, is_password_change_required=False
-    )
+    await service.create_account(_create_request(), SYSTEM_ACTOR, is_password_change_required=False)
+    await service.create_account(_create_request(), SYSTEM_ACTOR, is_password_change_required=False)
 
     first, second = (call.args[0].user_key for call in repository.create_account.await_args_list)
     # 접두어 없이 UUID 문자열 그대로다. UUID 가 아니면 UUID() 가 ValueError 를 낸다.
@@ -544,7 +548,6 @@ async def test_create_account_valid_request_records_account_created(
         _create_request(),
         SYSTEM_ACTOR,
         reason=AuditReason.SERVER_COMMAND,
-        is_account_manager=False,
         is_password_change_required=False,
     )
 
@@ -555,6 +558,18 @@ async def test_create_account_valid_request_records_account_created(
             target_type=AuditTargetType.ACCOUNT,
             target_id="5",
             reason=AuditReason.SERVER_COMMAND,
+            # 비밀번호 해시·계정 키는 남기지 않는다.
+            after_value={
+                "email": "kim@kindoc.care",
+                "name": "김담당",
+                "phone_number": "010-1234-5678",
+                "account_role": AccountRole.USER,
+                "access_service": AccessService.PATHWAY,
+                "center_id": 7,
+                "is_account_manager": False,
+                "is_active": True,
+                "is_password_change_required": False,
+            },
         )
     )
 
@@ -581,25 +596,35 @@ async def test_create_account_change_required_saves_change_required(
 ) -> None:
     repository.create_account.return_value = build_account(id=5)
 
-    await service.create_account(
-        _create_request(), SYSTEM_ACTOR, is_account_manager=False, is_password_change_required=True
-    )
+    await service.create_account(_create_request(), SYSTEM_ACTOR, is_password_change_required=True)
 
     data: AccountCreateData = repository.create_account.await_args.args[0]
     assert data.is_password_change_required is True
 
 
-async def test_create_account_account_manager_saves_account_manager(
+async def test_create_account_admin_request_saves_manager_and_active_as_requested(
     service: AccountService, repository: AsyncMock
 ) -> None:
     repository.create_account.return_value = build_account(id=5)
 
-    await service.create_account(
-        _create_request(), SYSTEM_ACTOR, is_account_manager=True, is_password_change_required=False
+    request = AccountCreateRequest.model_validate(
+        {
+            "email": "admin@kindoc.care",
+            "password": PASSWORD,
+            "name": "홍관리",
+            "account_role": AccountRole.ADMIN,
+            "is_account_manager": True,
+            "is_active": False,
+        },
+        by_name=True,
     )
 
+    await service.create_account(request, SYSTEM_ACTOR, is_password_change_required=False)
+
     data: AccountCreateData = repository.create_account.await_args.args[0]
+    assert (data.account_role, data.center_id) == (AccountRole.ADMIN, None)
     assert data.is_account_manager is True
+    assert data.is_active is False
 
 
 @pytest.mark.parametrize(
@@ -903,3 +928,87 @@ async def test_get_session_account_returns_inactivity(
 
     assert account is not None
     assert account.is_inactive is is_inactive
+
+
+_MANAGER = CurrentAccount(
+    id=1,
+    user_key="manager-key",
+    name="홍관리",
+    account_role=AccountRole.ADMIN,
+    center_id=None,
+    is_account_manager=True,
+    is_password_change_required=False,
+)
+_CLIENT = ClientInfo(ip_address="198.51.100.9", user_agent="Chrome/1")
+
+
+async def test_create_managed_account_valid_request_requires_password_change(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.create_account.return_value = build_account(id=5)
+
+    await service.create_managed_account(_create_request(), _MANAGER, _CLIENT)
+
+    data: AccountCreateData = repository.create_account.await_args.args[0]
+    assert data.is_password_change_required is True
+
+
+async def test_create_managed_account_valid_request_records_manager_and_client(
+    service: AccountService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.create_account.return_value = build_account(id=5)
+
+    await service.create_managed_account(_create_request(), _MANAGER, _CLIENT)
+
+    entry: AuditEntry = audit_service.record.await_args.args[0]
+    assert entry.actor == account_actor(_MANAGER)
+    assert (entry.ip_address, entry.user_agent) == ("198.51.100.9", "Chrome/1")
+    assert entry.reason is None
+
+
+async def test_create_account_with_center_checks_center_operating(
+    service: AccountService, repository: AsyncMock, center_service: AsyncMock
+) -> None:
+    repository.create_account.return_value = build_account(id=5)
+
+    await service.create_account(_create_request(), SYSTEM_ACTOR, is_password_change_required=False)
+
+    center_service.ensure_center_operating.assert_awaited_once_with(7)
+
+
+async def test_create_account_without_center_skips_center_check(
+    service: AccountService, repository: AsyncMock, center_service: AsyncMock
+) -> None:
+    repository.create_account.return_value = build_account(id=5)
+    request = AccountCreateRequest.model_validate(
+        {
+            "email": "admin@kindoc.care",
+            "password": PASSWORD,
+            "name": "홍관리",
+            "account_role": AccountRole.ADMIN,
+        },
+        by_name=True,
+    )
+
+    await service.create_account(request, SYSTEM_ACTOR, is_password_change_required=False)
+
+    center_service.ensure_center_operating.assert_not_awaited()
+
+
+@pytest.mark.parametrize("error", [CheckupCenterNotFoundError(), CenterNotOperatingError()])
+async def test_create_account_center_check_fails_saves_nothing(
+    service: AccountService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    center_service: AsyncMock,
+    error: Exception,
+) -> None:
+    center_service.ensure_center_operating.side_effect = error
+
+    with pytest.raises(type(error)):
+        await service.create_account(
+            _create_request(), SYSTEM_ACTOR, is_password_change_required=False
+        )
+
+    repository.create_account.assert_not_awaited()
+    audit_service.record.assert_not_awaited()

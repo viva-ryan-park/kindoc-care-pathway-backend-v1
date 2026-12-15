@@ -80,6 +80,18 @@ async def test_create_admin_valid_input_saves_system_log(app: FastAPI) -> None:
         None,
     )
     assert (log.target_id, log.reason) == (str(account.id), "SERVER_COMMAND")
+    assert (log.ip_address, log.user_agent) == (None, None)
+    assert log.after_value == {
+        "email": "admin@kindoc.care",
+        "name": "홍길동",
+        "phone_number": "",
+        "account_role": "ADMIN",
+        "access_service": "PATHWAY",
+        "center_id": None,
+        "is_account_manager": True,
+        "is_active": True,
+        "is_password_change_required": False,
+    }
 
 
 async def test_create_admin_log_save_fails_saves_no_account(

@@ -22,6 +22,8 @@ from app.accounts.service import AccountService
 from app.audit_logs.repository import AuditLogRepository
 from app.audit_logs.schemas import SYSTEM_ACTOR
 from app.audit_logs.service import AuditLogService
+from app.checkup_centers.repository import CheckupCenterRepository
+from app.checkup_centers.service import CheckupCenterService
 from app.core.config import get_settings
 from app.core.exceptions import ApiError
 from app.db.config import build_tortoise_config
@@ -46,16 +48,21 @@ async def create_admin(email: str, name: str, read_password: PasswordReader = ge
                 "name": name,
                 "account_role": AccountRole.ADMIN,
                 "password": password,
+                # 첫 관리자가 다른 계정을 만들 수 있어야 하므로 언제나 계정 관리 권한을 준다.
+                "is_account_manager": True,
             },
             by_name=True,
         )
-        service = AccountService(AccountRepository(), AuditLogService(AuditLogRepository()))
+        audit_service = AuditLogService(AuditLogRepository())
+        service = AccountService(
+            AccountRepository(),
+            audit_service,
+            CheckupCenterService(CheckupCenterRepository(), audit_service),
+        )
         account = await service.create_account(
             request,
             SYSTEM_ACTOR,
             reason=AuditReason.SERVER_COMMAND,
-            # 첫 관리자가 다른 계정을 만들 수 있어야 하므로 언제나 계정 관리 권한을 준다.
-            is_account_manager=True,
             # 서버에서 직접 정한 비밀번호라 처음 로그인할 때 바꾸게 하지 않는다.
             is_password_change_required=False,
         )
