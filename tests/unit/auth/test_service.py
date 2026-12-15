@@ -39,7 +39,7 @@ from app.auth.exceptions import (
 from app.auth.schemas import ClientInfo, CurrentAccount, LoginRequest, PasswordChangeRequest
 from app.auth.service import AuthService
 from app.core.config import Settings
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditReason, AuditTargetType
 from app.enums.login_locks import LoginLockScope
 from app.lib.tokens import (
@@ -68,7 +68,7 @@ def account_service(mocker: MockerFixture) -> AsyncMock:
             id=5,
             user_key=_USER_KEY,
             name="김담당",
-            account_type=AccountType.USER,
+            account_role=AccountRole.USER,
             center_id=7,
             is_password_change_required=False,
             has_active_session=False,
@@ -172,12 +172,12 @@ async def test_login_valid_credentials_records_refresh_token_hash_and_client(
     assert (args.kwargs["ip_address"], args.kwargs["user_agent"]) == ("203.0.113.7", "Mozilla/5.0")
 
 
-async def test_login_valid_credentials_returns_name_and_account_type(
+async def test_login_valid_credentials_returns_name_and_account_role(
     service: AuthService,
 ) -> None:
     result = await service.login(_request(), _CLIENT)
 
-    assert (result.response.name, result.response.account_type) == ("김담당", AccountType.USER)
+    assert (result.response.name, result.response.account_role) == ("김담당", AccountRole.USER)
 
 
 @pytest.mark.parametrize(
@@ -266,7 +266,7 @@ async def test_login_admin_records_admin_actor(
 ) -> None:
     check: LoginCheck = account_service.verify_login.return_value
     assert check.account is not None
-    admin = check.account.model_copy(update={"account_type": AccountType.ADMIN, "center_id": None})
+    admin = check.account.model_copy(update={"account_role": AccountRole.ADMIN, "center_id": None})
     account_service.verify_login.return_value = LoginCheck(
         outcome=LoginCheckOutcome.PASSED, account_id=5, account=admin
     )
@@ -461,7 +461,7 @@ async def test_authenticate_valid_token_returns_current_account(
     service: AuthService, account_service: AsyncMock
 ) -> None:
     account_service.get_session_account.return_value = build_session_account(
-        user_key=_USER_KEY, account_type=AccountType.USER, center_id=7
+        user_key=_USER_KEY, account_role=AccountRole.USER, center_id=7
     )
 
     account = await service.authenticate(_access_token(), _CLIENT)
@@ -471,7 +471,7 @@ async def test_authenticate_valid_token_returns_current_account(
         id=5,
         user_key=_USER_KEY,
         name="김담당",
-        account_type=AccountType.USER,
+        account_role=AccountRole.USER,
         center_id=7,
         is_password_change_required=False,
     )
@@ -548,7 +548,7 @@ def test_ensure_admin_hospital_account_raises_admin_required(service: AuthServic
         id=5,
         user_key=_USER_KEY,
         name="김담당",
-        account_type=AccountType.USER,
+        account_role=AccountRole.USER,
         center_id=7,
         is_password_change_required=False,
     )
@@ -562,7 +562,7 @@ def test_ensure_admin_admin_account_passes(service: AuthService) -> None:
         id=5,
         user_key=_USER_KEY,
         name="홍길동",
-        account_type=AccountType.ADMIN,
+        account_role=AccountRole.ADMIN,
         center_id=None,
         is_password_change_required=False,
     )
@@ -577,7 +577,7 @@ async def test_logout_clears_refresh_token_of_current_account(
         id=5,
         user_key=_USER_KEY,
         name="김담당",
-        account_type=AccountType.USER,
+        account_role=AccountRole.USER,
         center_id=7,
         is_password_change_required=False,
     )
@@ -594,7 +594,7 @@ async def test_logout_records_logout_by_account(
         id=5,
         user_key=_USER_KEY,
         name="김담당",
-        account_type=AccountType.USER,
+        account_role=AccountRole.USER,
         center_id=7,
         is_password_change_required=False,
     )
@@ -877,7 +877,7 @@ _CURRENT_ACCOUNT = CurrentAccount(
     id=5,
     user_key=_USER_KEY,
     name="김담당",
-    account_type=AccountType.USER,
+    account_role=AccountRole.USER,
     center_id=7,
     is_password_change_required=False,
 )
@@ -936,7 +936,7 @@ async def test_change_password_valid_issues_login_tokens(
     assert expires_at == result.response.refresh_token_expires_at
     assert before + timedelta(seconds=3600) <= expires_at
     assert result.refresh_cookie_max_age == 3600
-    assert (result.response.name, result.response.account_type) == ("김담당", AccountType.USER)
+    assert (result.response.name, result.response.account_role) == ("김담당", AccountRole.USER)
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,7 @@ import pytest
 from httpx import AsyncClient
 
 from app.db.models import Account
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
 
@@ -27,7 +27,7 @@ def _bearer(access_token: str) -> dict[str, str]:
 async def test_get_my_account_valid_token_returns_my_account(client: AsyncClient) -> None:
     center = await create_checkup_center(code="H00007", name_kor="KMI 강남")
     account = await create_account(
-        email="kim@kindoc.care", account_type=AccountType.USER, center_id=center.id
+        email="kim@kindoc.care", account_role=AccountRole.USER, center_id=center.id
     )
     await create_account(email="lee@kindoc.care")
     access_token = await _login(client, "kim@kindoc.care")
@@ -43,7 +43,7 @@ async def test_get_my_account_valid_token_returns_my_account(client: AsyncClient
         "userKey": account.user_key,
         "email": "kim@kindoc.care",
         "name": "홍길동",
-        "accountType": "USER",
+        "accountRole": "USER",
         "center": {"id": center.id, "name": "KMI 강남", "code": "H00007"},
         "isActive": True,
         "isAccountManager": False,
@@ -58,7 +58,7 @@ async def test_get_my_account_valid_token_returns_my_account(client: AsyncClient
 
 
 async def test_get_my_account_admin_returns_null_center(client: AsyncClient) -> None:
-    await create_account(email="admin@kindoc.care", account_type=AccountType.ADMIN)
+    await create_account(email="admin@kindoc.care", account_role=AccountRole.ADMIN)
     access_token = await _login(client, "admin@kindoc.care")
 
     response = await client.get(_ME_URL, headers=_bearer(access_token))
@@ -105,7 +105,7 @@ async def test_list_accounts_admin_returns_page(client: AsyncClient) -> None:
     admin = await create_account(email="admin@kindoc.care", is_account_manager=True)
     center = await create_checkup_center(code="H00007", name_kor="KMI 강남")
     user = await create_account(
-        email="kim@kindoc.care", account_type=AccountType.USER, center_id=center.id
+        email="kim@kindoc.care", account_role=AccountRole.USER, center_id=center.id
     )
     access_token = await _login(client, "admin@kindoc.care")
 
@@ -121,7 +121,7 @@ async def test_list_accounts_admin_returns_page(client: AsyncClient) -> None:
             {
                 "id": admin.id,
                 "userKey": admin.user_key,
-                "accountType": "ADMIN",
+                "accountRole": "ADMIN",
                 "center": None,
                 "name": "홍길동",
                 "email": "admin@kindoc.care",
@@ -131,7 +131,7 @@ async def test_list_accounts_admin_returns_page(client: AsyncClient) -> None:
             {
                 "id": user.id,
                 "userKey": user.user_key,
-                "accountType": "USER",
+                "accountRole": "USER",
                 "center": {"id": center.id, "name": "KMI 강남", "code": "H00007"},
                 "name": "홍길동",
                 "email": "kim@kindoc.care",
@@ -148,9 +148,9 @@ async def test_list_accounts_camel_case_query_filters_and_pages(client: AsyncCli
     await create_account(email="admin@kindoc.care")
     gangnam = await create_checkup_center(name_kor="KMI 강남")
     busan = await create_checkup_center(name_kor="부산센터")
-    target = await create_account(account_type=AccountType.USER, center_id=gangnam.id)
-    await create_account(account_type=AccountType.USER, center_id=gangnam.id, is_active=False)
-    await create_account(account_type=AccountType.USER, center_id=busan.id)
+    target = await create_account(account_role=AccountRole.USER, center_id=gangnam.id)
+    await create_account(account_role=AccountRole.USER, center_id=gangnam.id, is_active=False)
+    await create_account(account_role=AccountRole.USER, center_id=busan.id)
     access_token = await _login(client, "admin@kindoc.care")
 
     response = await client.get(
@@ -158,7 +158,7 @@ async def test_list_accounts_camel_case_query_filters_and_pages(client: AsyncCli
         params={
             "search": "강남",
             "centerId": gangnam.id,
-            "accountType": "USER",
+            "accountRole": "USER",
             "isActive": "true",
             "page": 1,
             "size": 10,
@@ -176,7 +176,7 @@ async def test_list_accounts_camel_case_query_filters_and_pages(client: AsyncCli
     ("params", "location"),
     [
         ({"center_id": "1"}, ["query", "center_id"]),
-        ({"accountType": "MANAGER"}, ["query", "accountType"]),
+        ({"accountRole": "MANAGER"}, ["query", "accountRole"]),
         ({"size": "101"}, ["query", "size"]),
     ],
 )
@@ -197,7 +197,7 @@ async def test_list_accounts_invalid_query_returns_400(
 async def test_list_accounts_hospital_account_returns_403(client: AsyncClient) -> None:
     center = await create_checkup_center()
     await create_account(
-        email="kim@kindoc.care", account_type=AccountType.USER, center_id=center.id
+        email="kim@kindoc.care", account_role=AccountRole.USER, center_id=center.id
     )
     access_token = await _login(client, "kim@kindoc.care")
 

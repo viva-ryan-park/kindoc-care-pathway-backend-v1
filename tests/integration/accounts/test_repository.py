@@ -14,7 +14,7 @@ from app.accounts.schemas import (
     PasswordUpdateData,
 )
 from app.db.models import Account, PasswordHistory
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 from tests.factories.accounts import PASSWORD_HASH, create_account
 from tests.factories.checkup_centers import create_checkup_center
 
@@ -37,7 +37,7 @@ def _create_data(
         password_hash=PASSWORD_HASH,
         name="김담당",
         phone_number="010-1234-5678",
-        account_type=AccountType.USER,
+        account_role=AccountRole.USER,
         center_id=center_id,
         is_active=True,
         is_account_manager=is_account_manager,
@@ -57,9 +57,9 @@ async def test_create_account_valid_data_saves_all_fields(repository: AccountRep
         PASSWORD_HASH,
         "김담당",
     )
-    assert (saved.phone_number, saved.account_type, saved.center_id) == (
+    assert (saved.phone_number, saved.account_role, saved.center_id) == (
         "010-1234-5678",
-        AccountType.USER,
+        AccountRole.USER,
         center.id,
     )
     assert saved.is_active is True
@@ -394,7 +394,7 @@ async def test_create_account_unknown_center_raises_integrity_error(
 async def test_delete_center_with_account_raises_integrity_error() -> None:
     # 담당자가 있는 센터는 지울 수 없다 (RESTRICT).
     center = await create_checkup_center()
-    await create_account(account_type=AccountType.USER, center_id=center.id)
+    await create_account(account_role=AccountRole.USER, center_id=center.id)
 
     with pytest.raises(IntegrityError):
         await center.delete()
@@ -408,7 +408,7 @@ async def test_find_accounts_paged_no_filter_returns_all_in_creation_order(
     repository: AccountRepository,
 ) -> None:
     center = await create_checkup_center(name_kor="KMI 강남")
-    first = await create_account(account_type=AccountType.USER, center_id=center.id)
+    first = await create_account(account_role=AccountRole.USER, center_id=center.id)
     second = await create_account()
     third = await create_account(is_active=False)
 
@@ -435,10 +435,10 @@ async def test_find_accounts_paged_search_matches_name_or_center_name(
 ) -> None:
     gangnam = await create_checkup_center(name_kor="KMI 강남")
     busan = await create_checkup_center(name_kor="부산센터")
-    by_center = await create_account(account_type=AccountType.USER, center_id=gangnam.id)
+    by_center = await create_account(account_role=AccountRole.USER, center_id=gangnam.id)
     by_name = await create_account()
     await Account.filter(id=by_name.id).update(name="강남구")
-    await create_account(account_type=AccountType.USER, center_id=busan.id)
+    await create_account(account_role=AccountRole.USER, center_id=busan.id)
 
     page = await repository.find_accounts_paged(_list_query(), search="강남")
 
@@ -450,26 +450,26 @@ async def test_find_accounts_paged_filters_return_matching_only(
 ) -> None:
     center = await create_checkup_center()
     other_center = await create_checkup_center()
-    target = await create_account(account_type=AccountType.USER, center_id=center.id)
-    await create_account(account_type=AccountType.USER, center_id=center.id, is_active=False)
-    await create_account(account_type=AccountType.USER, center_id=other_center.id)
-    await create_account(account_type=AccountType.ADMIN)
+    target = await create_account(account_role=AccountRole.USER, center_id=center.id)
+    await create_account(account_role=AccountRole.USER, center_id=center.id, is_active=False)
+    await create_account(account_role=AccountRole.USER, center_id=other_center.id)
+    await create_account(account_role=AccountRole.ADMIN)
 
     page = await repository.find_accounts_paged(
-        _list_query(), center_id=center.id, account_type=AccountType.USER, is_active=True
+        _list_query(), center_id=center.id, account_role=AccountRole.USER, is_active=True
     )
 
     assert [account.id for account in page.items] == [target.id]
 
 
-async def test_find_accounts_paged_account_type_filter_returns_that_type(
+async def test_find_accounts_paged_account_role_filter_returns_that_type(
     repository: AccountRepository,
 ) -> None:
     center = await create_checkup_center()
-    admin = await create_account(account_type=AccountType.ADMIN)
-    await create_account(account_type=AccountType.USER, center_id=center.id)
+    admin = await create_account(account_role=AccountRole.ADMIN)
+    await create_account(account_role=AccountRole.USER, center_id=center.id)
 
-    page = await repository.find_accounts_paged(_list_query(), account_type=AccountType.ADMIN)
+    page = await repository.find_accounts_paged(_list_query(), account_role=AccountRole.ADMIN)
 
     assert [account.id for account in page.items] == [admin.id]
 

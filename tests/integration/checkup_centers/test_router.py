@@ -6,7 +6,7 @@ from pytest_mock import MockerFixture
 
 from app.audit_logs.service import AuditLogService
 from app.db.models import AuditLog, CenterGroup, CheckupCenter
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import (
@@ -20,7 +20,7 @@ _GROUPS_URL = "/api/v1/center-groups"
 
 
 async def _admin_headers(client: AsyncClient) -> dict[str, str]:
-    account = await create_account(account_type=AccountType.ADMIN)
+    account = await create_account(account_role=AccountRole.ADMIN)
     response = await client.post(
         "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
     )
@@ -202,7 +202,7 @@ async def test_list_center_groups_returns_all(client: AsyncClient) -> None:
 )
 async def test_center_apis_hospital_account_returns_403(client: AsyncClient, url: str) -> None:
     account = await create_account(
-        account_type=AccountType.USER, center_id=(await create_checkup_center()).id
+        account_role=AccountRole.USER, center_id=(await create_checkup_center()).id
     )
     login = await client.post(
         "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
@@ -491,7 +491,7 @@ async def test_create_update_checkup_center_hospital_account_returns_403(
     client: AsyncClient, method: str
 ) -> None:
     center = await create_checkup_center()
-    account = await create_account(account_type=AccountType.USER, center_id=center.id)
+    account = await create_account(account_role=AccountRole.USER, center_id=center.id)
     login = await client.post(
         "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
     )
@@ -542,7 +542,7 @@ async def test_delete_checkup_center_with_account_returns_409_and_keeps_all(
     headers = await _admin_headers(client)
     center = await create_checkup_center()
     await create_account(
-        email="kim@kindoc.care", account_type=AccountType.USER, center_id=center.id
+        email="kim@kindoc.care", account_role=AccountRole.USER, center_id=center.id
     )
 
     response = await client.delete(f"{_CENTERS_URL}/{center.id}", headers=headers)
@@ -578,7 +578,7 @@ async def test_delete_checkup_center_unknown_id_returns_404(client: AsyncClient)
 
 async def test_delete_checkup_center_hospital_account_returns_403(client: AsyncClient) -> None:
     center = await create_checkup_center()
-    account = await create_account(account_type=AccountType.USER, center_id=center.id)
+    account = await create_account(account_role=AccountRole.USER, center_id=center.id)
     login = await client.post(
         "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
     )

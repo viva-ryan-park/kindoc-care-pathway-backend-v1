@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from pydantic import EmailStr, Field, field_validator
 
 from app.core.schemas import KstDatetime, RequestSchema, Schema
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 from app.lib.passwords import RULE_DESCRIPTION, is_valid_password
 
 # 계정 테이블의 이메일 칸 길이와 같다.
@@ -46,7 +46,7 @@ class LoginResponse(Schema):
         description="리프레시 토큰이 끝나는 시각. 이 시각이 지나면 다시 로그인해야 한다"
     )
     name: str = Field(description="이름")
-    account_type: AccountType = Field(description="계정 유형")
+    account_role: AccountRole = Field(description="계정 롤")
     is_password_change_required: bool = Field(
         description="비밀번호 변경 필요 여부. 참이면 바꾸기 전까지 비밀번호 변경·로그아웃·"
         "내 정보 말고는 403 PASSWORD_CHANGE_REQUIRED 를 받는다"
@@ -69,7 +69,7 @@ class CurrentAccount(Schema):
     id: int = Field(description="계정 번호")
     user_key: str = Field(description="계정 키 (UUID)")
     name: str = Field(description="이름")
-    account_type: AccountType = Field(description="계정 유형")
+    account_role: AccountRole = Field(description="계정 롤")
     center_id: int | None = Field(description="소속 센터 번호 (병원 담당자)")
     is_password_change_required: bool = Field(
         description="비밀번호 변경 필요 여부. 참이면 바꾸기 전까지 다른 기능을 쓸 수 없다"

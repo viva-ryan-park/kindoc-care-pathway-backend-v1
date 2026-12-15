@@ -25,7 +25,7 @@ from app.audit_logs.service import AuditLogService
 from app.core.config import get_settings
 from app.core.exceptions import ApiError
 from app.db.config import build_tortoise_config
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditReason
 from app.lib.passwords import RULE_DESCRIPTION
 
@@ -44,7 +44,7 @@ async def create_admin(email: str, name: str, read_password: PasswordReader = ge
             {
                 "email": email,
                 "name": name,
-                "account_type": AccountType.ADMIN,
+                "account_role": AccountRole.ADMIN,
                 "password": password,
             },
             by_name=True,

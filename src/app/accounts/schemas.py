@@ -7,7 +7,7 @@ from pydantic import EmailStr, Field, field_validator
 from app.core.constants import MAX_PAGE_SIZE
 from app.core.pagination import PageQuery
 from app.core.schemas import KstDatetime, RequestSchema, Schema
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 from app.lib.passwords import RULE_DESCRIPTION, is_valid_password
 
 # DB 칸 길이와 같게 둔다. 더 길면 저장할 때 DB 오류가 난다.
@@ -28,7 +28,7 @@ class AccountCreateRequest(RequestSchema):
     phone_number: str = Field(
         default="", max_length=_PHONE_NUMBER_MAX_LENGTH, description="전화번호"
     )
-    account_type: AccountType = Field(description="계정 유형")
+    account_role: AccountRole = Field(description="계정 롤")
     center_id: int | None = Field(default=None, description="소속 센터 번호 (병원 담당자)")
 
     @field_validator("password")
@@ -52,7 +52,7 @@ class AccountResponse(Schema):
     user_key: str = Field(description="계정 키 (UUID)")
     email: str = Field(description="로그인 아이디 (이메일)")
     name: str = Field(description="이름")
-    account_type: AccountType = Field(description="계정 유형")
+    account_role: AccountRole = Field(description="계정 롤")
     center: AccountCenter | None = Field(
         description="소속 센터 (병원 담당자). 관리자처럼 소속이 없으면 null"
     )
@@ -83,7 +83,7 @@ class AccountListQuery(PageQuery):
         description="이름 또는 소속 센터 병원명에 이 글자가 들어간 계정만",
     )
     center_id: int | None = Field(default=None, description="이 센터 소속 계정만")
-    account_type: AccountType | None = Field(default=None, description="이 계정 유형만")
+    account_role: AccountRole | None = Field(default=None, description="이 계정 롤만")
     is_active: bool | None = Field(default=None, description="이 사용 여부의 계정만")
 
 
@@ -92,7 +92,7 @@ class AccountListItem(Schema):
 
     id: int = Field(description="계정 번호")
     user_key: str = Field(description="계정 키 (UUID)")
-    account_type: AccountType = Field(description="계정 유형")
+    account_role: AccountRole = Field(description="계정 롤")
     center: AccountCenter | None = Field(
         description="소속 센터 (병원 담당자). 관리자처럼 소속이 없으면 null"
     )
@@ -112,7 +112,7 @@ class AccountCreateData:
     password_hash: str
     name: str
     phone_number: str
-    account_type: AccountType
+    account_role: AccountRole
     center_id: int | None
     is_active: bool
     is_account_manager: bool
@@ -125,7 +125,7 @@ class LoginAccount(Schema):
     id: int = Field(description="계정 번호")
     user_key: str = Field(description="계정 키 (UUID)")
     name: str = Field(description="이름")
-    account_type: AccountType = Field(description="계정 유형")
+    account_role: AccountRole = Field(description="계정 롤")
     center_id: int | None = Field(description="소속 센터 번호 (병원 담당자)")
     is_password_change_required: bool = Field(
         description="비밀번호 변경 필요 여부. 참이면 바꾸기 전까지 다른 기능을 쓸 수 없다"
@@ -141,7 +141,7 @@ class SessionAccount(Schema):
     id: int = Field(description="계정 번호")
     user_key: str = Field(description="계정 키 (UUID)")
     name: str = Field(description="이름")
-    account_type: AccountType = Field(description="계정 유형")
+    account_role: AccountRole = Field(description="계정 롤")
     center_id: int | None = Field(description="소속 센터 번호 (병원 담당자)")
     is_active: bool = Field(description="사용 여부")
     is_password_change_required: bool = Field(

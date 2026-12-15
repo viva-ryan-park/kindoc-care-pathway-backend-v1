@@ -26,14 +26,14 @@ from app.checkup_centers.schemas import (
 )
 from app.checkup_centers.service import CheckupCenterService
 from app.db.models import CenterGroup, CheckupCenter, HospitalCategory
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditTargetType
 
 _ADMIN = CurrentAccount(
     id=1,
     user_key="0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f",
     name="김관리",
-    account_type=AccountType.ADMIN,
+    account_role=AccountRole.ADMIN,
     center_id=None,
     is_password_change_required=False,
 )

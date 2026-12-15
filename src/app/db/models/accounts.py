@@ -3,7 +3,7 @@ from tortoise.models import Model
 
 from app.db.base import BaseMixin
 from app.db.models.checkup_centers import CheckupCenter
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 
 
 class Account(Model, BaseMixin):
@@ -23,7 +23,7 @@ class Account(Model, BaseMixin):
     )
     name = fields.CharField(max_length=30, description="이름")
     phone_number = fields.CharField(max_length=100, default="", description="전화번호")
-    account_type = fields.CharEnumField(AccountType, max_length=20, description="계정 유형")
+    account_role = fields.CharEnumField(AccountRole, max_length=20, description="계정 롤")
     # 관리자는 소속 센터가 없다. 담당자가 있는 센터는 지울 수 없다.
     center: fields.ForeignKeyNullableRelation[CheckupCenter] = fields.ForeignKeyField(
         "models.CheckupCenter",

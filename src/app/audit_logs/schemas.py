@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
 
 
@@ -35,7 +35,7 @@ class AuditableAccount(Protocol):
     @property
     def name(self) -> str: ...
     @property
-    def account_type(self) -> AccountType: ...
+    def account_role(self) -> AccountRole: ...
     @property
     def center_id(self) -> int | None: ...
 
@@ -43,7 +43,7 @@ class AuditableAccount(Protocol):
 def account_actor(account: AuditableAccount) -> AuditActor:
     """본인 확인이 끝난 계정이 한 사람일 때. 관리자면 ADMIN, 병원 담당자면 USER 다."""
     actor_type = (
-        AuditActorType.ADMIN if account.account_type == AccountType.ADMIN else AuditActorType.USER
+        AuditActorType.ADMIN if account.account_role == AccountRole.ADMIN else AuditActorType.USER
     )
     return AuditActor(
         account_id=account.id, name=account.name, actor_type=actor_type, center_id=account.center_id

@@ -19,7 +19,7 @@ from app.auth.dependencies import (
 from app.auth.router import REFRESH_COOKIE_NAME
 from app.auth.schemas import CurrentAccount
 from app.db.models import Account, AuditLog
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
 
@@ -74,7 +74,7 @@ async def test_current_account_valid_token_returns_account_and_records_visit(
 ) -> None:
     account = await create_account(
         email="kim@kindoc.care",
-        account_type=AccountType.USER,
+        account_role=AccountRole.USER,
         center_id=(await create_checkup_center()).id,
     )
     access_token, _ = await _login(client)
@@ -91,7 +91,7 @@ async def test_current_account_valid_token_returns_account_and_records_visit(
         "id": account.id,
         "userKey": account.user_key,
         "name": "홍길동",
-        "accountType": "USER",
+        "accountRole": "USER",
         "centerId": account.center_id,
         "isPasswordChangeRequired": False,
     }
@@ -150,7 +150,7 @@ async def test_current_admin_hospital_account_returns_403_admin_required(
 ) -> None:
     await create_account(
         email="kim@kindoc.care",
-        account_type=AccountType.USER,
+        account_role=AccountRole.USER,
         center_id=(await create_checkup_center()).id,
     )
     access_token, _ = await _login(client)
@@ -162,13 +162,13 @@ async def test_current_admin_hospital_account_returns_403_admin_required(
 
 
 async def test_current_admin_admin_account_returns_account(client: AsyncClient) -> None:
-    await create_account(email="kim@kindoc.care", account_type=AccountType.ADMIN)
+    await create_account(email="kim@kindoc.care", account_role=AccountRole.ADMIN)
     access_token, _ = await _login(client)
 
     response = await client.get(_ADMIN_URL, headers=_bearer(access_token))
 
     assert response.status_code == 200
-    assert response.json()["accountType"] == "ADMIN"
+    assert response.json()["accountRole"] == "ADMIN"
 
 
 async def test_current_admin_ended_session_returns_401_before_admin_check(
@@ -177,7 +177,7 @@ async def test_current_admin_ended_session_returns_401_before_admin_check(
     # 끝난 로그인의 토큰이면 관리자 여부를 보기 전에 401 이다.
     account = await create_account(
         email="kim@kindoc.care",
-        account_type=AccountType.USER,
+        account_role=AccountRole.USER,
         center_id=(await create_checkup_center()).id,
     )
     access_token, _ = await _login(client)
@@ -190,15 +190,15 @@ async def test_current_admin_ended_session_returns_401_before_admin_check(
 
 
 @pytest.mark.parametrize("url", [_ACCOUNT_URL, _ADMIN_URL])
-@pytest.mark.parametrize("account_type", [AccountType.ADMIN, AccountType.USER])
+@pytest.mark.parametrize("account_role", [AccountRole.ADMIN, AccountRole.USER])
 async def test_current_account_change_required_returns_403_without_log(
-    client: AsyncClient, url: str, account_type: AccountType
+    client: AsyncClient, url: str, account_role: AccountRole
 ) -> None:
     # 병원 담당자가 관리자 API 를 불러도 비밀번호 변경 필요가 먼저다.
     await create_account(
         email="kim@kindoc.care",
-        account_type=account_type,
-        center_id=None if account_type == AccountType.ADMIN else (await create_checkup_center()).id,
+        account_role=account_role,
+        center_id=None if account_role == AccountRole.ADMIN else (await create_checkup_center()).id,
         is_password_change_required=True,
     )
     access_token, _ = await _login(client)

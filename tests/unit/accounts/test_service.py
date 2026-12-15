@@ -30,7 +30,7 @@ from app.accounts.service import AccountService
 from app.audit_logs.schemas import SYSTEM_ACTOR, AuditEntry
 from app.audit_logs.service import AuditLogService
 from app.db.models import Account
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditReason, AuditTargetType
 from app.lib.passwords import verify_password
 from tests.factories.accounts import PASSWORD, build_account
@@ -71,7 +71,7 @@ def _create_request() -> AccountCreateRequest:
             "password": PASSWORD,
             "name": "김담당",
             "phone_number": "010-1234-5678",
-            "account_type": AccountType.USER,
+            "account_role": AccountRole.USER,
             "center_id": 7,
         },
         by_name=True,
@@ -93,7 +93,7 @@ async def test_create_account_valid_request_saves_hashed_password_and_active(
         "김담당",
         "010-1234-5678",
     )
-    assert (data.account_type, data.center_id) == (AccountType.USER, 7)
+    assert (data.account_role, data.center_id) == (AccountRole.USER, 7)
     assert data.is_active is True
     assert data.is_account_manager is False
     assert data.is_password_change_required is False
@@ -152,7 +152,7 @@ async def test_verify_login_valid_credentials_returns_passed_with_account(
     service: AccountService, repository: AsyncMock
 ) -> None:
     repository.get_account_by_email.return_value = build_account(
-        id=5, name="김담당", account_type=AccountType.USER, center=build_checkup_center(id=7)
+        id=5, name="김담당", account_role=AccountRole.USER, center=build_checkup_center(id=7)
     )
 
     check = await service.verify_login("kim@kindoc.care", PASSWORD, inactive_days=_INACTIVE_DAYS)
@@ -161,11 +161,11 @@ async def test_verify_login_valid_credentials_returns_passed_with_account(
     assert (check.outcome, check.account_id) == (LoginCheckOutcome.PASSED, 5)
     account = check.account
     assert account is not None
-    assert (account.id, account.user_key, account.name, account.account_type) == (
+    assert (account.id, account.user_key, account.name, account.account_role) == (
         5,
         "0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f",
         "김담당",
-        AccountType.USER,
+        AccountRole.USER,
     )
     assert account.center_id == 7
     assert account.has_active_session is False
@@ -333,7 +333,7 @@ async def test_get_session_account_known_user_key_returns_name_type_and_center(
     service: AccountService, repository: AsyncMock
 ) -> None:
     repository.get_account_by_user_key.return_value = build_account(
-        id=5, name="김담당", account_type=AccountType.USER, center=build_checkup_center(id=7)
+        id=5, name="김담당", account_role=AccountRole.USER, center=build_checkup_center(id=7)
     )
 
     account = await service.get_session_account(
@@ -341,9 +341,9 @@ async def test_get_session_account_known_user_key_returns_name_type_and_center(
     )
 
     assert account is not None
-    assert (account.name, account.account_type, account.center_id) == (
+    assert (account.name, account.account_role, account.center_id) == (
         "김담당",
-        AccountType.USER,
+        AccountRole.USER,
         7,
     )
 
@@ -363,7 +363,7 @@ async def test_list_accounts_query_passes_filters_and_returns_items(
     account = build_account(
         id=5,
         email="kim@kindoc.care",
-        account_type=AccountType.USER,
+        account_role=AccountRole.USER,
         center=build_checkup_center(id=7),
     )
     account.last_visit_at = visited_at
@@ -374,7 +374,7 @@ async def test_list_accounts_query_passes_filters_and_returns_items(
         {
             "search": "김",
             "center_id": 7,
-            "account_type": AccountType.USER,
+            "account_role": AccountRole.USER,
             "is_active": True,
             "page": 2,
             "size": 10,
@@ -385,14 +385,14 @@ async def test_list_accounts_query_passes_filters_and_returns_items(
     result = await service.list_accounts(query)
 
     repository.find_accounts_paged.assert_awaited_once_with(
-        query, search="김", center_id=7, account_type=AccountType.USER, is_active=True
+        query, search="김", center_id=7, account_role=AccountRole.USER, is_active=True
     )
     assert result.model_dump(by_alias=False) == {
         "items": [
             {
                 "id": 5,
                 "user_key": account.user_key,
-                "account_type": AccountType.USER,
+                "account_role": AccountRole.USER,
                 "center": {"id": 7, "name": "KMI 강남", "code": "H00007"},
                 "name": "홍길동",
                 "email": "kim@kindoc.care",
@@ -408,7 +408,7 @@ async def test_list_accounts_query_passes_filters_and_returns_items(
 async def test_list_accounts_admin_returns_null_center_and_account_manager(
     service: AccountService, repository: AsyncMock
 ) -> None:
-    account = build_account(id=1, account_type=AccountType.ADMIN, is_account_manager=True)
+    account = build_account(id=1, account_role=AccountRole.ADMIN, is_account_manager=True)
     repository.find_accounts_paged.return_value = Page[Account](
         items=[account], page=1, size=50, total=1, pages=1
     )
@@ -417,7 +417,7 @@ async def test_list_accounts_admin_returns_null_center_and_account_manager(
     result = await service.list_accounts(query)
 
     repository.find_accounts_paged.assert_awaited_once_with(
-        query, search=None, center_id=None, account_type=None, is_active=None
+        query, search=None, center_id=None, account_role=None, is_active=None
     )
     [item] = result.items
     assert (item.center, item.is_account_manager, item.last_visit_at) == (None, True, None)
@@ -430,7 +430,7 @@ async def test_get_account_known_id_returns_response(
     account = build_account(
         id=5,
         email="kim@kindoc.care",
-        account_type=AccountType.USER,
+        account_role=AccountRole.USER,
         center=build_checkup_center(id=7),
     )
     account.last_visit_at = visited_at
@@ -444,7 +444,7 @@ async def test_get_account_known_id_returns_response(
         "user_key": account.user_key,
         "email": "kim@kindoc.care",
         "name": "홍길동",
-        "account_type": AccountType.USER,
+        "account_role": AccountRole.USER,
         "center": {"id": 7, "name": "KMI 강남", "code": "H00007"},
         "is_active": True,
         "is_account_manager": False,
@@ -456,7 +456,7 @@ async def test_get_account_known_id_returns_response(
 async def test_get_account_no_center_returns_null_center(
     service: AccountService, repository: AsyncMock
 ) -> None:
-    repository.get_account.return_value = build_account(id=5, account_type=AccountType.ADMIN)
+    repository.get_account.return_value = build_account(id=5, account_role=AccountRole.ADMIN)
 
     response = await service.get_account(5)
 
@@ -560,7 +560,7 @@ def test_account_create_request_password_breaking_rule_raises_validation_error(
                 "email": "kim@kindoc.care",
                 "password": password,
                 "name": "김담당",
-                "account_type": AccountType.USER,
+                "account_role": AccountRole.USER,
             },
             by_name=True,
         )

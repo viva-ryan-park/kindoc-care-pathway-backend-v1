@@ -4,13 +4,13 @@ import pytest
 from pydantic import ValidationError
 
 from app.accounts.schemas import AccountCreateRequest, AccountListQuery
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 from tests.factories.accounts import PASSWORD
 
 
 def _request(email: str) -> AccountCreateRequest:
     return AccountCreateRequest.model_validate(
-        {"email": email, "password": PASSWORD, "name": "홍길동", "account_type": AccountType.ADMIN},
+        {"email": email, "password": PASSWORD, "name": "홍길동", "account_role": AccountRole.ADMIN},
         by_name=True,
     )
 

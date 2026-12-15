@@ -9,7 +9,7 @@ from pytest_mock import MockerFixture
 from app.audit_logs.repository import AuditLogRepository
 from app.commands.create_admin import create_admin
 from app.db.models import Account, AuditLog
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditActorType
 from app.lib.passwords import RULE_DESCRIPTION, verify_password
 from tests.factories.accounts import PASSWORD
@@ -25,7 +25,7 @@ async def test_create_admin_valid_input_saves_active_admin_account(app: FastAPI)
 
     assert exit_code == 0
     account = await Account.get(email="admin@kindoc.care")
-    assert (account.name, account.account_type) == ("홍길동", AccountType.ADMIN)
+    assert (account.name, account.account_role) == ("홍길동", AccountRole.ADMIN)
     assert account.center_id is None
     assert account.is_active is True
     assert account.is_account_manager is True

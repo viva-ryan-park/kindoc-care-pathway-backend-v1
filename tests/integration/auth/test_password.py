@@ -64,7 +64,7 @@ async def test_change_password_valid_returns_new_tokens_and_cookie(client: Async
         "accessTokenExpiresAt",
         "refreshTokenExpiresAt",
         "name",
-        "accountType",
+        "accountRole",
         "isPasswordChangeRequired",
     }
     # 바꾸기 전에는 변경이 필요한 계정이었지만, 바꿨으므로 거짓이다.

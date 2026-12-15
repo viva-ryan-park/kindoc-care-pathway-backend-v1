@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from app.accounts.schemas import SessionAccount
 from app.db.models import Account, CheckupCenter
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 
 _sequence = count(1)
 
@@ -20,7 +20,7 @@ PASSWORD_HASH = (
 async def create_account(
     *,
     email: str | None = None,
-    account_type: AccountType = AccountType.ADMIN,
+    account_role: AccountRole = AccountRole.ADMIN,
     center_id: int | None = None,
     is_active: bool = True,
     is_account_manager: bool = False,
@@ -34,7 +34,7 @@ async def create_account(
         email=email or f"account{next(_sequence)}@kindoc.care",
         password_hash=PASSWORD_HASH,
         name="홍길동",
-        account_type=account_type,
+        account_role=account_role,
         center_id=center_id,
         is_active=is_active,
         is_account_manager=is_account_manager,
@@ -51,7 +51,7 @@ def build_account(
     email: str = "kim@kindoc.care",
     name: str = "홍길동",
     phone_number: str = "",
-    account_type: AccountType = AccountType.ADMIN,
+    account_role: AccountRole = AccountRole.ADMIN,
     center: CheckupCenter | None = None,
     is_active: bool = True,
     is_account_manager: bool = False,
@@ -68,7 +68,7 @@ def build_account(
         password_hash=PASSWORD_HASH,
         name=name,
         phone_number=phone_number,
-        account_type=account_type,
+        account_role=account_role,
         center_id=center.id if center is not None else None,
         is_active=is_active,
         is_account_manager=is_account_manager,
@@ -87,7 +87,7 @@ def build_session_account(
     *,
     id: int = 5,
     user_key: str = "0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f",
-    account_type: AccountType = AccountType.USER,
+    account_role: AccountRole = AccountRole.USER,
     center_id: int | None = 7,
     is_active: bool = True,
     is_password_change_required: bool = False,
@@ -99,7 +99,7 @@ def build_session_account(
         id=id,
         user_key=user_key,
         name="김담당",
-        account_type=account_type,
+        account_role=account_role,
         center_id=center_id,
         is_active=is_active,
         is_password_change_required=is_password_change_required,

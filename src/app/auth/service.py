@@ -38,7 +38,7 @@ from app.auth.schemas import (
 )
 from app.core.config import Settings
 from app.core.exceptions import ApiError
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditReason, AuditTargetType
 from app.enums.login_locks import LoginLockScope
 from app.lib.tokens import (
@@ -144,7 +144,7 @@ class AuthService:
             )
 
         return self._login_result(
-            tokens, account.name, account.account_type, account.is_password_change_required
+            tokens, account.name, account.account_role, account.is_password_change_required
         )
 
     async def refresh(self, refresh_token: str | None, client: ClientInfo) -> TokenRefreshResult:
@@ -271,7 +271,7 @@ class AuthService:
             id=account.id,
             user_key=account.user_key,
             name=account.name,
-            account_type=account.account_type,
+            account_role=account.account_role,
             center_id=account.center_id,
             is_password_change_required=account.is_password_change_required,
         )
@@ -286,7 +286,7 @@ class AuthService:
 
     def ensure_admin(self, account: CurrentAccount) -> None:
         """관리자가 아니면 AdminRequiredError."""
-        if account.account_type != AccountType.ADMIN:
+        if account.account_role != AccountRole.ADMIN:
             raise AdminRequiredError()
 
     async def logout(self, account: CurrentAccount, client: ClientInfo) -> None:
@@ -355,7 +355,7 @@ class AuthService:
             )
         # 바꿨으므로 비밀번호 변경 필요 여부는 거짓이다.
         return self._login_result(
-            tokens, account.name, account.account_type, is_password_change_required=False
+            tokens, account.name, account.account_role, is_password_change_required=False
         )
 
     def _issue_login_tokens(self, user_key: str) -> _IssuedTokens:
@@ -386,7 +386,7 @@ class AuthService:
         self,
         tokens: _IssuedTokens,
         name: str,
-        account_type: AccountType,
+        account_role: AccountRole,
         is_password_change_required: bool,
     ) -> LoginResult:
         response = LoginResponse(
@@ -394,7 +394,7 @@ class AuthService:
             access_token_expires_at=tokens.expires_at,
             refresh_token_expires_at=tokens.expires_at,
             name=name,
-            account_type=account_type,
+            account_role=account_role,
             is_password_change_required=is_password_change_required,
         )
         return LoginResult(

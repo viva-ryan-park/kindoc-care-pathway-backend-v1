@@ -9,7 +9,7 @@ from pytest_mock import MockerFixture
 from app.audit_logs.repository import AuditLogRepository
 from app.auth.router import REFRESH_COOKIE_NAME
 from app.db.models import Account, AuditLog
-from app.enums.accounts import AccountType
+from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
@@ -36,7 +36,7 @@ async def _logs(action: AuditAction) -> list[AuditLog]:
 async def test_login_success_saves_log_by_account(client: AsyncClient) -> None:
     account = await create_account(
         email="kim@kindoc.care",
-        account_type=AccountType.USER,
+        account_role=AccountRole.USER,
         center_id=(await create_checkup_center()).id,
     )
 
