@@ -36,12 +36,14 @@ from app.audit_logs.schemas import AuditActor, AuditEntry, account_actor
 from app.audit_logs.service import AuditLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
+from app.core.config import Settings
 from app.core.pagination import to_page_response
 from app.core.responses import PageResponse
 from app.db.models import Account
 from app.enums.accounts import AccessService
 from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.lib.passwords import hash_password, verify_password
+from app.login_locks.service import LoginLockService
 
 
 class AccountService:
@@ -50,10 +52,14 @@ class AccountService:
         repository: AccountRepository,
         audit_service: AuditLogService,
         center_service: CheckupCenterService,
+        login_lock_service: LoginLockService,
+        settings: Settings,
     ) -> None:
         self.repository = repository
         self.audit_service = audit_service
         self.center_service = center_service
+        self.login_lock_service = login_lock_service
+        self.settings = settings
 
     async def create_managed_account(
         self, request: AccountCreateRequest, account: CurrentAccount, client: ClientInfo
@@ -122,7 +128,8 @@ class AccountService:
             # 이메일 중복은 DB 고유 제약으로 막는다.
             # 먼저 조회해서 확인하면 동시에 들어온 두 요청이 모두 통과할 수 있다.
             raise AccountEmailDuplicatedError() from error
-        return _to_detail_response(account)
+        # 잠금은 이메일로 걸리므로, 없는 아이디로 실패가 쌓였던 이메일이면 새 계정도 잠겨 있다.
+        return await self._to_detail(account)
 
     async def update_account(
         self,
@@ -409,6 +416,40 @@ class AccountService:
             )
         return await self.get_account_detail(account_id)
 
+    async def unlock_account(
+        self, account_id: int, account: CurrentAccount, client: ClientInfo
+    ) -> None:
+        """계정 관리자가 로그인 잠금과 미사용 차단을 푼다. 사용 중지는 풀지 않는다.
+
+        그 이메일의 잠금(시간이 지나면 풀리는 잠금 포함)과 실패를 지우고,
+        미사용 기간을 지금부터 다시 센다. 잠겨 있지 않아도 같은 일을 하고 기록을 남긴다.
+
+        - 없는 계정: AccountNotFoundError (404)
+        """
+        now = datetime.now(UTC)
+        async with in_transaction():
+            target = await self.repository.get_account(account_id)
+            if target is None:
+                raise AccountNotFoundError()
+            locked_emails = await self.login_lock_service.find_locked_emails([target.email])
+            before_value = {
+                "is_locked": target.email.lower() in locked_emails,
+                "is_inactive": _is_inactive(target, now, self.settings.account_inactive_days),
+            }
+            await self.login_lock_service.release(target.email)
+            await self.repository.update_inactivity_released_at(target.id, now)
+            await self.audit_service.record(
+                AuditEntry(
+                    action=AuditAction.LOGIN_UNLOCKED,
+                    actor=account_actor(account),
+                    target_type=AuditTargetType.ACCOUNT,
+                    target_id=str(target.id),
+                    before_value=before_value,
+                    ip_address=client.ip_address,
+                    user_agent=client.user_agent,
+                )
+            )
+
     async def _keep_previous_password(
         self, account_id: int, previous_hash: str, history_count: int
     ) -> None:
@@ -427,14 +468,38 @@ class AccountService:
             access_service=query.access_service,
             is_active=query.is_active,
         )
-        return to_page_response(page, _to_list_item)
+        # 한 페이지의 잠금을 한 번에 조회한다 (계정마다 조회하지 않는다).
+        locked_emails = await self.login_lock_service.find_locked_emails(
+            [account.email for account in page.items]
+        )
+        now = datetime.now(UTC)
+        inactive_days = self.settings.account_inactive_days
+        return to_page_response(
+            page,
+            lambda account: _to_list_item(
+                account,
+                is_locked=account.email.lower() in locked_emails,
+                is_inactive=_is_inactive(account, now, inactive_days),
+            ),
+        )
 
     async def get_account_detail(self, account_id: int) -> AccountDetailResponse:
         """계정 상세. 없으면 AccountNotFoundError (404)."""
         account = await self.repository.get_account(account_id)
         if account is None:
             raise AccountNotFoundError()
-        return _to_detail_response(account)
+        return await self._to_detail(account)
+
+    async def _to_detail(self, account: Account) -> AccountDetailResponse:
+        """계정 상세로 바꾼다. 잠금 여부는 잠금 서비스에 묻고, 미사용 여부는 지금 계산한다."""
+        locked_emails = await self.login_lock_service.find_locked_emails([account.email])
+        return _to_detail_response(
+            account,
+            is_locked=account.email.lower() in locked_emails,
+            is_inactive=_is_inactive(
+                account, datetime.now(UTC), self.settings.account_inactive_days
+            ),
+        )
 
     async def get_account(self, account_id: int) -> AccountResponse:
         account = await self.repository.get_account(account_id)
@@ -456,7 +521,7 @@ def _to_center(account: Account) -> AccountCenter | None:
     return AccountCenter(id=center.id, name=center.name_kor, code=center.code)
 
 
-def _to_list_item(account: Account) -> AccountListItem:
+def _to_list_item(account: Account, *, is_locked: bool, is_inactive: bool) -> AccountListItem:
     """계정 목록의 한 줄로 바꾼다. 소속 센터를 함께 조회한 계정이어야 한다."""
     return AccountListItem(
         id=account.id,
@@ -469,6 +534,8 @@ def _to_list_item(account: Account) -> AccountListItem:
         last_visit_at=account.last_visit_at,
         is_active=account.is_active,
         is_account_manager=account.is_account_manager,
+        is_locked=is_locked,
+        is_inactive=is_inactive,
     )
 
 
@@ -487,7 +554,9 @@ def _created_values(data: AccountCreateData) -> dict[str, Any]:
     }
 
 
-def _to_detail_response(account: Account) -> AccountDetailResponse:
+def _to_detail_response(
+    account: Account, *, is_locked: bool, is_inactive: bool
+) -> AccountDetailResponse:
     """계정 상세로 바꾼다. 소속 센터를 함께 조회한 계정이어야 한다."""
     return AccountDetailResponse(
         id=account.id,
@@ -501,6 +570,8 @@ def _to_detail_response(account: Account) -> AccountDetailResponse:
         is_active=account.is_active,
         is_account_manager=account.is_account_manager,
         is_password_change_required=account.is_password_change_required,
+        is_locked=is_locked,
+        is_inactive=is_inactive,
         last_visit_at=account.last_visit_at,
         last_visit_ip_address=account.last_visit_ip_address,
         last_visit_user_agent=account.last_visit_user_agent,

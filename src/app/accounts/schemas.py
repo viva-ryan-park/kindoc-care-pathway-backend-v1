@@ -168,6 +168,12 @@ class AccountListItem(Schema):
     last_visit_at: KstDatetime | None = Field(description="마지막 접속 시각. 접속한 적 없으면 null")
     is_active: bool = Field(description="사용 여부")
     is_account_manager: bool = Field(description="계정 관리 권한")
+    is_locked: bool = Field(
+        description="로그인 실패가 쌓여 잠겼는지. 관리자가 잠금을 풀 때까지 로그인할 수 없다"
+    )
+    is_inactive: bool = Field(
+        description="오래 접속하지 않아 로그인이 막혔는지 (보안 점검표 AC-05)"
+    )
 
 
 class AccountDetailResponse(Schema):
@@ -187,6 +193,12 @@ class AccountDetailResponse(Schema):
     is_account_manager: bool = Field(description="계정 관리 권한")
     is_password_change_required: bool = Field(
         description="비밀번호 변경 필요 여부. 참이면 처음 비밀번호를 아직 바꾸지 않았다"
+    )
+    is_locked: bool = Field(
+        description="로그인 실패가 쌓여 잠겼는지. 관리자가 잠금을 풀 때까지 로그인할 수 없다"
+    )
+    is_inactive: bool = Field(
+        description="오래 접속하지 않아 로그인이 막혔는지 (보안 점검표 AC-05)"
     )
     last_visit_at: KstDatetime | None = Field(description="마지막 접속 시각. 접속한 적 없으면 null")
     last_visit_ip_address: str | None = Field(description="마지막 접속 IP")

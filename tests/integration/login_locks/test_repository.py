@@ -117,3 +117,38 @@ async def test_delete_stale_deletes_old_failures_and_ended_locks(
 
     assert await LoginFailure.all().count() == 1
     assert {lock.id for lock in await LoginLock.all()} == {running.id, until_unlocked.id}
+
+
+async def test_find_locked_emails_returns_only_consecutive_lock_emails(
+    repository: LoginLockRepository,
+) -> None:
+    later = datetime.now(UTC) + timedelta(minutes=30)
+    await create_login_lock(scope=LoginLockScope.CONSECUTIVE_FAILURES, email="kim@kindoc.care")
+    await create_login_lock(scope=LoginLockScope.EMAIL, locked_until=later, email="lee@kindoc.care")
+    await create_login_lock(
+        scope=LoginLockScope.EMAIL_AND_IP,
+        locked_until=later,
+        email="park@kindoc.care",
+        ip_address=IP,
+    )
+    await create_login_lock(scope=LoginLockScope.CONSECUTIVE_FAILURES, email="other@kindoc.care")
+
+    result = await repository.find_locked_emails(
+        ["kim@kindoc.care", "lee@kindoc.care", "park@kindoc.care", "none@kindoc.care"]
+    )
+
+    assert result == {"kim@kindoc.care"}
+
+
+async def test_delete_locks_deletes_every_scope_of_that_email_only(
+    repository: LoginLockRepository,
+) -> None:
+    later = datetime.now(UTC) + timedelta(minutes=30)
+    await create_login_lock(scope=LoginLockScope.CONSECUTIVE_FAILURES)
+    await create_login_lock(scope=LoginLockScope.EMAIL, locked_until=later)
+    await create_login_lock(scope=LoginLockScope.EMAIL_AND_IP, locked_until=later, ip_address=IP)
+    other = await create_login_lock(email="lee@kindoc.care")
+
+    await repository.delete_locks(EMAIL)
+
+    assert [lock.id for lock in await LoginLock.all()] == [other.id]

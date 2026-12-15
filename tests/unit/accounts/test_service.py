@@ -9,7 +9,7 @@ from uuid import UUID
 import bcrypt
 import pytest
 from fastapi_pagination import Page
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from pytest_mock import MockerFixture
 from tortoise.exceptions import IntegrityError
 
@@ -39,10 +39,12 @@ from app.audit_logs.service import AuditLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.exceptions import CenterNotOperatingError, CheckupCenterNotFoundError
 from app.checkup_centers.service import CheckupCenterService
+from app.core.config import Settings
 from app.db.models import Account
 from app.enums.accounts import AccessService, AccountRole
 from app.enums.audit_logs import AuditAction, AuditReason, AuditTargetType
 from app.lib.passwords import verify_password
+from app.login_locks.service import LoginLockService
 from tests.factories.accounts import PASSWORD, build_account
 from tests.factories.checkup_centers import build_checkup_center
 
@@ -76,10 +78,25 @@ def center_service(mocker: MockerFixture) -> AsyncMock:
 
 
 @pytest.fixture
+def login_lock_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(LoginLockService, instance=True)
+    mock.find_locked_emails.return_value = set()
+    return mock
+
+
+@pytest.fixture
 def service(
-    repository: AsyncMock, audit_service: AsyncMock, center_service: AsyncMock
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    center_service: AsyncMock,
+    login_lock_service: AsyncMock,
 ) -> AccountService:
-    return AccountService(repository, audit_service, center_service)
+    settings = Settings(
+        database_url="mysql://unit:unit@127.0.0.1:1/unit",  # pragma: allowlist secret
+        jwt_secret=SecretStr("unit-test-only-jwt-secret-for-account-service-" + "0" * 30),
+        account_inactive_days=_INACTIVE_DAYS,
+    )
+    return AccountService(repository, audit_service, center_service, login_lock_service, settings)
 
 
 def _create_request() -> AccountCreateRequest:
@@ -418,6 +435,8 @@ async def test_list_accounts_query_passes_filters_and_returns_items(
                 "last_visit_at": visited_at,
                 "is_active": True,
                 "is_account_manager": False,
+                "is_locked": False,
+                "is_inactive": False,
             }
         ],
         "page_data": {"page": 2, "pages": 2, "size": 10, "total": 11},
@@ -520,6 +539,8 @@ async def test_get_account_detail_known_id_returns_all_shown_fields(
         "is_active": True,
         "is_account_manager": False,
         "is_password_change_required": True,
+        "is_locked": False,
+        "is_inactive": False,
         "last_visit_at": visited_at,
         "last_visit_ip_address": "198.51.100.9",
         "last_visit_user_agent": "Chrome/1",
@@ -1361,3 +1382,97 @@ async def test_reset_password_own_account_raises_not_allowed(
     repository.reset_password.assert_not_awaited()
     repository.create_password_history.assert_not_awaited()
     audit_service.record.assert_not_awaited()
+
+
+async def test_list_accounts_locked_and_long_unvisited_marks_flags(
+    service: AccountService, repository: AsyncMock, login_lock_service: AsyncMock
+) -> None:
+    locked = build_account(id=5, email="Kim@kindoc.care")
+    old = build_account(id=6, email="lee@kindoc.care")
+    old.created_at = datetime.now(UTC) - timedelta(days=_INACTIVE_DAYS + 1)
+    old.last_visit_at = None
+    repository.find_accounts_paged.return_value = Page[Account](
+        items=[locked, old], page=1, pages=1, size=50, total=2
+    )
+    login_lock_service.find_locked_emails.return_value = {"kim@kindoc.care"}
+
+    result = await service.list_accounts(AccountListQuery.model_validate({}))
+
+    login_lock_service.find_locked_emails.assert_awaited_once_with(
+        ["Kim@kindoc.care", "lee@kindoc.care"]
+    )
+    assert [(item.is_locked, item.is_inactive) for item in result.items] == [
+        (True, False),
+        (False, True),
+    ]
+
+
+async def test_get_account_detail_locked_and_long_unvisited_marks_flags(
+    service: AccountService, repository: AsyncMock, login_lock_service: AsyncMock
+) -> None:
+    account = build_account(id=5, email="Kim@kindoc.care")
+    account.created_at = datetime.now(UTC) - timedelta(days=_INACTIVE_DAYS + 1)
+    repository.get_account.return_value = account
+    login_lock_service.find_locked_emails.return_value = {"kim@kindoc.care"}
+
+    response = await service.get_account_detail(5)
+
+    login_lock_service.find_locked_emails.assert_awaited_once_with(["Kim@kindoc.care"])
+    assert (response.is_locked, response.is_inactive) == (True, True)
+
+
+async def test_unlock_account_releases_lock_and_inactivity_and_records_before(
+    service: AccountService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    login_lock_service: AsyncMock,
+) -> None:
+    account = build_account(id=5, email="Kim@kindoc.care")
+    account.created_at = datetime.now(UTC) - timedelta(days=_INACTIVE_DAYS + 1)
+    repository.get_account.return_value = account
+    login_lock_service.find_locked_emails.return_value = {"kim@kindoc.care"}
+    before = datetime.now(UTC)
+
+    await service.unlock_account(5, _MANAGER, _CLIENT)
+
+    login_lock_service.release.assert_awaited_once_with("Kim@kindoc.care")
+    account_id, released_at = repository.update_inactivity_released_at.await_args.args
+    assert account_id == 5
+    assert released_at >= before
+    audit_service.record.assert_awaited_once_with(
+        AuditEntry(
+            action=AuditAction.LOGIN_UNLOCKED,
+            actor=account_actor(_MANAGER),
+            target_type=AuditTargetType.ACCOUNT,
+            target_id="5",
+            before_value={"is_locked": True, "is_inactive": True},
+            ip_address="198.51.100.9",
+            user_agent="Chrome/1",
+        )
+    )
+
+
+async def test_unlock_account_not_locked_still_releases_and_records(
+    service: AccountService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    login_lock_service: AsyncMock,
+) -> None:
+    repository.get_account.return_value = build_account(id=5)
+
+    await service.unlock_account(5, _MANAGER, _CLIENT)
+
+    login_lock_service.release.assert_awaited_once()
+    entry: AuditEntry = audit_service.record.await_args.args[0]
+    assert entry.before_value == {"is_locked": False, "is_inactive": False}
+
+
+async def test_unlock_account_unknown_id_raises_not_found(
+    service: AccountService, repository: AsyncMock, login_lock_service: AsyncMock
+) -> None:
+    repository.get_account.return_value = None
+
+    with pytest.raises(AccountNotFoundError):
+        await service.unlock_account(5, _MANAGER, _CLIENT)
+
+    login_lock_service.release.assert_not_awaited()

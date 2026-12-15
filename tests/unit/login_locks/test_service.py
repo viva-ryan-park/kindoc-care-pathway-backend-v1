@@ -258,3 +258,31 @@ async def test_record_failure_uses_limits_and_durations_from_settings(
 
     assert result is not None
     assert (result.scope, result.retry_after_minutes) == (LoginLockScope.EMAIL_AND_IP, 5)
+
+
+async def test_find_locked_emails_lowercases_emails(
+    service: LoginLockService, repository: AsyncMock
+) -> None:
+    repository.find_locked_emails.return_value = {"kim@kindoc.care"}
+
+    result = await service.find_locked_emails(["Kim@kindoc.care", "lee@kindoc.care"])
+
+    repository.find_locked_emails.assert_awaited_once_with(["kim@kindoc.care", "lee@kindoc.care"])
+    assert result == {"kim@kindoc.care"}
+
+
+async def test_find_locked_emails_no_emails_skips_query(
+    service: LoginLockService, repository: AsyncMock
+) -> None:
+    assert await service.find_locked_emails([]) == set()
+
+    repository.find_locked_emails.assert_not_awaited()
+
+
+async def test_release_deletes_locks_and_failures_of_lowercased_email(
+    service: LoginLockService, repository: AsyncMock
+) -> None:
+    await service.release("Kim@kindoc.care")
+
+    repository.delete_locks.assert_awaited_once_with("kim@kindoc.care")
+    repository.delete_failures.assert_awaited_once_with("kim@kindoc.care")

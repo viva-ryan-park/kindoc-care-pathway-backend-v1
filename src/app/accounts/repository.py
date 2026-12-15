@@ -131,6 +131,11 @@ class AccountRepository:
             refresh_token_expires_at=data.refresh_token_expires_at,
         )
 
+    async def update_inactivity_released_at(self, account_id: int, released_at: datetime) -> None:
+        # 계정 정보를 고친 것이 아니라 updated_at 은 바꾸지 않는다.
+        # (쿼리 update 는 updated_at 을 자동으로 바꾸지 않는다.)
+        await Account.filter(id=account_id).update(inactivity_released_at=released_at)
+
     async def reset_password(self, account_id: int, password_hash: str) -> None:
         """관리자가 초기화한 비밀번호를 넣는다.
 

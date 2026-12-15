@@ -113,3 +113,18 @@ class LoginLockService:
     async def clear_failures(self, email: str) -> None:
         """비밀번호가 맞았을 때 그 이메일의 실패를 모두 지운다. 내역은 감사 기록에 남는다."""
         await self.repository.delete_failures(email.lower())
+
+    async def find_locked_emails(self, emails: list[str]) -> set[str]:
+        """이메일 가운데 관리자가 풀 때까지 가는 잠금이 걸린 것 (소문자로 돌려준다).
+
+        시간이 지나면 풀리는 잠금은 보지 않는다. 계정 목록·상세의 잠금 표시에 쓴다.
+        """
+        if not emails:
+            return set()
+        return await self.repository.find_locked_emails([email.lower() for email in emails])
+
+    async def release(self, email: str) -> None:
+        """관리자가 잠금을 푼다. 그 이메일의 잠금(시간 잠금 포함)과 실패를 모두 지운다."""
+        email = email.lower()
+        await self.repository.delete_locks(email)
+        await self.repository.delete_failures(email)

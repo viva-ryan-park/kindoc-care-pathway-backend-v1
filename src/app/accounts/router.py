@@ -189,3 +189,25 @@ async def reset_account_password(
             history_count=settings.password_history_count,
         )
     )
+
+
+@router.delete(
+    "/{accountId}/lock",
+    response_model=None,
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="계정 로그인 잠금 풀기",
+)
+async def unlock_account(
+    account_id: Annotated[int, Path(alias="accountId", description="계정 번호")],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_manager)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[AccountService, Depends(get_account_service)],
+) -> None:
+    """계정 관리자만 쓴다. 로그인 실패 잠금과 미사용 차단을 함께 푼다. 사용 중지는 풀지 않는다.
+
+    잠겨 있지 않아도 204 다.
+
+    - 403 ACCOUNT_MANAGER_REQUIRED: 계정 관리 권한이 없음 (병원 담당자는 ADMIN_REQUIRED)
+    - 404 ACCOUNT_NOT_FOUND: 없는 계정
+    """
+    await service.unlock_account(account_id, current_account, client)

@@ -1,16 +1,18 @@
 """계정 API 통합 테스트 — HTTP 요청부터 DB 까지."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
 
-from app.db.models import Account, AuditLog, PasswordHistory
+from app.db.models import Account, AuditLog, LoginFailure, LoginLock, PasswordHistory
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction
+from app.enums.login_locks import LoginLockScope
 from app.lib.passwords import verify_password
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
+from tests.factories.login_locks import create_login_failures, create_login_lock
 
 _ME_URL = "/api/v1/accounts/me"
 _ACCOUNTS_URL = "/api/v1/accounts"
@@ -131,6 +133,8 @@ async def test_list_accounts_admin_returns_page(client: AsyncClient) -> None:
                 "email": "admin@kindoc.care",
                 "isActive": True,
                 "isAccountManager": True,
+                "isLocked": False,
+                "isInactive": False,
             },
             {
                 "id": user.id,
@@ -143,6 +147,8 @@ async def test_list_accounts_admin_returns_page(client: AsyncClient) -> None:
                 "lastVisitAt": None,
                 "isActive": True,
                 "isAccountManager": False,
+                "isLocked": False,
+                "isInactive": False,
             },
         ],
         "pageData": {"page": 1, "pages": 1, "size": 50, "total": 2},
@@ -251,6 +257,8 @@ async def test_get_account_admin_returns_detail(client: AsyncClient) -> None:
         "isActive": True,
         "isAccountManager": False,
         "isPasswordChangeRequired": True,
+        "isLocked": False,
+        "isInactive": False,
         "lastVisitAt": None,
         "lastVisitIpAddress": None,
         "lastVisitUserAgent": None,
@@ -367,6 +375,8 @@ async def test_create_account_manager_returns_201_with_detail(client: AsyncClien
         "isActive": True,
         "isAccountManager": False,
         "isPasswordChangeRequired": True,
+        "isLocked": False,
+        "isInactive": False,
         "lastVisitAt": None,
         "lastVisitIpAddress": None,
         "lastVisitUserAgent": None,
@@ -858,3 +868,106 @@ async def test_reset_account_password_without_manager_permission_returns_403(
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "ACCOUNT_MANAGER_REQUIRED"
+
+
+async def test_list_accounts_locked_and_long_unvisited_marks_flags(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    await create_account(email="Kim@kindoc.care")
+    old = await create_account(email="lee@kindoc.care")
+    await Account.filter(id=old.id).update(
+        created_at=datetime.now(UTC) - timedelta(days=91), last_visit_at=None
+    )
+    await create_login_lock(scope=LoginLockScope.CONSECUTIVE_FAILURES, email="kim@kindoc.care")
+
+    response = await client.get(_ACCOUNTS_URL, headers=headers)
+
+    flags = {
+        item["email"]: (item["isLocked"], item["isInactive"])
+        for item in response.json()["data"]["items"]
+    }
+    assert flags == {
+        "admin@kindoc.care": (False, False),
+        "Kim@kindoc.care": (True, False),
+        "lee@kindoc.care": (False, True),
+    }
+
+
+async def test_unlock_account_manager_returns_204_and_login_succeeds(
+    client: AsyncClient,
+) -> None:
+    headers = await _manager_headers(client)
+    target = await create_account(email="kim@kindoc.care")
+    await Account.filter(id=target.id).update(
+        created_at=datetime.now(UTC) - timedelta(days=91), last_visit_at=None
+    )
+    await create_login_lock(scope=LoginLockScope.CONSECUTIVE_FAILURES)
+    await create_login_lock(locked_until=datetime.now(UTC) + timedelta(minutes=30))
+    await create_login_failures(3)
+    await create_login_lock(email="lee@kindoc.care")
+
+    response = await client.delete(
+        f"{_ACCOUNTS_URL}/{target.id}/lock",
+        headers=headers | {"X-Forwarded-For": "198.51.100.9", "User-Agent": "Chrome/1"},
+    )
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert not await LoginLock.exists(email="kim@kindoc.care")
+    assert not await LoginFailure.exists(email="kim@kindoc.care")
+    assert await LoginLock.exists(email="lee@kindoc.care")
+    assert (await Account.get(id=target.id)).inactivity_released_at is not None
+    [log] = await AuditLog.filter(action=AuditAction.LOGIN_UNLOCKED)
+    assert log.target_id == str(target.id)
+    assert log.before_value == {"is_locked": True, "is_inactive": True}
+    assert (log.ip_address, log.user_agent) == ("198.51.100.9", "Chrome/1")
+    login = await client.post(
+        "/api/v1/auth/login", json={"email": "kim@kindoc.care", "password": PASSWORD}
+    )
+    assert login.status_code == 200
+
+
+async def test_unlock_account_stopped_account_stays_stopped(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    target = await create_account(email="kim@kindoc.care", is_active=False)
+
+    response = await client.delete(f"{_ACCOUNTS_URL}/{target.id}/lock", headers=headers)
+
+    assert response.status_code == 204
+    assert (await Account.get(id=target.id)).is_active is False
+
+
+async def test_unlock_account_unknown_id_returns_404(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+
+    response = await client.delete(f"{_ACCOUNTS_URL}/999999/lock", headers=headers)
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "ACCOUNT_NOT_FOUND"
+
+
+async def test_unlock_account_without_manager_permission_returns_403(
+    client: AsyncClient,
+) -> None:
+    await create_account(email="admin@kindoc.care", is_account_manager=False)
+    target = await create_account(email="kim@kindoc.care")
+    await create_login_lock(scope=LoginLockScope.CONSECUTIVE_FAILURES)
+    access_token = await _login(client, "admin@kindoc.care")
+
+    response = await client.delete(
+        f"{_ACCOUNTS_URL}/{target.id}/lock", headers=_bearer(access_token)
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ACCOUNT_MANAGER_REQUIRED"
+    assert await LoginLock.exists(email="kim@kindoc.care")
+
+
+async def test_create_account_email_already_locked_returns_locked(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    # 없는 아이디로 실패가 쌓여 걸린 잠금은 이메일 기준이라 새 계정에도 이어진다.
+    await create_login_lock(scope=LoginLockScope.CONSECUTIVE_FAILURES, email="kim@kindoc.care")
+
+    response = await client.post(_ACCOUNTS_URL, headers=headers, json=_create_body())
+
+    assert response.status_code == 201
+    assert response.json()["data"]["isLocked"] is True

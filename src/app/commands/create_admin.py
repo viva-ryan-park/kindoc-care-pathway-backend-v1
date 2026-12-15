@@ -30,6 +30,8 @@ from app.db.config import build_tortoise_config
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditReason
 from app.lib.passwords import RULE_DESCRIPTION
+from app.login_locks.repository import LoginLockRepository
+from app.login_locks.service import LoginLockService
 
 type PasswordReader = Callable[[str], str]
 
@@ -53,11 +55,14 @@ async def create_admin(email: str, name: str, read_password: PasswordReader = ge
             },
             by_name=True,
         )
+        settings = get_settings()
         audit_service = AuditLogService(AuditLogRepository())
         service = AccountService(
             AccountRepository(),
             audit_service,
             CheckupCenterService(CheckupCenterRepository(), audit_service),
+            LoginLockService(LoginLockRepository(), settings),
+            settings,
         )
         account = await service.create_account(
             request,

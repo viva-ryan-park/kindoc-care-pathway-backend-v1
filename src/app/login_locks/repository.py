@@ -46,6 +46,17 @@ class LoginLockRepository:
             email=email,
         )
 
+    async def find_locked_emails(self, emails: list[str]) -> set[str]:
+        """이메일 가운데 관리자가 풀 때까지 가는 잠금이 걸린 것."""
+        locked = await LoginLock.filter(
+            email__in=emails, scope=LoginLockScope.CONSECUTIVE_FAILURES
+        ).values_list("email", flat=True)
+        return {str(email) for email in locked}
+
+    async def delete_locks(self, email: str) -> None:
+        """그 이메일의 잠금을 모두 지운다 (시간이 지나면 풀리는 잠금 포함)."""
+        await LoginLock.filter(email=email).delete()
+
     async def delete_stale(self, *, failed_before: datetime, now: datetime) -> None:
         """판정에 더는 쓰이지 않는 행을 지운다: 오래된 실패, 끝난 잠금.
 

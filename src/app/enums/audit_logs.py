@@ -23,6 +23,9 @@ class AuditAction(StrEnum):
     LOGIN_REJECTED = "LOGIN_REJECTED"
     # 로그인 실패가 쌓여 잠금이 걸렸다. 그 실패는 LOGIN_FAILED 로 따로 남는다.
     LOGIN_LOCKED = "LOGIN_LOCKED"
+    # 계정 관리자가 로그인 잠금과 미사용 차단을 풀었다.
+    # before_value 에 풀기 전 is_locked·is_inactive.
+    LOGIN_UNLOCKED = "LOGIN_UNLOCKED"
     LOGOUT = "LOGOUT"
     # 토큰 갱신에 실패했다. 갱신 성공은 남기지 않는다.
     # 이름에 token 을 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
