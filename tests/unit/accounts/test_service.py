@@ -30,7 +30,7 @@ from app.accounts.service import AccountService
 from app.audit_logs.schemas import SYSTEM_ACTOR, AuditEntry
 from app.audit_logs.service import AuditLogService
 from app.db.models import Account
-from app.enums.accounts import AccountRole
+from app.enums.accounts import AccessService, AccountRole
 from app.enums.audit_logs import AuditAction, AuditReason, AuditTargetType
 from app.lib.passwords import verify_password
 from tests.factories.accounts import PASSWORD, build_account
@@ -96,6 +96,7 @@ async def test_create_account_valid_request_saves_hashed_password_and_active(
     assert (data.account_role, data.center_id) == (AccountRole.USER, 7)
     assert data.is_active is True
     assert data.is_account_manager is False
+    assert data.access_service == AccessService.PATHWAY
     assert data.is_password_change_required is False
     assert data.password_hash != PASSWORD
     assert verify_password(PASSWORD, data.password_hash)
@@ -375,6 +376,7 @@ async def test_list_accounts_query_passes_filters_and_returns_items(
             "search": "김",
             "center_id": 7,
             "account_role": AccountRole.USER,
+            "access_service": AccessService.PATHWAY,
             "is_active": True,
             "page": 2,
             "size": 10,
@@ -385,7 +387,12 @@ async def test_list_accounts_query_passes_filters_and_returns_items(
     result = await service.list_accounts(query)
 
     repository.find_accounts_paged.assert_awaited_once_with(
-        query, search="김", center_id=7, account_role=AccountRole.USER, is_active=True
+        query,
+        search="김",
+        center_id=7,
+        account_role=AccountRole.USER,
+        access_service=AccessService.PATHWAY,
+        is_active=True,
     )
     assert result.model_dump(by_alias=False) == {
         "items": [
@@ -393,6 +400,7 @@ async def test_list_accounts_query_passes_filters_and_returns_items(
                 "id": 5,
                 "user_key": account.user_key,
                 "account_role": AccountRole.USER,
+                "access_service": AccessService.PATHWAY,
                 "center": {"id": 7, "name": "KMI 강남", "code": "H00007"},
                 "name": "홍길동",
                 "email": "kim@kindoc.care",
@@ -417,7 +425,12 @@ async def test_list_accounts_admin_returns_null_center_and_account_manager(
     result = await service.list_accounts(query)
 
     repository.find_accounts_paged.assert_awaited_once_with(
-        query, search=None, center_id=None, account_role=None, is_active=None
+        query,
+        search=None,
+        center_id=None,
+        account_role=None,
+        access_service=None,
+        is_active=None,
     )
     [item] = result.items
     assert (item.center, item.is_account_manager, item.last_visit_at) == (None, True, None)
@@ -445,6 +458,7 @@ async def test_get_account_known_id_returns_response(
         "email": "kim@kindoc.care",
         "name": "홍길동",
         "account_role": AccountRole.USER,
+        "access_service": AccessService.PATHWAY,
         "center": {"id": 7, "name": "KMI 강남", "code": "H00007"},
         "is_active": True,
         "is_account_manager": False,

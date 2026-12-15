@@ -6,7 +6,7 @@ from tortoise.expressions import Q
 from app.accounts.schemas import AccountCreateData, AccountLoginRecord, PasswordUpdateData
 from app.core.pagination import PageQuery, paginate
 from app.db.models import Account, PasswordHistory
-from app.enums.accounts import AccountRole
+from app.enums.accounts import AccessService, AccountRole
 
 
 class AccountRepository:
@@ -18,6 +18,7 @@ class AccountRepository:
             name=data.name,
             phone_number=data.phone_number,
             account_role=data.account_role,
+            access_service=data.access_service,
             center_id=data.center_id,
             is_active=data.is_active,
             is_account_manager=data.is_account_manager,
@@ -34,6 +35,7 @@ class AccountRepository:
         search: str | None = None,
         center_id: int | None = None,
         account_role: AccountRole | None = None,
+        access_service: AccessService | None = None,
         is_active: bool | None = None,
     ) -> Page[Account]:
         # 만든 순서. 응답에 소속 센터가 들어가므로 함께 가져온다.
@@ -46,6 +48,8 @@ class AccountRepository:
             queryset = queryset.filter(center_id=center_id)
         if account_role is not None:
             queryset = queryset.filter(account_role=account_role)
+        if access_service is not None:
+            queryset = queryset.filter(access_service=access_service)
         if is_active is not None:
             queryset = queryset.filter(is_active=is_active)
         return await paginate(queryset, page_query)

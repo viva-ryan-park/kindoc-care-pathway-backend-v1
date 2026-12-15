@@ -7,7 +7,7 @@ from pydantic import EmailStr, Field, field_validator
 from app.core.constants import MAX_PAGE_SIZE
 from app.core.pagination import PageQuery
 from app.core.schemas import KstDatetime, RequestSchema, Schema
-from app.enums.accounts import AccountRole
+from app.enums.accounts import AccessService, AccountRole
 from app.lib.passwords import RULE_DESCRIPTION, is_valid_password
 
 # DB 칸 길이와 같게 둔다. 더 길면 저장할 때 DB 오류가 난다.
@@ -53,6 +53,7 @@ class AccountResponse(Schema):
     email: str = Field(description="로그인 아이디 (이메일)")
     name: str = Field(description="이름")
     account_role: AccountRole = Field(description="계정 롤")
+    access_service: AccessService = Field(description="접속할 수 있는 서비스")
     center: AccountCenter | None = Field(
         description="소속 센터 (병원 담당자). 관리자처럼 소속이 없으면 null"
     )
@@ -84,6 +85,9 @@ class AccountListQuery(PageQuery):
     )
     center_id: int | None = Field(default=None, description="이 센터 소속 계정만")
     account_role: AccountRole | None = Field(default=None, description="이 계정 롤만")
+    access_service: AccessService | None = Field(
+        default=None, description="이 서비스에 접속하는 계정만"
+    )
     is_active: bool | None = Field(default=None, description="이 사용 여부의 계정만")
 
 
@@ -93,6 +97,7 @@ class AccountListItem(Schema):
     id: int = Field(description="계정 번호")
     user_key: str = Field(description="계정 키 (UUID)")
     account_role: AccountRole = Field(description="계정 롤")
+    access_service: AccessService = Field(description="접속할 수 있는 서비스")
     center: AccountCenter | None = Field(
         description="소속 센터 (병원 담당자). 관리자처럼 소속이 없으면 null"
     )
@@ -113,6 +118,7 @@ class AccountCreateData:
     name: str
     phone_number: str
     account_role: AccountRole
+    access_service: AccessService
     center_id: int | None
     is_active: bool
     is_account_manager: bool

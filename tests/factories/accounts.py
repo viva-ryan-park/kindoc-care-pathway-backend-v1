@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from app.accounts.schemas import SessionAccount
 from app.db.models import Account, CheckupCenter
-from app.enums.accounts import AccountRole
+from app.enums.accounts import AccessService, AccountRole
 
 _sequence = count(1)
 
@@ -35,6 +35,7 @@ async def create_account(
         password_hash=PASSWORD_HASH,
         name="홍길동",
         account_role=account_role,
+        access_service=AccessService.PATHWAY,
         center_id=center_id,
         is_active=is_active,
         is_account_manager=is_account_manager,
@@ -69,6 +70,7 @@ def build_account(
         name=name,
         phone_number=phone_number,
         account_role=account_role,
+        access_service=AccessService.PATHWAY,
         center_id=center.id if center is not None else None,
         is_active=is_active,
         is_account_manager=is_account_manager,

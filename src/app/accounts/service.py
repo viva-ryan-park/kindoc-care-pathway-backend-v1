@@ -28,6 +28,7 @@ from app.audit_logs.service import AuditLogService
 from app.core.pagination import to_page_response
 from app.core.responses import PageResponse
 from app.db.models import Account
+from app.enums.accounts import AccessService
 from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.lib.passwords import hash_password, verify_password
 
@@ -62,6 +63,8 @@ class AccountService:
             name=request.name,
             phone_number=request.phone_number,
             account_role=request.account_role,
+            # 접속 서비스는 지금 하나뿐이라 요청에서 받지 않고 서버가 넣는다.
+            access_service=AccessService.PATHWAY,
             center_id=request.center_id,
             is_active=True,
             is_account_manager=is_account_manager,
@@ -266,6 +269,7 @@ class AccountService:
             search=query.search,
             center_id=query.center_id,
             account_role=query.account_role,
+            access_service=query.access_service,
             is_active=query.is_active,
         )
         return to_page_response(page, _to_list_item)
@@ -291,6 +295,7 @@ def _to_list_item(account: Account) -> AccountListItem:
         id=account.id,
         user_key=account.user_key,
         account_role=account.account_role,
+        access_service=account.access_service,
         center=_to_center(account),
         name=account.name,
         email=account.email,
@@ -308,6 +313,7 @@ def _to_response(account: Account) -> AccountResponse:
         email=account.email,
         name=account.name,
         account_role=account.account_role,
+        access_service=account.access_service,
         center=_to_center(account),
         is_active=account.is_active,
         is_account_manager=account.is_account_manager,

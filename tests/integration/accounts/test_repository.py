@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import FastAPI
+from tortoise import Tortoise
 from tortoise.exceptions import IntegrityError
 
 from app.accounts.repository import AccountRepository
@@ -14,7 +15,7 @@ from app.accounts.schemas import (
     PasswordUpdateData,
 )
 from app.db.models import Account, PasswordHistory
-from app.enums.accounts import AccountRole
+from app.enums.accounts import AccessService, AccountRole
 from tests.factories.accounts import PASSWORD_HASH, create_account
 from tests.factories.checkup_centers import create_checkup_center
 
@@ -38,6 +39,7 @@ def _create_data(
         name="김담당",
         phone_number="010-1234-5678",
         account_role=AccountRole.USER,
+        access_service=AccessService.PATHWAY,
         center_id=center_id,
         is_active=True,
         is_account_manager=is_account_manager,
@@ -64,6 +66,7 @@ async def test_create_account_valid_data_saves_all_fields(repository: AccountRep
     )
     assert saved.is_active is True
     assert saved.is_account_manager is False
+    assert saved.access_service == AccessService.PATHWAY
     assert saved.is_password_change_required is True
     assert saved.refresh_token_hash == ""
     assert saved.refresh_token_expires_at is None
@@ -483,3 +486,18 @@ async def test_find_accounts_paged_is_active_filter_returns_stopped(
     page = await repository.find_accounts_paged(_list_query(), is_active=False)
 
     assert [account.id for account in page.items] == [stopped.id]
+
+
+async def test_find_accounts_paged_access_service_filter_returns_that_service(
+    repository: AccountRepository,
+) -> None:
+    pathway = await create_account()
+    other = await create_account()
+    # 지금 열거형에는 값이 하나뿐이라, 다른 서비스 계정은 SQL 로 값을 바꿔 만든다.
+    await Tortoise.get_connection("default").execute_query(
+        "UPDATE accounts SET access_service = 'OTHER' WHERE id = %s", [other.id]
+    )
+
+    page = await repository.find_accounts_paged(_list_query(), access_service=AccessService.PATHWAY)
+
+    assert [account.id for account in page.items] == [pathway.id]
