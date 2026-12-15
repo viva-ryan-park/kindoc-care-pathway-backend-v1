@@ -25,6 +25,7 @@ from app.accounts.schemas import (
     AccountCreateData,
     AccountCreateRequest,
     AccountListQuery,
+    AccountLoginBlockFilter,
     AccountLoginRecord,
     AccountPasswordResetRequest,
     AccountStatusUpdateRequest,
@@ -423,6 +424,8 @@ async def test_list_accounts_query_passes_filters_and_returns_items(
         account_role=AccountRole.USER,
         access_service=AccessService.PATHWAY,
         is_active=True,
+        is_account_manager=None,
+        login_block=None,
     )
     assert result.model_dump(by_alias=False) == {
         "items": [
@@ -463,6 +466,8 @@ async def test_list_accounts_admin_returns_null_center_and_account_manager(
         account_role=None,
         access_service=None,
         is_active=None,
+        is_account_manager=None,
+        login_block=None,
     )
     [item] = result.items
     assert (item.center, item.is_account_manager, item.last_visit_at) == (None, True, None)
@@ -1577,3 +1582,41 @@ async def test_restore_account_manager_recent_password_raises_reused(
         await service.restore_account_manager("admin@kindoc.care", _NEW_PASSWORD, history_count=3)
 
     repository.reset_password.assert_not_awaited()
+
+
+async def test_list_accounts_login_blocked_query_passes_locked_emails_and_cutoff(
+    service: AccountService, repository: AsyncMock, login_lock_service: AsyncMock
+) -> None:
+    repository.find_accounts_paged.return_value = Page[Account](
+        items=[], page=1, pages=0, size=50, total=0
+    )
+    login_lock_service.find_all_locked_emails.return_value = ["kim@kindoc.care"]
+    query = AccountListQuery.model_validate(
+        {"is_login_blocked": False, "is_account_manager": True}, by_name=True
+    )
+    before = datetime.now(UTC)
+
+    await service.list_accounts(query)
+
+    kwargs = repository.find_accounts_paged.await_args.kwargs
+    assert kwargs["is_account_manager"] is True
+    login_block: AccountLoginBlockFilter = kwargs["login_block"]
+    assert (login_block.is_blocked, login_block.locked_emails) == (False, ["kim@kindoc.care"])
+    expected_cutoff = before - timedelta(days=_INACTIVE_DAYS)
+    assert (
+        expected_cutoff
+        <= login_block.inactive_before
+        <= datetime.now(UTC) - timedelta(days=_INACTIVE_DAYS)
+    )
+
+
+async def test_list_accounts_no_login_blocked_query_skips_lock_lookup(
+    service: AccountService, repository: AsyncMock, login_lock_service: AsyncMock
+) -> None:
+    repository.find_accounts_paged.return_value = Page[Account](
+        items=[], page=1, pages=0, size=50, total=0
+    )
+
+    await service.list_accounts(AccountListQuery.model_validate({}))
+
+    login_lock_service.find_all_locked_emails.assert_not_awaited()

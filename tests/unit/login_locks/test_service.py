@@ -286,3 +286,11 @@ async def test_release_deletes_locks_and_failures_of_lowercased_email(
 
     repository.delete_locks.assert_awaited_once_with("kim@kindoc.care")
     repository.delete_failures.assert_awaited_once_with("kim@kindoc.care")
+
+
+async def test_find_all_locked_emails_returns_repository_result(
+    service: LoginLockService, repository: AsyncMock
+) -> None:
+    repository.find_all_locked_emails.return_value = ["kim@kindoc.care"]
+
+    assert await service.find_all_locked_emails() == ["kim@kindoc.care"]

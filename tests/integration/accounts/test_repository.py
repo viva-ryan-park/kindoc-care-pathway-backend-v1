@@ -11,6 +11,7 @@ from app.accounts.repository import AccountRepository
 from app.accounts.schemas import (
     AccountCreateData,
     AccountListQuery,
+    AccountLoginBlockFilter,
     AccountLoginRecord,
     PasswordUpdateData,
 )
@@ -572,3 +573,104 @@ async def test_reset_password_without_change_required_saves_false(
     await repository.reset_password(account.id, "new-hash", is_password_change_required=False)
 
     assert (await Account.get(id=account.id)).is_password_change_required is False
+
+
+async def test_find_accounts_paged_account_manager_filter_returns_matching(
+    repository: AccountRepository,
+) -> None:
+    manager = await create_account(is_account_manager=True)
+    plain = await create_account(is_account_manager=False)
+
+    managers = await repository.find_accounts_paged(_list_query(), is_account_manager=True)
+    others = await repository.find_accounts_paged(_list_query(), is_account_manager=False)
+
+    assert [account.id for account in managers.items] == [manager.id]
+    assert [account.id for account in others.items] == [plain.id]
+
+
+_CUTOFF = datetime(2026, 9, 1, tzinfo=UTC)
+
+
+async def _account_with_moments(
+    email: str,
+    *,
+    created_at: datetime,
+    last_visit_at: datetime | None = None,
+    released_at: datetime | None = None,
+) -> Account:
+    account = await create_account(email=email)
+    await Account.filter(id=account.id).update(
+        created_at=created_at, last_visit_at=last_visit_at, inactivity_released_at=released_at
+    )
+    return account
+
+
+async def _login_block_accounts() -> dict[str, Account]:
+    """막힘 조건을 보는 계정들. 기준 시각은 _CUTOFF 다."""
+    before = _CUTOFF - timedelta(days=1)
+    after = _CUTOFF + timedelta(days=1)
+    return {
+        # 실패 잠금만 (이메일 대소문자가 잠금 목록과 다르다)
+        "locked": await _account_with_moments("Kim@kindoc.care", created_at=after),
+        # 한 번도 접속하지 않았고 만든 지 오래됐다
+        "never_visited": await _account_with_moments("a@kindoc.care", created_at=before),
+        # 마지막 접속이 오래됐다
+        "old_visit": await _account_with_moments(
+            "b@kindoc.care", created_at=before, last_visit_at=before
+        ),
+        # 오래됐지만 최근 접속했다
+        "recent_visit": await _account_with_moments(
+            "c@kindoc.care", created_at=before, last_visit_at=after
+        ),
+        # 오래됐지만 최근 차단을 풀었다
+        "recent_release": await _account_with_moments(
+            "d@kindoc.care", created_at=before, last_visit_at=before, released_at=after
+        ),
+        # 차단을 푼 것도 오래됐다
+        "old_release": await _account_with_moments(
+            "e@kindoc.care", created_at=before, last_visit_at=before, released_at=before
+        ),
+        # 최근에 만들었다
+        "new": await _account_with_moments("f@kindoc.care", created_at=after),
+    }
+
+
+@pytest.mark.parametrize(
+    ("is_blocked", "expected"),
+    [
+        (True, ["locked", "never_visited", "old_visit", "old_release"]),
+        (False, ["recent_visit", "recent_release", "new"]),
+    ],
+)
+async def test_find_accounts_paged_login_block_filter_returns_matching(
+    repository: AccountRepository, is_blocked: bool, expected: list[str]
+) -> None:
+    accounts = await _login_block_accounts()
+
+    page = await repository.find_accounts_paged(
+        _list_query(),
+        login_block=AccountLoginBlockFilter(
+            is_blocked=is_blocked,
+            locked_emails=["kim@kindoc.care", "none@kindoc.care"],
+            inactive_before=_CUTOFF,
+        ),
+    )
+
+    assert [account.id for account in page.items] == [accounts[name].id for name in expected]
+
+
+async def test_find_accounts_paged_login_block_no_locked_emails_uses_inactivity_only(
+    repository: AccountRepository,
+) -> None:
+    accounts = await _login_block_accounts()
+
+    page = await repository.find_accounts_paged(
+        _list_query(),
+        login_block=AccountLoginBlockFilter(
+            is_blocked=True, locked_emails=[], inactive_before=_CUTOFF
+        ),
+    )
+
+    assert [account.id for account in page.items] == [
+        accounts[name].id for name in ["never_visited", "old_visit", "old_release"]
+    ]

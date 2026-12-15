@@ -21,6 +21,7 @@ from app.accounts.schemas import (
     AccountDetailResponse,
     AccountListItem,
     AccountListQuery,
+    AccountLoginBlockFilter,
     AccountLoginRecord,
     AccountPasswordResetRequest,
     AccountResponse,
@@ -524,6 +525,15 @@ class AccountService:
         await self.repository.delete_old_password_histories(account_id, keep_count=previous_count)
 
     async def list_accounts(self, query: AccountListQuery) -> PageResponse[AccountListItem]:
+        now = datetime.now(UTC)
+        inactive_days = self.settings.account_inactive_days
+        login_block = None
+        if query.is_login_blocked is not None:
+            login_block = AccountLoginBlockFilter(
+                is_blocked=query.is_login_blocked,
+                locked_emails=await self.login_lock_service.find_all_locked_emails(),
+                inactive_before=now - timedelta(days=inactive_days),
+            )
         page = await self.repository.find_accounts_paged(
             query,
             search=query.search,
@@ -531,13 +541,13 @@ class AccountService:
             account_role=query.account_role,
             access_service=query.access_service,
             is_active=query.is_active,
+            is_account_manager=query.is_account_manager,
+            login_block=login_block,
         )
         # 한 페이지의 잠금을 한 번에 조회한다 (계정마다 조회하지 않는다).
         locked_emails = await self.login_lock_service.find_locked_emails(
             [account.email for account in page.items]
         )
-        now = datetime.now(UTC)
-        inactive_days = self.settings.account_inactive_days
         return to_page_response(
             page,
             lambda account: _to_list_item(

@@ -4,7 +4,12 @@ from typing import Any
 from fastapi_pagination import Page
 from tortoise.expressions import Q
 
-from app.accounts.schemas import AccountCreateData, AccountLoginRecord, PasswordUpdateData
+from app.accounts.schemas import (
+    AccountCreateData,
+    AccountLoginBlockFilter,
+    AccountLoginRecord,
+    PasswordUpdateData,
+)
 from app.core.pagination import PageQuery, paginate
 from app.db.models import Account, PasswordHistory
 from app.enums.accounts import AccessService, AccountRole
@@ -38,6 +43,8 @@ class AccountRepository:
         account_role: AccountRole | None = None,
         access_service: AccessService | None = None,
         is_active: bool | None = None,
+        is_account_manager: bool | None = None,
+        login_block: AccountLoginBlockFilter | None = None,
     ) -> Page[Account]:
         # 만든 순서. 응답에 소속 센터가 들어가므로 함께 가져온다.
         queryset = Account.all().select_related("center").order_by("id")
@@ -53,6 +60,11 @@ class AccountRepository:
             queryset = queryset.filter(access_service=access_service)
         if is_active is not None:
             queryset = queryset.filter(is_active=is_active)
+        if is_account_manager is not None:
+            queryset = queryset.filter(is_account_manager=is_account_manager)
+        if login_block is not None:
+            blocked = _login_blocked(login_block)
+            queryset = queryset.filter(blocked if login_block.is_blocked else ~blocked)
         return await paginate(queryset, page_query)
 
     async def get_account_by_email(self, email: str) -> Account | None:
@@ -175,3 +187,19 @@ class AccountRepository:
             return
         keep_ids = await histories.order_by("-id").limit(keep_count).values_list("id", flat=True)
         await PasswordHistory.filter(account_id=account_id).exclude(id__in=keep_ids).delete()
+
+
+def _login_blocked(login_block: AccountLoginBlockFilter) -> Q:
+    """실패 잠금이 걸렸거나 미사용으로 막힌 계정 조건.
+
+    미사용은 service 의 _is_inactive 와 같은 규칙이다: 마지막 접속·만든 시각·차단을 푼 시각 가운데
+    비어 있지 않은 것이 모두 inactive_before 보다 앞서면 막힌다.
+    이메일은 DB 비교가 대소문자를 가리지 않아 소문자 목록과 그대로 맞춘다.
+    """
+    cutoff = login_block.inactive_before
+    inactive = (
+        Q(created_at__lt=cutoff)
+        & (Q(last_visit_at__isnull=True) | Q(last_visit_at__lt=cutoff))
+        & (Q(inactivity_released_at__isnull=True) | Q(inactivity_released_at__lt=cutoff))
+    )
+    return Q(email__in=login_block.locked_emails) | inactive

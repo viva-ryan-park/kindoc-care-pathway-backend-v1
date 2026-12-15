@@ -151,6 +151,14 @@ class AccountListQuery(PageQuery):
         default=None, description="이 서비스에 접속하는 계정만"
     )
     is_active: bool | None = Field(default=None, description="이 사용 여부의 계정만")
+    is_account_manager: bool | None = Field(
+        default=None, description="참이면 계정 관리 권한이 있는 계정만, 거짓이면 없는 계정만"
+    )
+    is_login_blocked: bool | None = Field(
+        default=None,
+        description="참이면 로그인이 막힌 계정만(실패 잠금 isLocked 또는 미사용 차단 isInactive), "
+        "거짓이면 막히지 않은 계정만",
+    )
 
 
 class AccountListItem(Schema):
@@ -205,6 +213,19 @@ class AccountDetailResponse(Schema):
     last_visit_user_agent: str | None = Field(description="마지막 접속 브라우저 정보")
     created_at: KstDatetime = Field(description="계정을 만든 시각")
     updated_at: KstDatetime = Field(description="계정 정보를 마지막으로 고친 시각")
+
+
+@dataclass(frozen=True)
+class AccountLoginBlockFilter:
+    """계정 목록의 로그인 막힘 조건. service → repository 전달용.
+
+    locked_emails: 실패 잠금이 걸린 이메일 (소문자).
+    inactive_before: 이 시각 전부터 접속이 없으면 미사용이다.
+    """
+
+    is_blocked: bool
+    locked_emails: list[str]
+    inactive_before: datetime
 
 
 @dataclass(frozen=True)

@@ -190,6 +190,9 @@ async def test_list_accounts_camel_case_query_filters_and_pages(client: AsyncCli
         ({"center_id": "1"}, ["query", "center_id"]),
         ({"accountRole": "MANAGER"}, ["query", "accountRole"]),
         ({"accessService": "CMS"}, ["query", "accessService"]),
+        ({"isAccountManager": "maybe"}, ["query", "isAccountManager"]),
+        ({"isLoginBlocked": "maybe"}, ["query", "isLoginBlocked"]),
+        ({"is_login_blocked": "true"}, ["query", "is_login_blocked"]),
         ({"size": "101"}, ["query", "size"]),
     ],
 )
@@ -971,3 +974,34 @@ async def test_create_account_email_already_locked_returns_locked(client: AsyncC
 
     assert response.status_code == 201
     assert response.json()["data"]["isLocked"] is True
+
+
+async def test_list_accounts_manager_and_login_blocked_filters_return_matching(
+    client: AsyncClient,
+) -> None:
+    headers = await _manager_headers(client)
+    locked_manager = await create_account(email="Kim@kindoc.care", is_account_manager=True)
+    await create_account(email="lee@kindoc.care", is_account_manager=True)
+    old = await create_account(email="park@kindoc.care")
+    await Account.filter(id=old.id).update(
+        created_at=datetime.now(UTC) - timedelta(days=91), last_visit_at=None
+    )
+    await create_login_lock(scope=LoginLockScope.CONSECUTIVE_FAILURES, email="kim@kindoc.care")
+
+    blocked = await client.get(_ACCOUNTS_URL, params={"isLoginBlocked": "true"}, headers=headers)
+    blocked_managers = await client.get(
+        _ACCOUNTS_URL,
+        params={"isLoginBlocked": "true", "isAccountManager": "true"},
+        headers=headers,
+    )
+    not_managers = await client.get(
+        _ACCOUNTS_URL, params={"isAccountManager": "false"}, headers=headers
+    )
+
+    assert [item["email"] for item in blocked.json()["data"]["items"]] == [
+        "Kim@kindoc.care",
+        "park@kindoc.care",
+    ]
+    assert [item["id"] for item in blocked_managers.json()["data"]["items"]] == [locked_manager.id]
+    assert blocked_managers.json()["data"]["pageData"]["total"] == 1
+    assert [item["email"] for item in not_managers.json()["data"]["items"]] == ["park@kindoc.care"]

@@ -123,6 +123,13 @@ class LoginLockService:
             return set()
         return await self.repository.find_locked_emails([email.lower() for email in emails])
 
+    async def find_all_locked_emails(self) -> list[str]:
+        """관리자가 풀 때까지 가는 잠금이 걸린 이메일 전부 (소문자). 계정 목록의 잠금 필터에 쓴다.
+
+        이 잠금은 관리자가 풀 때만 지워지고 실패가 쌓여야 걸리므로 많지 않다.
+        """
+        return await self.repository.find_all_locked_emails()
+
     async def release(self, email: str) -> None:
         """관리자가 잠금을 푼다. 그 이메일의 잠금(시간 잠금 포함)과 실패를 모두 지운다."""
         email = email.lower()
