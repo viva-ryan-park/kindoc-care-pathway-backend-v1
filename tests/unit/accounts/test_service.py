@@ -477,6 +477,55 @@ async def test_get_account_no_center_returns_null_center(
     assert response.center is None
 
 
+async def test_get_account_detail_known_id_returns_all_shown_fields(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    visited_at = datetime(2026, 12, 11, 6, 0, tzinfo=UTC)
+    account = build_account(
+        id=5,
+        email="kim@kindoc.care",
+        phone_number="010-1234-5678",
+        account_role=AccountRole.USER,
+        center=build_checkup_center(id=7),
+        is_password_change_required=True,
+    )
+    account.last_visit_at = visited_at
+    account.last_visit_ip_address = "198.51.100.9"
+    account.last_visit_user_agent = "Chrome/1"
+    repository.get_account.return_value = account
+
+    response = await service.get_account_detail(5)
+
+    repository.get_account.assert_awaited_once_with(5)
+    assert response.model_dump(by_alias=False) == {
+        "id": 5,
+        "user_key": account.user_key,
+        "account_role": AccountRole.USER,
+        "access_service": AccessService.PATHWAY,
+        "center": {"id": 7, "name": "KMI 강남", "code": "H00007"},
+        "name": "홍길동",
+        "email": "kim@kindoc.care",
+        "phone_number": "010-1234-5678",
+        "is_active": True,
+        "is_account_manager": False,
+        "is_password_change_required": True,
+        "last_visit_at": visited_at,
+        "last_visit_ip_address": "198.51.100.9",
+        "last_visit_user_agent": "Chrome/1",
+        "created_at": account.created_at,
+        "updated_at": account.updated_at,
+    }
+
+
+async def test_get_account_detail_unknown_id_raises_not_found(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = None
+
+    with pytest.raises(AccountNotFoundError):
+        await service.get_account_detail(5)
+
+
 async def test_get_account_unknown_id_raises_not_found(
     service: AccountService, repository: AsyncMock
 ) -> None:

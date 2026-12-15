@@ -108,6 +108,31 @@ class AccountListItem(Schema):
     is_account_manager: bool = Field(description="계정 관리 권한")
 
 
+class AccountDetailResponse(Schema):
+    """계정 상세. 비밀번호·토큰 같은 숨길 값만 빼고 모두 보여 준다."""
+
+    id: int = Field(description="계정 번호")
+    user_key: str = Field(description="계정 키 (UUID)")
+    account_role: AccountRole = Field(description="계정 롤")
+    access_service: AccessService = Field(description="접속할 수 있는 서비스")
+    center: AccountCenter | None = Field(
+        description="소속 센터 (병원 담당자). 관리자처럼 소속이 없으면 null"
+    )
+    name: str = Field(description="이름")
+    email: str = Field(description="로그인 아이디 (이메일)")
+    phone_number: str = Field(description="전화번호. 없으면 빈 문자열")
+    is_active: bool = Field(description="사용 여부")
+    is_account_manager: bool = Field(description="계정 관리 권한")
+    is_password_change_required: bool = Field(
+        description="비밀번호 변경 필요 여부. 참이면 처음 비밀번호를 아직 바꾸지 않았다"
+    )
+    last_visit_at: KstDatetime | None = Field(description="마지막 접속 시각. 접속한 적 없으면 null")
+    last_visit_ip_address: str | None = Field(description="마지막 접속 IP")
+    last_visit_user_agent: str | None = Field(description="마지막 접속 브라우저 정보")
+    created_at: KstDatetime = Field(description="계정을 만든 시각")
+    updated_at: KstDatetime = Field(description="계정 정보를 마지막으로 고친 시각")
+
+
 @dataclass(frozen=True)
 class AccountCreateData:
     """service → repository 전달용."""

@@ -217,3 +217,104 @@ async def test_list_accounts_no_token_returns_401(client: AsyncClient) -> None:
 
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "UNAUTHENTICATED"
+
+
+async def test_get_account_admin_returns_detail(client: AsyncClient) -> None:
+    await create_account(email="admin@kindoc.care")
+    center = await create_checkup_center(code="H00007", name_kor="KMI 강남")
+    user = await create_account(
+        email="kim@kindoc.care",
+        account_role=AccountRole.USER,
+        center_id=center.id,
+        is_password_change_required=True,
+    )
+    await Account.filter(id=user.id).update(phone_number="010-1234-5678")
+    access_token = await _login(client, "admin@kindoc.care")
+
+    response = await client.get(f"{_ACCOUNTS_URL}/{user.id}", headers=_bearer(access_token))
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    created_at = data.pop("createdAt")
+    updated_at = data.pop("updatedAt")
+    assert data == {
+        "id": user.id,
+        "userKey": user.user_key,
+        "accountRole": "USER",
+        "accessService": "PATHWAY",
+        "center": {"id": center.id, "name": "KMI 강남", "code": "H00007"},
+        "name": "홍길동",
+        "email": "kim@kindoc.care",
+        "phoneNumber": "010-1234-5678",
+        "isActive": True,
+        "isAccountManager": False,
+        "isPasswordChangeRequired": True,
+        "lastVisitAt": None,
+        "lastVisitIpAddress": None,
+        "lastVisitUserAgent": None,
+    }
+    # 응답 시각은 KST 다.
+    saved = await Account.get(id=user.id)
+    assert created_at.endswith("+09:00")
+    assert datetime.fromisoformat(created_at) == saved.created_at.replace(microsecond=0)
+    assert datetime.fromisoformat(updated_at) == saved.updated_at.replace(microsecond=0)
+
+
+async def test_get_account_admin_after_login_returns_last_visit(client: AsyncClient) -> None:
+    admin = await create_account(email="admin@kindoc.care")
+    access_token = await _login(client, "admin@kindoc.care")
+
+    response = await client.get(
+        f"{_ACCOUNTS_URL}/{admin.id}",
+        headers=_bearer(access_token)
+        | {"X-Forwarded-For": "198.51.100.9", "User-Agent": "Chrome/1"},
+    )
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["lastVisitAt"] is not None
+    assert (data["lastVisitIpAddress"], data["lastVisitUserAgent"]) == ("198.51.100.9", "Chrome/1")
+
+
+async def test_get_account_unknown_id_returns_404(client: AsyncClient) -> None:
+    await create_account(email="admin@kindoc.care")
+    access_token = await _login(client, "admin@kindoc.care")
+
+    response = await client.get(f"{_ACCOUNTS_URL}/999999", headers=_bearer(access_token))
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "ACCOUNT_NOT_FOUND"
+
+
+async def test_get_account_non_number_id_returns_400_with_camel_case_location(
+    client: AsyncClient,
+) -> None:
+    await create_account(email="admin@kindoc.care")
+    access_token = await _login(client, "admin@kindoc.care")
+
+    response = await client.get(f"{_ACCOUNTS_URL}/abc", headers=_bearer(access_token))
+
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR"
+    assert [item["location"] for item in error["details"]] == [["path", "accountId"]]
+
+
+async def test_get_account_hospital_account_returns_403(client: AsyncClient) -> None:
+    center = await create_checkup_center()
+    user = await create_account(
+        email="kim@kindoc.care", account_role=AccountRole.USER, center_id=center.id
+    )
+    access_token = await _login(client, "kim@kindoc.care")
+
+    response = await client.get(f"{_ACCOUNTS_URL}/{user.id}", headers=_bearer(access_token))
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ADMIN_REQUIRED"
+
+
+async def test_get_account_no_token_returns_401(client: AsyncClient) -> None:
+    response = await client.get(f"{_ACCOUNTS_URL}/1")
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHENTICATED"

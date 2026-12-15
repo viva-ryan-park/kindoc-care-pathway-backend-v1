@@ -11,6 +11,7 @@ from app.accounts.schemas import (
     AccountCenter,
     AccountCreateData,
     AccountCreateRequest,
+    AccountDetailResponse,
     AccountListItem,
     AccountListQuery,
     AccountLoginRecord,
@@ -274,6 +275,13 @@ class AccountService:
         )
         return to_page_response(page, _to_list_item)
 
+    async def get_account_detail(self, account_id: int) -> AccountDetailResponse:
+        """계정 상세. 없으면 AccountNotFoundError (404)."""
+        account = await self.repository.get_account(account_id)
+        if account is None:
+            raise AccountNotFoundError()
+        return _to_detail_response(account)
+
     async def get_account(self, account_id: int) -> AccountResponse:
         account = await self.repository.get_account(account_id)
         if account is None:
@@ -302,6 +310,28 @@ def _to_list_item(account: Account) -> AccountListItem:
         last_visit_at=account.last_visit_at,
         is_active=account.is_active,
         is_account_manager=account.is_account_manager,
+    )
+
+
+def _to_detail_response(account: Account) -> AccountDetailResponse:
+    """계정 상세로 바꾼다. 소속 센터를 함께 조회한 계정이어야 한다."""
+    return AccountDetailResponse(
+        id=account.id,
+        user_key=account.user_key,
+        account_role=account.account_role,
+        access_service=account.access_service,
+        center=_to_center(account),
+        name=account.name,
+        email=account.email,
+        phone_number=account.phone_number,
+        is_active=account.is_active,
+        is_account_manager=account.is_account_manager,
+        is_password_change_required=account.is_password_change_required,
+        last_visit_at=account.last_visit_at,
+        last_visit_ip_address=account.last_visit_ip_address,
+        last_visit_user_agent=account.last_visit_user_agent,
+        created_at=account.created_at,
+        updated_at=account.updated_at,
     )
 
 
