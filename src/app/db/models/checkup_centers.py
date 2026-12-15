@@ -2,6 +2,7 @@ from tortoise import fields
 from tortoise.models import Model
 
 from app.db.base import BaseMixin
+from app.enums.checkup_centers import CenterAccessScope
 
 
 class HospitalCategory(Model, BaseMixin):
@@ -46,7 +47,7 @@ class CheckupCenter(Model, BaseMixin):
 
     code = fields.CharField(max_length=50, unique=True, description="병원코드 (H 뒤에 숫자)")
     name_kor = fields.CharField(max_length=100, description="병원명")
-    # 병원대분류가 있으면 같은 병원대분류의 센터끼리 데이터 범위가 같다.
+    # 같은 병원대분류의 센터끼리 데이터를 함께 볼지는 access_scope 가 정한다.
     group: fields.ForeignKeyNullableRelation[CenterGroup] = fields.ForeignKeyField(
         "models.CenterGroup",
         related_name="checkup_centers",
@@ -67,6 +68,16 @@ class CheckupCenter(Model, BaseMixin):
     # 꺼지면 병원 담당자의 데이터 범위에서 빠지고, 이 센터로 데이터를 넣을 수 없다.
     # 로그인은 막지 않는다.
     is_operation = fields.BooleanField(default=True, description="운영 여부")
+    # 기존에 없는 칸. 기본값은 가장 좁은 범위다.
+    access_scope = fields.CharEnumField(
+        CenterAccessScope,
+        max_length=20,
+        default=CenterAccessScope.CENTER,
+        description=(
+            "병원 담당자 데이터 접근 범위. "
+            "CENTER 면 소속 센터만, CENTER_GROUP 이면 같은 병원대분류 센터"
+        ),
+    )
 
     class Meta:
         table = "checkup_centers"

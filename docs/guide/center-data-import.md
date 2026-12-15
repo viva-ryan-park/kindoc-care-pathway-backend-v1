@@ -108,13 +108,16 @@ mysqldump --complete-insert --skip-triggers <기존 DB 이름> checkup_centers >
 mysql <Pathway DB 이름> < checkup_centers_full.sql
 ```
 
+`access_scope`(데이터 접근 범위)는 기존에 없는 칸이다. 병원대분류가 있으면 `CENTER_GROUP`, 없으면 `CENTER` 로 넣는다.
+
 ```sql
 -- Pathway DB
 INSERT INTO checkup_centers
     (id, created_at, updated_at, code, name_kor, group_id, hospital_category_id,
-     tel, address_full, is_operation)
+     tel, address_full, is_operation, access_scope)
 SELECT id, created_at, updated_at, code, name_kor, group_id, hospital_category_id,
-       tel, address_full, is_operation
+       tel, address_full, is_operation,
+       IF(group_id IS NULL, 'CENTER', 'CENTER_GROUP')
 FROM legacy_checkup_centers;
 
 DROP TABLE legacy_checkup_centers;
@@ -126,12 +129,13 @@ DROP TABLE legacy_checkup_centers;
 -- Pathway DB
 INSERT INTO checkup_centers
     (id, created_at, updated_at, code, name_kor, group_id, hospital_category_id,
-     tel, address_full, is_operation)
+     tel, address_full, is_operation, access_scope)
 SELECT c.id, c.created_at, c.updated_at, c.code, c.name_kor,
        (SELECT MIN(x.id) FROM legacy_center_groups x JOIN legacy_center_groups g
             ON x.group_name COLLATE utf8mb4_0900_ai_ci = g.group_name COLLATE utf8mb4_0900_ai_ci
         WHERE g.id = c.group_id),
-       c.hospital_category_id, c.tel, c.address_full, c.is_operation
+       c.hospital_category_id, c.tel, c.address_full, c.is_operation,
+       IF(c.group_id IS NULL, 'CENTER', 'CENTER_GROUP')
 FROM legacy_checkup_centers c;
 
 DROP TABLE legacy_checkup_centers;

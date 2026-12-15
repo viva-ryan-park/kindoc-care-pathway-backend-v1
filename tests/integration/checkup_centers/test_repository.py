@@ -9,6 +9,7 @@ from app.checkup_centers.repository import CheckupCenterRepository
 from app.checkup_centers.schemas import CheckupCenterCreateData
 from app.core.pagination import PageQuery
 from app.db.models import CenterGroup, CheckupCenter
+from app.enums.checkup_centers import CenterAccessScope
 from tests.factories.checkup_centers import (
     create_center_group,
     create_checkup_center,
@@ -21,6 +22,22 @@ async def test_create_center_duplicated_code_raises_integrity_error() -> None:
 
     with pytest.raises(IntegrityError):
         await create_checkup_center(code="H00001")
+
+
+async def test_create_center_access_scope_default_is_center() -> None:
+    center = await create_checkup_center()
+
+    saved = await CheckupCenter.get(id=center.id)
+    assert saved.access_scope == CenterAccessScope.CENTER
+
+
+async def test_create_center_access_scope_center_group_saves() -> None:
+    center = await create_checkup_center(group=await create_center_group())
+    center.access_scope = CenterAccessScope.CENTER_GROUP
+    await center.save()
+
+    saved = await CheckupCenter.get(id=center.id)
+    assert saved.access_scope == CenterAccessScope.CENTER_GROUP
 
 
 async def test_create_group_duplicated_name_raises_integrity_error() -> None:
