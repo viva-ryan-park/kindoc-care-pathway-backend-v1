@@ -281,6 +281,7 @@ def _to_response(account: Account) -> AccountResponse:
             else None
         ),
         is_active=account.is_active,
+        is_account_manager=account.is_account_manager,
         is_password_change_required=account.is_password_change_required,
         last_visit_at=account.last_visit_at,
     )

@@ -378,6 +378,7 @@ async def test_get_account_known_id_returns_response(
         "account_type": AccountType.USER,
         "center": {"id": 7, "name": "KMI 강남", "code": "H00007"},
         "is_active": True,
+        "is_account_manager": False,
         "is_password_change_required": False,
         "last_visit_at": visited_at,
     }

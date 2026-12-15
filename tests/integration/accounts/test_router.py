@@ -44,6 +44,7 @@ async def test_get_my_account_valid_token_returns_my_account(client: AsyncClient
         "accountType": "USER",
         "center": {"id": center.id, "name": "KMI 강남", "code": "H00007"},
         "isActive": True,
+        "isAccountManager": False,
         "isPasswordChangeRequired": False,
     }
     # 이 요청의 접속 기록이 먼저 저장되므로 지금 시각이 나온다. 응답은 KST 다.
@@ -62,6 +63,18 @@ async def test_get_my_account_admin_returns_null_center(client: AsyncClient) -> 
 
     assert response.status_code == 200
     assert response.json()["data"]["center"] is None
+
+
+async def test_get_my_account_account_manager_returns_account_manager(
+    client: AsyncClient,
+) -> None:
+    await create_account(email="admin@kindoc.care", is_account_manager=True)
+    access_token = await _login(client, "admin@kindoc.care")
+
+    response = await client.get(_ME_URL, headers=_bearer(access_token))
+
+    assert response.status_code == 200
+    assert response.json()["data"]["isAccountManager"] is True
 
 
 async def test_get_my_account_no_token_returns_401_unauthenticated(
