@@ -131,6 +131,20 @@ class AccountRepository:
             refresh_token_expires_at=data.refresh_token_expires_at,
         )
 
+    async def reset_password(self, account_id: int, password_hash: str) -> None:
+        """관리자가 초기화한 비밀번호를 넣는다.
+
+        다음 로그인 때 비밀번호를 바꾸게 하고, 리프레시 토큰을 비워 로그인을 끝낸다.
+        """
+        # 쿼리 update 는 updated_at 을 자동으로 바꾸지 않는다. 사람이 한 계정 변경이라 바꾼다.
+        await Account.filter(id=account_id).update(
+            updated_at=datetime.now(UTC),
+            password_hash=password_hash,
+            is_password_change_required=True,
+            refresh_token_hash="",
+            refresh_token_expires_at=None,
+        )
+
     async def find_password_history_hashes(self, account_id: int, *, limit: int) -> list[str]:
         """최근에 넣은 것부터 limit 개의 이전 비밀번호 해시."""
         if limit < 1:

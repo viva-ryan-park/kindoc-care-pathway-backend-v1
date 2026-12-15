@@ -24,6 +24,7 @@ from app.accounts.schemas import (
     AccountCreateRequest,
     AccountListQuery,
     AccountLoginRecord,
+    AccountPasswordResetRequest,
     AccountStatusUpdateRequest,
     AccountUpdateRequest,
     LoginCheck,
@@ -1286,3 +1287,77 @@ async def test_update_account_status_turn_on_saves_active(
     )
 
     repository.update_account.assert_awaited_once_with(target, {"is_active": True})
+
+
+_RESET_PASSWORD = "Reset1!pass"  # pragma: allowlist secret (테스트 전용 값)
+
+
+def _reset_request() -> AccountPasswordResetRequest:
+    return AccountPasswordResetRequest.model_validate({"password": _RESET_PASSWORD}, by_name=True)
+
+
+async def test_reset_password_keeps_previous_and_saves_new_hash(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    target = build_account(id=5)
+    repository.get_account.return_value = target
+
+    await service.reset_password(5, _reset_request(), _MANAGER, _CLIENT, history_count=3)
+
+    repository.create_password_history.assert_awaited_once_with(5, target.password_hash)
+    repository.delete_old_password_histories.assert_awaited_once_with(5, keep_count=2)
+    account_id, password_hash = repository.reset_password.await_args.args
+    assert account_id == 5
+    assert verify_password(_RESET_PASSWORD, password_hash)
+
+
+async def test_reset_password_history_count_one_keeps_no_history(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = build_account(id=5)
+
+    await service.reset_password(5, _reset_request(), _MANAGER, _CLIENT, history_count=1)
+
+    repository.create_password_history.assert_not_awaited()
+    repository.delete_old_password_histories.assert_awaited_once_with(5, keep_count=0)
+
+
+async def test_reset_password_records_credential_reset_without_values(
+    service: AccountService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.get_account.return_value = build_account(id=5)
+
+    await service.reset_password(5, _reset_request(), _MANAGER, _CLIENT, history_count=3)
+
+    audit_service.record.assert_awaited_once_with(
+        AuditEntry(
+            action=AuditAction.CREDENTIAL_RESET,
+            actor=account_actor(_MANAGER),
+            target_type=AuditTargetType.ACCOUNT,
+            target_id="5",
+            ip_address="198.51.100.9",
+            user_agent="Chrome/1",
+        )
+    )
+
+
+async def test_reset_password_unknown_id_raises_not_found(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = None
+
+    with pytest.raises(AccountNotFoundError):
+        await service.reset_password(5, _reset_request(), _MANAGER, _CLIENT, history_count=3)
+
+
+async def test_reset_password_own_account_raises_not_allowed(
+    service: AccountService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.get_account.return_value = build_account(id=5)
+
+    with pytest.raises(OwnAccountChangeNotAllowedError):
+        await service.reset_password(5, _reset_request(), _SELF, _CLIENT, history_count=3)
+
+    repository.reset_password.assert_not_awaited()
+    repository.create_password_history.assert_not_awaited()
+    audit_service.record.assert_not_awaited()

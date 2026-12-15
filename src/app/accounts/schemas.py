@@ -75,6 +75,20 @@ class AccountStatusUpdateRequest(RequestSchema):
     is_active: bool = Field(description="사용 여부")
 
 
+class AccountPasswordResetRequest(RequestSchema):
+    password: str = Field(
+        description="초기화할 비밀번호. 8~64자, 영문·숫자·특수문자 각 하나 이상. "
+        "화면이 무작위로 만든다"
+    )
+
+    @field_validator("password")
+    @classmethod
+    def _check_password_rule(cls, value: str) -> str:
+        if not is_valid_password(value):
+            raise ValueError(RULE_DESCRIPTION)
+        return value
+
+
 def _check_role_fields(
     account_role: AccountRole, center_id: int | None, is_account_manager: bool
 ) -> None:

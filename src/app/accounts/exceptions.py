@@ -12,10 +12,10 @@ class AccountNotFoundError(NotFoundError):
 
 
 class OwnAccountChangeNotAllowedError(BusinessRuleError):
-    """내 계정의 롤·계정 관리 권한·사용 여부를 바꾸려 했다.
+    """내 계정의 롤·계정 관리 권한·사용 여부를 바꾸거나 내 비밀번호를 초기화하려 했다.
 
-    스스로 권한을 잃거나 넓히지 못하게 막는다.
+    스스로 권한을 잃거나 넓히지 못하게 막는다. 내 비밀번호는 비밀번호 변경으로 바꾼다.
     """
 
     code = "OWN_ACCOUNT_CHANGE_NOT_ALLOWED"
-    message = "내 계정의 롤, 계정 관리 권한, 사용 여부는 바꿀 수 없습니다."
+    message = "내 계정의 롤, 계정 관리 권한, 사용 여부, 비밀번호는 여기서 바꿀 수 없습니다."

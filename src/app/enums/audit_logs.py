@@ -35,6 +35,8 @@ class AuditAction(StrEnum):
     # 이름에 password 를 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
     CREDENTIAL_CHANGED = "CREDENTIAL_CHANGED"
     CREDENTIAL_CHANGE_FAILED = "CREDENTIAL_CHANGE_FAILED"
+    # 계정 관리자가 다른 계정의 비밀번호를 초기화했다. 값은 남기지 않는다.
+    CREDENTIAL_RESET = "CREDENTIAL_RESET"
     # after_value 에 저장한 칸 전부.
     CENTER_CREATED = "CENTER_CREATED"
     # before_value·after_value 에 바뀐 칸만. 바뀐 칸이 없으면 남기지 않는다.

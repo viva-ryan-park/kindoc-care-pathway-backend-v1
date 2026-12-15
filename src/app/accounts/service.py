@@ -20,6 +20,7 @@ from app.accounts.schemas import (
     AccountListItem,
     AccountListQuery,
     AccountLoginRecord,
+    AccountPasswordResetRequest,
     AccountResponse,
     AccountStatusUpdateRequest,
     AccountUpdateRequest,
@@ -358,10 +359,7 @@ class AccountService:
         account = await self.repository.get_account(account_id)
         if account is None:
             raise AccountNotFoundError()
-        previous_count = history_count - 1
-        if previous_count > 0:
-            await self.repository.create_password_history(account_id, account.password_hash)
-        await self.repository.delete_old_password_histories(account_id, keep_count=previous_count)
+        await self._keep_previous_password(account_id, account.password_hash, history_count)
         await self.repository.update_password(
             account_id,
             PasswordUpdateData(
@@ -370,6 +368,55 @@ class AccountService:
                 refresh_token_expires_at=refresh_token_expires_at,
             ),
         )
+
+    async def reset_password(
+        self,
+        account_id: int,
+        request: AccountPasswordResetRequest,
+        account: CurrentAccount,
+        client: ClientInfo,
+        *,
+        history_count: int,
+    ) -> AccountDetailResponse:
+        """계정 관리자가 다른 계정의 비밀번호를 초기화한다.
+
+        초기화 전 비밀번호는 이력에 넣는다. 넣지 않으면 다음 변경에서 그 비밀번호로 되돌릴 수 있다.
+        초기화 비밀번호는 화면이 무작위로 만들어 이력과 겹치는지 보지 않는다.
+        다음 로그인 때 비밀번호를 바꾸게 하고 그 계정의 로그인을 끝낸다. 로그인 잠금은 풀지 않는다.
+
+        - 없는 계정: AccountNotFoundError (404)
+        - 내 계정: OwnAccountChangeNotAllowedError (422)
+        """
+        async with in_transaction():
+            target = await self.repository.get_account(account_id)
+            if target is None:
+                raise AccountNotFoundError()
+            if target.id == account.id:
+                raise OwnAccountChangeNotAllowedError()
+            # bcrypt 는 CPU 를 오래 쓰므로 다른 스레드에서 돌려 다른 요청을 막지 않는다.
+            password_hash = await asyncio.to_thread(hash_password, request.password)
+            await self._keep_previous_password(target.id, target.password_hash, history_count)
+            await self.repository.reset_password(target.id, password_hash)
+            await self.audit_service.record(
+                AuditEntry(
+                    action=AuditAction.CREDENTIAL_RESET,
+                    actor=account_actor(account),
+                    target_type=AuditTargetType.ACCOUNT,
+                    target_id=str(target.id),
+                    ip_address=client.ip_address,
+                    user_agent=client.user_agent,
+                )
+            )
+        return await self.get_account_detail(account_id)
+
+    async def _keep_previous_password(
+        self, account_id: int, previous_hash: str, history_count: int
+    ) -> None:
+        """바뀌기 전 비밀번호를 이력에 넣고, 현재 비밀번호를 뺀 history_count - 1 개만 남긴다."""
+        previous_count = history_count - 1
+        if previous_count > 0:
+            await self.repository.create_password_history(account_id, previous_hash)
+        await self.repository.delete_old_password_histories(account_id, keep_count=previous_count)
 
     async def list_accounts(self, query: AccountListQuery) -> PageResponse[AccountListItem]:
         page = await self.repository.find_accounts_paged(

@@ -8,6 +8,7 @@ from app.accounts.schemas import (
     AccountDetailResponse,
     AccountListItem,
     AccountListQuery,
+    AccountPasswordResetRequest,
     AccountResponse,
     AccountStatusUpdateRequest,
     AccountUpdateRequest,
@@ -20,6 +21,7 @@ from app.auth.dependencies import (
     get_current_admin,
 )
 from app.auth.schemas import ClientInfo, CurrentAccount
+from app.core.config import Settings, get_settings
 from app.core.responses import ApiResponse, PageResponse, ok
 
 router = APIRouter(prefix="/accounts", tags=["계정"])
@@ -152,3 +154,38 @@ async def update_account_status(
     - 422 OWN_ACCOUNT_CHANGE_NOT_ALLOWED: 내 계정의 사용 여부를 바꿈
     """
     return ok(await service.update_account_status(account_id, request, current_account, client))
+
+
+@router.put(
+    "/{accountId}/password",
+    response_model=ApiResponse[AccountDetailResponse],
+    status_code=status.HTTP_200_OK,
+    summary="계정 비밀번호 초기화",
+)
+async def reset_account_password(
+    account_id: Annotated[int, Path(alias="accountId", description="계정 번호")],
+    request: AccountPasswordResetRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_manager)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    service: Annotated[AccountService, Depends(get_account_service)],
+) -> ApiResponse[AccountDetailResponse]:
+    """계정 관리자만 쓴다. 응답은 계정 상세와 같다.
+
+    화면이 무작위 비밀번호를 만들어 보낸다. 그 계정은 다음 로그인 때 비밀번호를 바꿔야 하고,
+    지금 로그인은 바로 끝난다. 로그인 잠금은 풀지 않는다. 내 비밀번호는 비밀번호 변경으로 바꾼다.
+
+    - 400 VALIDATION_ERROR: 형식이 틀림, 비밀번호 규칙 위반
+    - 403 ACCOUNT_MANAGER_REQUIRED: 계정 관리 권한이 없음 (병원 담당자는 ADMIN_REQUIRED)
+    - 404 ACCOUNT_NOT_FOUND: 없는 계정
+    - 422 OWN_ACCOUNT_CHANGE_NOT_ALLOWED: 내 계정
+    """
+    return ok(
+        await service.reset_password(
+            account_id,
+            request,
+            current_account,
+            client,
+            history_count=settings.password_history_count,
+        )
+    )

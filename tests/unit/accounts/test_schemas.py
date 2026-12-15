@@ -3,7 +3,12 @@
 import pytest
 from pydantic import ValidationError
 
-from app.accounts.schemas import AccountCreateRequest, AccountListQuery, AccountUpdateRequest
+from app.accounts.schemas import (
+    AccountCreateRequest,
+    AccountListQuery,
+    AccountPasswordResetRequest,
+    AccountUpdateRequest,
+)
 from app.enums.accounts import AccountRole
 from tests.factories.accounts import PASSWORD
 
@@ -119,3 +124,11 @@ def test_account_update_request_missing_field_raises_validation_error(name: str)
 
     with pytest.raises(ValidationError):
         AccountUpdateRequest.model_validate(fields, by_name=True)
+
+
+@pytest.mark.parametrize("password", ["short1!", "onlyletters", "NoSpecial123"])
+def test_account_password_reset_request_breaking_rule_raises_validation_error(
+    password: str,
+) -> None:
+    with pytest.raises(ValidationError):
+        AccountPasswordResetRequest.model_validate({"password": password}, by_name=True)

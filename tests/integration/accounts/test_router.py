@@ -5,9 +5,10 @@ from datetime import UTC, datetime
 import pytest
 from httpx import AsyncClient
 
-from app.db.models import Account, AuditLog
+from app.db.models import Account, AuditLog, PasswordHistory
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction
+from app.lib.passwords import verify_password
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
 
@@ -743,3 +744,117 @@ async def test_update_account_status_no_token_returns_401(client: AsyncClient) -
 
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "UNAUTHENTICATED"
+
+
+_RESET_PASSWORD = "Reset1!pass"  # pragma: allowlist secret (테스트 전용 값)
+
+
+async def test_reset_account_password_manager_returns_200_and_requires_change(
+    client: AsyncClient,
+) -> None:
+    headers = await _manager_headers(client)
+    await create_account(email="kim@kindoc.care")
+    target_token = await _login(client, "kim@kindoc.care")
+    target = await Account.get(email="kim@kindoc.care")
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/{target.id}/password",
+        headers=headers | {"X-Forwarded-For": "198.51.100.9", "User-Agent": "Chrome/1"},
+        json={"password": _RESET_PASSWORD},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["isPasswordChangeRequired"] is True
+    saved = await Account.get(id=target.id)
+    assert verify_password(_RESET_PASSWORD, saved.password_hash)
+    assert saved.refresh_token_hash == ""
+    # 초기화 전 비밀번호는 이력에 남는다.
+    [history] = await PasswordHistory.filter(account_id=target.id)
+    assert history.password_hash == target.password_hash
+    [log] = await AuditLog.filter(action=AuditAction.CREDENTIAL_RESET)
+    assert log.target_id == str(target.id)
+    assert (log.before_value, log.after_value) == (None, None)
+    assert (log.ip_address, log.user_agent) == ("198.51.100.9", "Chrome/1")
+    # 그 계정의 로그인은 끝났다.
+    me = await client.get(_ME_URL, headers=_bearer(target_token))
+    assert me.status_code == 401
+
+
+async def test_reset_account_password_then_change_back_to_previous_is_rejected(
+    client: AsyncClient,
+) -> None:
+    headers = await _manager_headers(client)
+    target = await create_account(email="kim@kindoc.care")
+    await client.put(
+        f"{_ACCOUNTS_URL}/{target.id}/password", headers=headers, json={"password": _RESET_PASSWORD}
+    )
+    login = await client.post(
+        "/api/v1/auth/login", json={"email": "kim@kindoc.care", "password": _RESET_PASSWORD}
+    )
+    target_token = login.json()["data"]["accessToken"]
+
+    response = await client.post(
+        "/api/v1/auth/password",
+        headers=_bearer(target_token),
+        json={"currentPassword": _RESET_PASSWORD, "newPassword": PASSWORD},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "PASSWORD_REUSED"
+
+
+async def test_reset_account_password_own_account_returns_422(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    manager = await Account.get(email="admin@kindoc.care")
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/{manager.id}/password",
+        headers=headers,
+        json={"password": _RESET_PASSWORD},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "OWN_ACCOUNT_CHANGE_NOT_ALLOWED"
+    assert (await Account.get(id=manager.id)).password_hash == manager.password_hash
+
+
+async def test_reset_account_password_unknown_id_returns_404(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/999999/password", headers=headers, json={"password": _RESET_PASSWORD}
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "ACCOUNT_NOT_FOUND"
+
+
+async def test_reset_account_password_breaking_rule_returns_400(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    target = await create_account(email="kim@kindoc.care")
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/{target.id}/password",
+        headers=headers,
+        json={"password": "short"},  # pragma: allowlist secret (테스트 전용 값)
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_reset_account_password_without_manager_permission_returns_403(
+    client: AsyncClient,
+) -> None:
+    await create_account(email="admin@kindoc.care", is_account_manager=False)
+    target = await create_account(email="kim@kindoc.care")
+    access_token = await _login(client, "admin@kindoc.care")
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/{target.id}/password",
+        headers=_bearer(access_token),
+        json={"password": _RESET_PASSWORD},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ACCOUNT_MANAGER_REQUIRED"

@@ -523,3 +523,27 @@ async def test_update_account_changes_saves_only_those_fields(
     assert saved.refresh_token_hash == "b" * 64
     assert saved.updated_at > account.updated_at
     assert (await Account.get(id=other.id)).name == "홍길동"
+
+
+async def test_reset_password_requires_change_and_ends_login_of_that_account(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account(
+        email="kim@kindoc.care",
+        refresh_token_hash="a" * 64,
+        refresh_token_expires_at=datetime(2026, 12, 31, tzinfo=UTC),
+    )
+    other = await create_account(email="lee@kindoc.care", refresh_token_hash="b" * 64)
+
+    await repository.reset_password(account.id, "new-hash")
+
+    saved = await Account.get(id=account.id)
+    assert saved.password_hash == "new-hash"  # pragma: allowlist secret (테스트 전용 값)
+    assert saved.is_password_change_required is True
+    assert (saved.refresh_token_hash, saved.refresh_token_expires_at) == ("", None)
+    assert saved.updated_at > account.updated_at
+    other_saved = await Account.get(id=other.id)
+    assert (other_saved.password_hash, other_saved.refresh_token_hash) == (
+        other.password_hash,
+        "b" * 64,
+    )
