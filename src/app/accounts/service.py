@@ -6,7 +6,11 @@ from typing import Any
 from tortoise.exceptions import IntegrityError
 from tortoise.transactions import in_transaction
 
-from app.accounts.exceptions import AccountEmailDuplicatedError, AccountNotFoundError
+from app.accounts.exceptions import (
+    AccountEmailDuplicatedError,
+    AccountNotFoundError,
+    OwnAccountChangeNotAllowedError,
+)
 from app.accounts.repository import AccountRepository
 from app.accounts.schemas import (
     AccountCenter,
@@ -17,6 +21,8 @@ from app.accounts.schemas import (
     AccountListQuery,
     AccountLoginRecord,
     AccountResponse,
+    AccountStatusUpdateRequest,
+    AccountUpdateRequest,
     LoginAccount,
     LoginCheck,
     LoginCheckOutcome,
@@ -116,6 +122,78 @@ class AccountService:
             # 먼저 조회해서 확인하면 동시에 들어온 두 요청이 모두 통과할 수 있다.
             raise AccountEmailDuplicatedError() from error
         return _to_detail_response(account)
+
+    async def update_account(
+        self,
+        account_id: int,
+        request: AccountUpdateRequest,
+        account: CurrentAccount,
+        client: ClientInfo,
+    ) -> AccountDetailResponse:
+        """계정 관리자가 계정을 고친다. 모든 칸을 받아 바뀐 칸만 저장한다."""
+        return await self._update_account(
+            account_id, request.model_dump(by_alias=False), account, client
+        )
+
+    async def update_account_status(
+        self,
+        account_id: int,
+        request: AccountStatusUpdateRequest,
+        account: CurrentAccount,
+        client: ClientInfo,
+    ) -> AccountDetailResponse:
+        """계정 관리자가 사용 여부만 바꾼다 (목록의 토글). 규칙은 고치기와 같다."""
+        return await self._update_account(
+            account_id, {"is_active": request.is_active}, account, client
+        )
+
+    async def _update_account(
+        self,
+        account_id: int,
+        values: dict[str, Any],
+        account: CurrentAccount,
+        client: ClientInfo,
+    ) -> AccountDetailResponse:
+        """values 가운데 지금 값과 다른 칸만 저장하고 감사 기록에 이전·새 값을 남긴다.
+
+        바뀐 칸이 없으면 저장도 기록도 하지 않는다. 사용을 끄면 그 계정의 로그인을 바로 끝낸다.
+
+        - 없는 계정: AccountNotFoundError (404)
+        - 내 계정의 롤·계정 관리 권한·사용 여부를 바꿈: OwnAccountChangeNotAllowedError (422)
+        - 새로 고른 센터가 없음: CheckupCenterNotFoundError (404)
+        - 새로 고른 센터가 운영하지 않음: CenterNotOperatingError (422)
+        """
+        async with in_transaction():
+            target = await self.repository.get_account(account_id)
+            if target is None:
+                raise AccountNotFoundError()
+            changes = {
+                name: value for name, value in values.items() if getattr(target, name) != value
+            }
+            if target.id == account.id and changes.keys() & _OWN_LOCKED_FIELDS:
+                raise OwnAccountChangeNotAllowedError()
+            # 센터를 바꿀 때만 운영 여부를 본다.
+            # 이미 소속된 센터가 운영을 멈춰도 이름 같은 다른 칸은 고칠 수 있다.
+            if changes.get("center_id") is not None:
+                await self.center_service.ensure_center_operating(changes["center_id"])
+            if changes:
+                before_value = {name: getattr(target, name) for name in changes}
+                await self.repository.update_account(target, changes)
+                if changes.get("is_active") is False:
+                    await self.repository.clear_refresh_token(target.id)
+                await self.audit_service.record(
+                    AuditEntry(
+                        action=AuditAction.ACCOUNT_UPDATED,
+                        actor=account_actor(account),
+                        target_type=AuditTargetType.ACCOUNT,
+                        target_id=str(target.id),
+                        before_value=before_value,
+                        after_value=changes,
+                        ip_address=client.ip_address,
+                        user_agent=client.user_agent,
+                    )
+                )
+        return await self.get_account_detail(account_id)
 
     async def get_account_id_by_email(self, email: str) -> int | None:
         """이메일로 계정 번호만 찾는다. 없으면 None.
@@ -316,6 +394,11 @@ class AccountService:
         if account is None:
             raise AccountNotFoundError()
         return _to_response(account)
+
+
+# 내 계정에서 바꿀 수 없는 칸. 스스로 권한을 잃거나 넓히지 못하게 한다.
+# 이름·전화번호는 내 계정도 고칠 수 있다.
+_OWN_LOCKED_FIELDS = frozenset({"account_role", "is_account_manager", "is_active"})
 
 
 def _to_center(account: Account) -> AccountCenter | None:

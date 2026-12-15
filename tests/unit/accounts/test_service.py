@@ -13,13 +13,19 @@ from pydantic import ValidationError
 from pytest_mock import MockerFixture
 from tortoise.exceptions import IntegrityError
 
-from app.accounts.exceptions import AccountEmailDuplicatedError, AccountNotFoundError
+from app.accounts.exceptions import (
+    AccountEmailDuplicatedError,
+    AccountNotFoundError,
+    OwnAccountChangeNotAllowedError,
+)
 from app.accounts.repository import AccountRepository
 from app.accounts.schemas import (
     AccountCreateData,
     AccountCreateRequest,
     AccountListQuery,
     AccountLoginRecord,
+    AccountStatusUpdateRequest,
+    AccountUpdateRequest,
     LoginCheck,
     LoginCheckOutcome,
     PasswordChangeCheck,
@@ -1012,3 +1018,271 @@ async def test_create_account_center_check_fails_saves_nothing(
 
     repository.create_account.assert_not_awaited()
     audit_service.record.assert_not_awaited()
+
+
+def _update_request(**fields: object) -> AccountUpdateRequest:
+    return AccountUpdateRequest.model_validate(
+        {
+            "name": "김담당",
+            "phone_number": "",
+            "account_role": AccountRole.USER,
+            "center_id": 7,
+            "is_account_manager": False,
+            "is_active": True,
+            **fields,
+        },
+        by_name=True,
+    )
+
+
+def _target(
+    *,
+    account_role: AccountRole = AccountRole.USER,
+    center_id: int | None = 7,
+    is_account_manager: bool = False,
+    is_active: bool = True,
+) -> Account:
+    """고칠 계정 (번호 5, 이름 김담당). 소속 센터를 함께 조회한 상태다."""
+    return build_account(
+        id=5,
+        name="김담당",
+        account_role=account_role,
+        center=build_checkup_center(id=center_id) if center_id is not None else None,
+        is_account_manager=is_account_manager,
+        is_active=is_active,
+    )
+
+
+async def test_update_account_changed_fields_saves_and_records_only_those(
+    service: AccountService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    target = _target()
+    repository.get_account.return_value = target
+
+    await service.update_account(
+        5, _update_request(name="김새이름", phone_number="010-1"), _MANAGER, _CLIENT
+    )
+
+    repository.update_account.assert_awaited_once_with(
+        target, {"name": "김새이름", "phone_number": "010-1"}
+    )
+    audit_service.record.assert_awaited_once_with(
+        AuditEntry(
+            action=AuditAction.ACCOUNT_UPDATED,
+            actor=account_actor(_MANAGER),
+            target_type=AuditTargetType.ACCOUNT,
+            target_id="5",
+            before_value={"name": "김담당", "phone_number": ""},
+            after_value={"name": "김새이름", "phone_number": "010-1"},
+            ip_address="198.51.100.9",
+            user_agent="Chrome/1",
+        )
+    )
+    repository.clear_refresh_token.assert_not_awaited()
+
+
+async def test_update_account_nothing_changed_saves_and_records_nothing(
+    service: AccountService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.get_account.return_value = _target()
+
+    response = await service.update_account(5, _update_request(), _MANAGER, _CLIENT)
+
+    assert response.id == 5
+    repository.update_account.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+async def test_update_account_unknown_id_raises_not_found(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = None
+
+    with pytest.raises(AccountNotFoundError):
+        await service.update_account(5, _update_request(), _MANAGER, _CLIENT)
+
+
+async def test_update_account_turn_off_active_clears_refresh_token(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = _target()
+
+    await service.update_account(5, _update_request(is_active=False), _MANAGER, _CLIENT)
+
+    repository.clear_refresh_token.assert_awaited_once_with(5)
+
+
+async def test_update_account_turn_on_active_keeps_refresh_token(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = _target(is_active=False)
+
+    await service.update_account(5, _update_request(is_active=True), _MANAGER, _CLIENT)
+
+    repository.clear_refresh_token.assert_not_awaited()
+
+
+async def test_update_account_new_center_checks_center_operating(
+    service: AccountService, repository: AsyncMock, center_service: AsyncMock
+) -> None:
+    repository.get_account.return_value = _target()
+
+    await service.update_account(5, _update_request(center_id=8), _MANAGER, _CLIENT)
+
+    center_service.ensure_center_operating.assert_awaited_once_with(8)
+
+
+async def test_update_account_same_center_skips_center_check(
+    service: AccountService, repository: AsyncMock, center_service: AsyncMock
+) -> None:
+    repository.get_account.return_value = _target()
+
+    await service.update_account(5, _update_request(name="김새이름"), _MANAGER, _CLIENT)
+
+    center_service.ensure_center_operating.assert_not_awaited()
+
+
+async def test_update_account_to_admin_skips_center_check(
+    service: AccountService, repository: AsyncMock, center_service: AsyncMock
+) -> None:
+    target = _target()
+    repository.get_account.return_value = target
+
+    await service.update_account(
+        5, _update_request(account_role=AccountRole.ADMIN, center_id=None), _MANAGER, _CLIENT
+    )
+
+    center_service.ensure_center_operating.assert_not_awaited()
+    repository.update_account.assert_awaited_once_with(
+        target, {"account_role": AccountRole.ADMIN, "center_id": None}
+    )
+
+
+async def test_update_account_new_center_fails_saves_nothing(
+    service: AccountService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    center_service: AsyncMock,
+) -> None:
+    repository.get_account.return_value = _target()
+    center_service.ensure_center_operating.side_effect = CenterNotOperatingError()
+
+    with pytest.raises(CenterNotOperatingError):
+        await service.update_account(5, _update_request(center_id=8), _MANAGER, _CLIENT)
+
+    repository.update_account.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+_SELF = CurrentAccount(
+    id=5,
+    user_key="self-key",
+    name="홍관리",
+    account_role=AccountRole.ADMIN,
+    center_id=None,
+    is_account_manager=True,
+    is_password_change_required=False,
+)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"account_role": AccountRole.USER, "center_id": 7, "is_account_manager": False},
+        {"is_account_manager": False},
+        {"is_active": False},
+    ],
+)
+async def test_update_account_own_locked_field_raises_not_allowed(
+    service: AccountService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    fields: dict[str, object],
+) -> None:
+    repository.get_account.return_value = _target(
+        account_role=AccountRole.ADMIN, center_id=None, is_account_manager=True
+    )
+    request = _update_request(
+        **(
+            {"account_role": AccountRole.ADMIN, "center_id": None, "is_account_manager": True}
+            | fields
+        )
+    )
+
+    with pytest.raises(OwnAccountChangeNotAllowedError):
+        await service.update_account(5, request, _SELF, _CLIENT)
+
+    repository.update_account.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+async def test_update_account_own_name_saves(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    target = _target(account_role=AccountRole.ADMIN, center_id=None, is_account_manager=True)
+    repository.get_account.return_value = target
+    request = _update_request(
+        name="김새이름", account_role=AccountRole.ADMIN, center_id=None, is_account_manager=True
+    )
+
+    await service.update_account(5, request, _SELF, _CLIENT)
+
+    repository.update_account.assert_awaited_once_with(target, {"name": "김새이름"})
+
+
+async def test_update_account_status_saves_only_active(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    target = _target()
+    repository.get_account.return_value = target
+
+    await service.update_account_status(
+        5,
+        AccountStatusUpdateRequest.model_validate({"is_active": False}, by_name=True),
+        _MANAGER,
+        _CLIENT,
+    )
+
+    repository.update_account.assert_awaited_once_with(target, {"is_active": False})
+    repository.clear_refresh_token.assert_awaited_once_with(5)
+
+
+async def test_update_account_status_own_account_raises_not_allowed(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = _target(account_role=AccountRole.ADMIN, center_id=None)
+
+    with pytest.raises(OwnAccountChangeNotAllowedError):
+        await service.update_account_status(
+            5,
+            AccountStatusUpdateRequest.model_validate({"is_active": False}, by_name=True),
+            _SELF,
+            _CLIENT,
+        )
+
+
+async def test_update_account_own_role_only_raises_not_allowed(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = _target(account_role=AccountRole.ADMIN, center_id=None)
+
+    with pytest.raises(OwnAccountChangeNotAllowedError):
+        await service.update_account(5, _update_request(), _SELF, _CLIENT)
+
+    repository.update_account.assert_not_awaited()
+
+
+async def test_update_account_status_turn_on_saves_active(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    target = _target(is_active=False)
+    repository.get_account.return_value = target
+
+    await service.update_account_status(
+        5,
+        AccountStatusUpdateRequest.model_validate({"is_active": True}, by_name=True),
+        _MANAGER,
+        _CLIENT,
+    )
+
+    repository.update_account.assert_awaited_once_with(target, {"is_active": True})

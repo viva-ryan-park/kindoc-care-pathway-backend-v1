@@ -28,6 +28,9 @@ class AuditAction(StrEnum):
     # 이름에 token 을 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
     REFRESH_FAILED = "REFRESH_FAILED"
     ACCOUNT_CREATED = "ACCOUNT_CREATED"
+    # 계정 관리자가 계정을 고쳤다 (사용 여부만 바꾼 것도). before_value·after_value 에 바뀐 칸만.
+    # 바뀐 칸이 없으면 남기지 않는다.
+    ACCOUNT_UPDATED = "ACCOUNT_UPDATED"
     # 본인이 비밀번호를 바꿨다. 실패는 CREDENTIAL_CHANGE_FAILED.
     # 이름에 password 를 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
     CREDENTIAL_CHANGED = "CREDENTIAL_CHANGED"

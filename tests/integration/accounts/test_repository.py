@@ -501,3 +501,25 @@ async def test_find_accounts_paged_access_service_filter_returns_that_service(
     page = await repository.find_accounts_paged(_list_query(), access_service=AccessService.PATHWAY)
 
     assert [account.id for account in page.items] == [pathway.id]
+
+
+async def test_update_account_changes_saves_only_those_fields(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account(
+        email="kim@kindoc.care",
+        refresh_token_hash="a" * 64,
+        refresh_token_expires_at=datetime(2026, 12, 31, tzinfo=UTC),
+    )
+    other = await create_account(email="lee@kindoc.care")
+    loaded = await Account.get(id=account.id)
+    # 읽어 둔 뒤 다른 곳(로그인)이 리프레시 토큰을 바꿨다.
+    await Account.filter(id=account.id).update(refresh_token_hash="b" * 64)
+
+    await repository.update_account(loaded, {"name": "김새이름", "is_active": False})
+
+    saved = await Account.get(id=account.id)
+    assert (saved.name, saved.is_active) == ("김새이름", False)
+    assert saved.refresh_token_hash == "b" * 64
+    assert saved.updated_at > account.updated_at
+    assert (await Account.get(id=other.id)).name == "홍길동"

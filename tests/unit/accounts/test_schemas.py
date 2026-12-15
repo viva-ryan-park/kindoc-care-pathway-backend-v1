@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.accounts.schemas import AccountCreateRequest, AccountListQuery
+from app.accounts.schemas import AccountCreateRequest, AccountListQuery, AccountUpdateRequest
 from app.enums.accounts import AccountRole
 from tests.factories.accounts import PASSWORD
 
@@ -78,3 +78,44 @@ def test_account_create_request_fields_not_fit_role_raises_validation_error(
 ) -> None:
     with pytest.raises(ValidationError):
         _role_request(**fields)
+
+
+def _update_request(**fields: object) -> AccountUpdateRequest:
+    return AccountUpdateRequest.model_validate(
+        {
+            "name": "홍길동",
+            "phone_number": "",
+            "account_role": AccountRole.ADMIN,
+            "center_id": None,
+            "is_account_manager": False,
+            "is_active": True,
+            **fields,
+        },
+        by_name=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"account_role": AccountRole.USER, "center_id": None},
+        {"account_role": AccountRole.ADMIN, "center_id": 7},
+        {"account_role": AccountRole.USER, "center_id": 7, "is_account_manager": True},
+    ],
+)
+def test_account_update_request_fields_not_fit_role_raises_validation_error(
+    fields: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        _update_request(**fields)
+
+
+@pytest.mark.parametrize(
+    "name", ["name", "phone_number", "account_role", "center_id", "is_account_manager", "is_active"]
+)
+def test_account_update_request_missing_field_raises_validation_error(name: str) -> None:
+    fields = _update_request().model_dump(by_alias=False)
+    del fields[name]
+
+    with pytest.raises(ValidationError):
+        AccountUpdateRequest.model_validate(fields, by_name=True)

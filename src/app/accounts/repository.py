@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Any
 
 from fastapi_pagination import Page
 from tortoise.expressions import Q
@@ -70,6 +71,13 @@ class AccountRepository:
     async def get_account(self, account_id: int) -> Account | None:
         # 응답에 소속 센터가 들어가므로 함께 가져온다.
         return await Account.get_or_none(id=account_id).select_related("center")
+
+    async def update_account(self, account: Account, changes: dict[str, Any]) -> None:
+        """changes: 바꿀 DB 칸 이름과 새 값.
+
+        그 칸만 저장한다. 리프레시 토큰 같은 다른 칸을 읽어 둔 값으로 덮지 않는다.
+        """
+        await account.update_from_dict(changes).save(update_fields=[*changes, "updated_at"])
 
     async def get_account_by_user_key(self, user_key: str) -> Account | None:
         return await Account.get_or_none(user_key=user_key)

@@ -9,6 +9,8 @@ from app.accounts.schemas import (
     AccountListItem,
     AccountListQuery,
     AccountResponse,
+    AccountStatusUpdateRequest,
+    AccountUpdateRequest,
 )
 from app.accounts.service import AccountService
 from app.auth.dependencies import (
@@ -98,3 +100,55 @@ async def create_account(
     - 422 CENTER_NOT_OPERATING: 운영하지 않는 센터
     """
     return ok(await service.create_managed_account(request, current_account, client))
+
+
+@router.put(
+    "/{accountId}",
+    response_model=ApiResponse[AccountDetailResponse],
+    status_code=status.HTTP_200_OK,
+    summary="계정 고치기",
+)
+async def update_account(
+    account_id: Annotated[int, Path(alias="accountId", description="계정 번호")],
+    request: AccountUpdateRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_manager)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[AccountService, Depends(get_account_service)],
+) -> ApiResponse[AccountDetailResponse]:
+    """계정 관리자만 쓴다. 모든 칸을 보내고 바뀐 칸만 저장한다. 응답은 계정 상세와 같다.
+
+    이메일·비밀번호는 바꾸지 않는다. 사용을 끄면 그 계정의 로그인이 바로 끝난다.
+
+    - 400 VALIDATION_ERROR: 형식이 틀림, 빠진 칸, 이메일·비밀번호를 보냄,
+      롤에 맞지 않는 센터·계정 관리 권한
+    - 403 ACCOUNT_MANAGER_REQUIRED: 계정 관리 권한이 없음 (병원 담당자는 ADMIN_REQUIRED)
+    - 404 ACCOUNT_NOT_FOUND: 없는 계정
+    - 404 CENTER_NOT_FOUND: 새로 고른 센터가 없음
+    - 422 CENTER_NOT_OPERATING: 새로 고른 센터가 운영하지 않음
+    - 422 OWN_ACCOUNT_CHANGE_NOT_ALLOWED: 내 계정의 롤·계정 관리 권한·사용 여부를 바꿈
+    """
+    return ok(await service.update_account(account_id, request, current_account, client))
+
+
+@router.put(
+    "/{accountId}/status",
+    response_model=ApiResponse[AccountDetailResponse],
+    status_code=status.HTTP_200_OK,
+    summary="계정 사용 여부 바꾸기",
+)
+async def update_account_status(
+    account_id: Annotated[int, Path(alias="accountId", description="계정 번호")],
+    request: AccountStatusUpdateRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_manager)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[AccountService, Depends(get_account_service)],
+) -> ApiResponse[AccountDetailResponse]:
+    """목록의 사용 여부 토글. 계정 관리자만 쓴다. 응답은 계정 상세와 같다.
+
+    사용을 끄면 그 계정의 로그인이 바로 끝난다.
+
+    - 403 ACCOUNT_MANAGER_REQUIRED: 계정 관리 권한이 없음 (병원 담당자는 ADMIN_REQUIRED)
+    - 404 ACCOUNT_NOT_FOUND: 없는 계정
+    - 422 OWN_ACCOUNT_CHANGE_NOT_ALLOWED: 내 계정의 사용 여부를 바꿈
+    """
+    return ok(await service.update_account_status(account_id, request, current_account, client))

@@ -51,6 +51,30 @@ class AccountCreateRequest(RequestSchema):
         return self
 
 
+class AccountUpdateRequest(RequestSchema):
+    """계정 고치기. 모든 칸을 보낸다. 이메일·비밀번호는 여기서 바꾸지 않는다."""
+
+    name: str = Field(max_length=_NAME_MAX_LENGTH, description="이름")
+    phone_number: str = Field(
+        max_length=_PHONE_NUMBER_MAX_LENGTH, description="전화번호. 없으면 빈 문자열"
+    )
+    account_role: AccountRole = Field(description="계정 롤")
+    center_id: int | None = Field(
+        description="소속 센터 번호. 병원 담당자는 꼭 넣고, 관리자는 null"
+    )
+    is_account_manager: bool = Field(description="계정 관리 권한. 관리자만 참으로 할 수 있다")
+    is_active: bool = Field(description="사용 여부")
+
+    @model_validator(mode="after")
+    def _check_role_fields(self) -> Self:
+        _check_role_fields(self.account_role, self.center_id, self.is_account_manager)
+        return self
+
+
+class AccountStatusUpdateRequest(RequestSchema):
+    is_active: bool = Field(description="사용 여부")
+
+
 def _check_role_fields(
     account_role: AccountRole, center_id: int | None, is_account_manager: bool
 ) -> None:

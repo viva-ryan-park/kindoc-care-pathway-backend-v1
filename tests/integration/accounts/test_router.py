@@ -505,3 +505,241 @@ async def test_create_account_invalid_body_returns_400(
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
     assert not await Account.exists(email="kim@kindoc.care")
+
+
+def _update_body(**fields: object) -> dict[str, object]:
+    return {
+        "name": "김담당",
+        "phoneNumber": "",
+        "accountRole": "ADMIN",
+        "centerId": None,
+        "isAccountManager": False,
+        "isActive": True,
+        **fields,
+    }
+
+
+async def test_update_account_manager_returns_200_with_detail(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    target = await create_account(email="kim@kindoc.care")
+    center = await create_checkup_center(code="H00007", name_kor="KMI 강남")
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/{target.id}",
+        headers=headers,
+        json=_update_body(
+            name="김새이름", phoneNumber="010-1", accountRole="USER", centerId=center.id
+        ),
+    )
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert (data["id"], data["name"], data["phoneNumber"]) == (target.id, "김새이름", "010-1")
+    assert data["accountRole"] == "USER"
+    assert data["center"] == {"id": center.id, "name": "KMI 강남", "code": "H00007"}
+    saved = await Account.get(id=target.id)
+    assert (saved.name, saved.account_role, saved.center_id) == (
+        "김새이름",
+        AccountRole.USER,
+        center.id,
+    )
+    assert saved.email == "kim@kindoc.care"
+
+
+async def test_update_account_manager_records_changed_fields(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    manager = await Account.get(email="admin@kindoc.care")
+    target = await create_account(email="kim@kindoc.care")
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/{target.id}",
+        headers=headers | {"X-Forwarded-For": "198.51.100.9", "User-Agent": "Chrome/1"},
+        json=_update_body(isAccountManager=True),
+    )
+
+    assert response.status_code == 200
+    [log] = await AuditLog.filter(action=AuditAction.ACCOUNT_UPDATED)
+    assert (log.actor_account_id, log.target_id) == (manager.id, str(target.id))
+    assert (log.ip_address, log.user_agent) == ("198.51.100.9", "Chrome/1")
+    assert (log.before_value, log.after_value) == (
+        {"name": "홍길동", "is_account_manager": False},
+        {"name": "김담당", "is_account_manager": True},
+    )
+
+
+async def test_update_account_turn_off_active_ends_that_login(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    await create_account(email="kim@kindoc.care")
+    target_token = await _login(client, "kim@kindoc.care")
+    target = await Account.get(email="kim@kindoc.care")
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/{target.id}", headers=headers, json=_update_body(isActive=False)
+    )
+
+    assert response.status_code == 200
+    saved = await Account.get(id=target.id)
+    assert (saved.is_active, saved.refresh_token_hash) == (False, "")
+    me = await client.get(_ME_URL, headers=_bearer(target_token))
+    assert me.status_code == 401
+
+
+async def test_update_account_own_role_returns_422(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    manager = await Account.get(email="admin@kindoc.care")
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/{manager.id}",
+        headers=headers,
+        json=_update_body(isAccountManager=False, name="홍길동"),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "OWN_ACCOUNT_CHANGE_NOT_ALLOWED"
+    assert (await Account.get(id=manager.id)).is_account_manager is True
+
+
+async def test_update_account_own_name_returns_200(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    manager = await Account.get(email="admin@kindoc.care")
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/{manager.id}",
+        headers=headers,
+        json=_update_body(name="홍새이름", isAccountManager=True),
+    )
+
+    assert response.status_code == 200
+    assert (await Account.get(id=manager.id)).name == "홍새이름"
+
+
+async def test_update_account_unknown_id_returns_404(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+
+    response = await client.put(f"{_ACCOUNTS_URL}/999999", headers=headers, json=_update_body())
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "ACCOUNT_NOT_FOUND"
+
+
+async def test_update_account_not_operating_new_center_returns_422(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    target = await create_account(email="kim@kindoc.care")
+    center = await create_checkup_center(is_operation=False)
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/{target.id}",
+        headers=headers,
+        json=_update_body(accountRole="USER", centerId=center.id),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "CENTER_NOT_OPERATING"
+    assert (await Account.get(id=target.id)).account_role == AccountRole.ADMIN
+
+
+async def test_update_account_without_manager_permission_returns_403(
+    client: AsyncClient,
+) -> None:
+    await create_account(email="admin@kindoc.care", is_account_manager=False)
+    target = await create_account(email="kim@kindoc.care")
+    access_token = await _login(client, "admin@kindoc.care")
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/{target.id}", headers=_bearer(access_token), json=_update_body()
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ACCOUNT_MANAGER_REQUIRED"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"email": "new@kindoc.care"},
+        {"password": _NEW_PASSWORD},
+        {"accountRole": "USER"},
+        {"centerId": 1},
+        {"is_active": True},
+    ],
+)
+async def test_update_account_invalid_body_returns_400(
+    client: AsyncClient, fields: dict[str, object]
+) -> None:
+    headers = await _manager_headers(client)
+    target = await create_account(email="kim@kindoc.care")
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/{target.id}", headers=headers, json=_update_body(**fields)
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_update_account_missing_field_returns_400(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    target = await create_account(email="kim@kindoc.care")
+    body = _update_body()
+    del body["isActive"]
+
+    response = await client.put(f"{_ACCOUNTS_URL}/{target.id}", headers=headers, json=body)
+
+    assert response.status_code == 400
+    assert [item["location"] for item in response.json()["error"]["details"]] == [
+        ["body", "isActive"]
+    ]
+
+
+async def test_update_account_status_manager_turns_off_and_ends_login(
+    client: AsyncClient,
+) -> None:
+    headers = await _manager_headers(client)
+    target = await create_account(email="kim@kindoc.care", refresh_token_hash="a" * 64)
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/{target.id}/status", headers=headers, json={"isActive": False}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["isActive"] is False
+    saved = await Account.get(id=target.id)
+    assert (saved.is_active, saved.refresh_token_hash) == (False, "")
+    [log] = await AuditLog.filter(action=AuditAction.ACCOUNT_UPDATED)
+    assert (log.before_value, log.after_value) == ({"is_active": True}, {"is_active": False})
+
+
+async def test_update_account_status_own_account_returns_422(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    manager = await Account.get(email="admin@kindoc.care")
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/{manager.id}/status", headers=headers, json={"isActive": False}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "OWN_ACCOUNT_CHANGE_NOT_ALLOWED"
+
+
+async def test_update_account_status_hospital_account_returns_403(client: AsyncClient) -> None:
+    center = await create_checkup_center()
+    user = await create_account(
+        email="lee@kindoc.care", account_role=AccountRole.USER, center_id=center.id
+    )
+    access_token = await _login(client, "lee@kindoc.care")
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/{user.id}/status",
+        headers=_bearer(access_token),
+        json={"isActive": False},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ADMIN_REQUIRED"
+
+
+async def test_update_account_status_no_token_returns_401(client: AsyncClient) -> None:
+    response = await client.put(f"{_ACCOUNTS_URL}/1/status", json={"isActive": False})
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHENTICATED"
