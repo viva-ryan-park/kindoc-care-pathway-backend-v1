@@ -31,8 +31,8 @@ class CenterGroup(Model, BaseMixin):
     같은 병원대분류의 센터는 병원 담당자가 볼 수 있는 범위가 같다.
     """
 
-    # 기존과 같이 고유 제약을 두지 않는다.
-    group_name = fields.CharField(max_length=100, description="병원대분류 이름")
+    # 기존과 달리 고유 제약을 둔다. 이름으로 찾으므로 같은 이름이 둘이면 어느 것인지 정할 수 없다.
+    group_name = fields.CharField(max_length=100, unique=True, description="병원대분류 이름")
 
     class Meta:
         table = "center_groups"

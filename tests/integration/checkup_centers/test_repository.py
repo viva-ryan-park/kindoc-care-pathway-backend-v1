@@ -22,6 +22,21 @@ async def test_create_center_duplicated_code_raises_integrity_error() -> None:
         await create_checkup_center(code="H00001")
 
 
+async def test_create_group_duplicated_name_raises_integrity_error() -> None:
+    await create_center_group(group_name="KMI")
+
+    with pytest.raises(IntegrityError):
+        await create_center_group(group_name="KMI")
+
+
+async def test_create_group_name_differs_only_in_case_raises_integrity_error() -> None:
+    # MySQL 기본 비교 규칙은 대소문자를 가리지 않아 같은 이름으로 본다.
+    await create_center_group(group_name="KMI")
+
+    with pytest.raises(IntegrityError):
+        await create_center_group(group_name="kmi")
+
+
 async def test_delete_group_with_center_raises_integrity_error() -> None:
     # 센터가 붙어 있는 병원대분류는 지울 수 없다 (RESTRICT).
     group = await create_center_group()

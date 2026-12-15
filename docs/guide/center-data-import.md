@@ -36,12 +36,58 @@ mysql <Pathway DB 이름> < hospital_categories.sql
 
 칸이 기존과 같으므로 데이터만 뽑아 그대로 넣는다.
 
+Pathway 의 `group_name` 은 고유하다 (대소문자만 다른 이름도 같은 이름). 먼저 기존 데이터에 같은 이름이 있는지 본다.
+
+```sql
+-- 기존 DB
+SELECT group_name COLLATE utf8mb4_0900_ai_ci AS group_name,
+       COUNT(*) AS group_count,
+       GROUP_CONCAT(id ORDER BY id) AS group_ids
+FROM center_groups
+GROUP BY group_name COLLATE utf8mb4_0900_ai_ci
+HAVING COUNT(*) > 1;
+```
+
+결과가 없으면 아래처럼 그대로 넣는다.
+
 ```bash
 # 기존 DB
 mysqldump --no-create-info --complete-insert --skip-triggers <기존 DB 이름> center_groups > center_groups.sql
 # Pathway DB
 mysql <Pathway DB 이름> < center_groups.sql
 ```
+
+결과가 있으면 같은 이름 가운데 번호가 가장 작은 행만 넣고 나머지는 건너뛴다.
+건너뛴 병원대분류를 쓰던 센터는 3 단계에서 같은 이름의 넣은 행에 연결한다.
+
+1. 기존 데이터를 임시 테이블 `legacy_center_groups` 에 받는다.
+
+   ```bash
+   # 기존 DB
+   mysqldump --complete-insert --skip-triggers <기존 DB 이름> center_groups > center_groups_full.sql
+   ```
+
+   `center_groups_full.sql` 안의 테이블 이름 `center_groups` 를 모두 `legacy_center_groups` 로 바꾼 뒤 넣는다.
+
+   ```bash
+   # Pathway DB
+   mysql <Pathway DB 이름> < center_groups_full.sql
+   ```
+
+2. 이름마다 번호가 가장 작은 행만 넣는다.
+
+   ```sql
+   -- Pathway DB
+   INSERT INTO center_groups (id, created_at, updated_at, group_name)
+   SELECT g.id, g.created_at, g.updated_at, g.group_name
+   FROM legacy_center_groups g
+   WHERE g.id = (
+       SELECT MIN(x.id) FROM legacy_center_groups x
+       WHERE x.group_name COLLATE utf8mb4_0900_ai_ci = g.group_name COLLATE utf8mb4_0900_ai_ci
+   );
+   ```
+
+3. 임시 테이블은 3 단계에서 쓰므로 지우지 않는다.
 
 ## 3. 센터 (`checkup_centers`)
 
@@ -74,12 +120,31 @@ FROM legacy_checkup_centers;
 DROP TABLE legacy_checkup_centers;
 ```
 
+2 단계에서 같은 이름을 건너뛰었으면 위 SQL 대신 아래를 실행한다.
+
+```sql
+-- Pathway DB
+INSERT INTO checkup_centers
+    (id, created_at, updated_at, code, name_kor, group_id, hospital_category_id,
+     tel, address_full, is_operation)
+SELECT c.id, c.created_at, c.updated_at, c.code, c.name_kor,
+       (SELECT MIN(x.id) FROM legacy_center_groups x JOIN legacy_center_groups g
+            ON x.group_name COLLATE utf8mb4_0900_ai_ci = g.group_name COLLATE utf8mb4_0900_ai_ci
+        WHERE g.id = c.group_id),
+       c.hospital_category_id, c.tel, c.address_full, c.is_operation
+FROM legacy_checkup_centers c;
+
+DROP TABLE legacy_checkup_centers;
+DROP TABLE legacy_center_groups;
+```
+
 `INSERT ... SELECT` 가 외래키 오류로 실패하면 1·2 단계에서 빠진 병원규모·병원대분류가 있는 것이다.
 빠진 값을 넣고 다시 실행한다.
 
 ## 4. 확인
 
 건수를 기존 DB 와 비교한다. 세 값이 모두 같아야 한다.
+2 단계에서 건너뛴 만큼 병원대분류 건수가 적다.
 
 ```sql
 -- 기존 DB 와 Pathway DB 에서 각각
