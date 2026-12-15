@@ -136,16 +136,18 @@ class AccountRepository:
         # (쿼리 update 는 updated_at 을 자동으로 바꾸지 않는다.)
         await Account.filter(id=account_id).update(inactivity_released_at=released_at)
 
-    async def reset_password(self, account_id: int, password_hash: str) -> None:
-        """관리자가 초기화한 비밀번호를 넣는다.
+    async def reset_password(
+        self, account_id: int, password_hash: str, *, is_password_change_required: bool
+    ) -> None:
+        """다른 사람이 정한 비밀번호를 넣는다 (관리자 초기화, 서버 명령).
 
-        다음 로그인 때 비밀번호를 바꾸게 하고, 리프레시 토큰을 비워 로그인을 끝낸다.
+        리프레시 토큰을 비워 로그인을 끝낸다.
         """
         # 쿼리 update 는 updated_at 을 자동으로 바꾸지 않는다. 사람이 한 계정 변경이라 바꾼다.
         await Account.filter(id=account_id).update(
             updated_at=datetime.now(UTC),
             password_hash=password_hash,
-            is_password_change_required=True,
+            is_password_change_required=is_password_change_required,
             refresh_token_hash="",
             refresh_token_expires_at=None,
         )

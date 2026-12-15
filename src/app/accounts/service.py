@@ -9,6 +9,8 @@ from tortoise.transactions import in_transaction
 from app.accounts.exceptions import (
     AccountEmailDuplicatedError,
     AccountNotFoundError,
+    AccountNotManagerError,
+    AccountPasswordReusedError,
     OwnAccountChangeNotAllowedError,
 )
 from app.accounts.repository import AccountRepository
@@ -32,7 +34,7 @@ from app.accounts.schemas import (
     PasswordUpdateData,
     SessionAccount,
 )
-from app.audit_logs.schemas import AuditActor, AuditEntry, account_actor
+from app.audit_logs.schemas import SYSTEM_ACTOR, AuditActor, AuditEntry, account_actor
 from app.audit_logs.service import AuditLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
@@ -41,7 +43,7 @@ from app.core.pagination import to_page_response
 from app.core.responses import PageResponse
 from app.db.models import Account
 from app.enums.accounts import AccessService
-from app.enums.audit_logs import AuditAction, AuditTargetType
+from app.enums.audit_logs import AuditAction, AuditReason, AuditTargetType
 from app.lib.passwords import hash_password, verify_password
 from app.login_locks.service import LoginLockService
 
@@ -403,7 +405,9 @@ class AccountService:
             # bcrypt 는 CPU 를 오래 쓰므로 다른 스레드에서 돌려 다른 요청을 막지 않는다.
             password_hash = await asyncio.to_thread(hash_password, request.password)
             await self._keep_previous_password(target.id, target.password_hash, history_count)
-            await self.repository.reset_password(target.id, password_hash)
+            await self.repository.reset_password(
+                target.id, password_hash, is_password_change_required=True
+            )
             await self.audit_service.record(
                 AuditEntry(
                     action=AuditAction.CREDENTIAL_RESET,
@@ -426,29 +430,89 @@ class AccountService:
 
         - 없는 계정: AccountNotFoundError (404)
         """
-        now = datetime.now(UTC)
         async with in_transaction():
             target = await self.repository.get_account(account_id)
             if target is None:
                 raise AccountNotFoundError()
-            locked_emails = await self.login_lock_service.find_locked_emails([target.email])
-            before_value = {
-                "is_locked": target.email.lower() in locked_emails,
-                "is_inactive": _is_inactive(target, now, self.settings.account_inactive_days),
-            }
-            await self.login_lock_service.release(target.email)
-            await self.repository.update_inactivity_released_at(target.id, now)
+            await self._unlock(target, account_actor(account), client=client)
+
+    async def restore_account_manager(
+        self, email: str, new_password: str, *, history_count: int
+    ) -> Account:
+        """서버 명령: 계정 관리자가 모두 잠겼을 때 비밀번호를 새로 넣고 잠금을 푼다.
+
+        계정 관리 권한이 있는 계정만 푼다. 사용 중지는 풀지 않는다.
+        서버 담당자가 직접 정한 비밀번호라 다음 로그인 때 바꾸게 하지 않고,
+        본인 변경과 같이 지금·최근 비밀번호는 쓸 수 없다.
+        그 계정의 지금 로그인은 끝난다. 감사 기록의 한 사람은 SYSTEM 이다.
+        새 비밀번호의 작성 규칙은 부르는 쪽이 먼저 본다.
+
+        - 없는 이메일: AccountNotFoundError
+        - 계정 관리 권한이 없음: AccountNotManagerError
+        - 지금 또는 최근 비밀번호와 같음: AccountPasswordReusedError
+        """
+        async with in_transaction():
+            target = await self.repository.get_account_by_email(email)
+            if target is None:
+                raise AccountNotFoundError()
+            if not target.is_account_manager:
+                raise AccountNotManagerError()
+            previous_hashes = await self.repository.find_password_history_hashes(
+                target.id, limit=history_count - 1
+            )
+            for recent_hash in [target.password_hash, *previous_hashes]:
+                # bcrypt 는 CPU 를 오래 쓰므로 다른 스레드에서 돌린다.
+                if await asyncio.to_thread(verify_password, new_password, recent_hash):
+                    raise AccountPasswordReusedError()
+            password_hash = await asyncio.to_thread(hash_password, new_password)
+            await self._keep_previous_password(target.id, target.password_hash, history_count)
+            await self.repository.reset_password(
+                target.id, password_hash, is_password_change_required=False
+            )
             await self.audit_service.record(
                 AuditEntry(
-                    action=AuditAction.LOGIN_UNLOCKED,
-                    actor=account_actor(account),
+                    action=AuditAction.CREDENTIAL_RESET,
+                    actor=SYSTEM_ACTOR,
                     target_type=AuditTargetType.ACCOUNT,
                     target_id=str(target.id),
-                    before_value=before_value,
-                    ip_address=client.ip_address,
-                    user_agent=client.user_agent,
+                    reason=AuditReason.SERVER_COMMAND,
                 )
             )
+            await self._unlock(target, SYSTEM_ACTOR, reason=AuditReason.SERVER_COMMAND)
+        return target
+
+    async def _unlock(
+        self,
+        target: Account,
+        actor: AuditActor,
+        *,
+        client: ClientInfo | None = None,
+        reason: str | None = None,
+    ) -> None:
+        """그 이메일의 잠금·실패를 지우고 미사용 기간을 지금부터 다시 센다. 기록을 남긴다.
+
+        부르는 쪽이 트랜잭션으로 감싼다.
+        """
+        now = datetime.now(UTC)
+        locked_emails = await self.login_lock_service.find_locked_emails([target.email])
+        before_value = {
+            "is_locked": target.email.lower() in locked_emails,
+            "is_inactive": _is_inactive(target, now, self.settings.account_inactive_days),
+        }
+        await self.login_lock_service.release(target.email)
+        await self.repository.update_inactivity_released_at(target.id, now)
+        await self.audit_service.record(
+            AuditEntry(
+                action=AuditAction.LOGIN_UNLOCKED,
+                actor=actor,
+                target_type=AuditTargetType.ACCOUNT,
+                target_id=str(target.id),
+                reason=reason,
+                before_value=before_value,
+                ip_address=client.ip_address if client else None,
+                user_agent=client.user_agent if client else None,
+            )
+        )
 
     async def _keep_previous_password(
         self, account_id: int, previous_hash: str, history_count: int

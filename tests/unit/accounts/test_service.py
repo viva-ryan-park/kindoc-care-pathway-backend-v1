@@ -16,6 +16,8 @@ from tortoise.exceptions import IntegrityError
 from app.accounts.exceptions import (
     AccountEmailDuplicatedError,
     AccountNotFoundError,
+    AccountNotManagerError,
+    AccountPasswordReusedError,
     OwnAccountChangeNotAllowedError,
 )
 from app.accounts.repository import AccountRepository
@@ -1330,6 +1332,7 @@ async def test_reset_password_keeps_previous_and_saves_new_hash(
     account_id, password_hash = repository.reset_password.await_args.args
     assert account_id == 5
     assert verify_password(_RESET_PASSWORD, password_hash)
+    assert repository.reset_password.await_args.kwargs == {"is_password_change_required": True}
 
 
 async def test_reset_password_history_count_one_keeps_no_history(
@@ -1476,3 +1479,101 @@ async def test_unlock_account_unknown_id_raises_not_found(
         await service.unlock_account(5, _MANAGER, _CLIENT)
 
     login_lock_service.release.assert_not_awaited()
+
+
+_NEW_PASSWORD = "Restore1!pass"  # pragma: allowlist secret (테스트 전용 값)
+
+
+def _manager_account() -> Account:
+    return build_account(id=5, email="Admin@kindoc.care", is_account_manager=True)
+
+
+async def test_restore_account_manager_saves_password_and_unlocks_as_system(
+    service: AccountService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    login_lock_service: AsyncMock,
+) -> None:
+    target = _manager_account()
+    repository.get_account_by_email.return_value = target
+    repository.find_password_history_hashes.return_value = []
+    login_lock_service.find_locked_emails.return_value = {"admin@kindoc.care"}
+
+    result = await service.restore_account_manager(
+        "admin@kindoc.care", _NEW_PASSWORD, history_count=3
+    )
+
+    assert result is target
+    repository.find_password_history_hashes.assert_awaited_once_with(5, limit=2)
+    repository.create_password_history.assert_awaited_once_with(5, target.password_hash)
+    account_id, password_hash = repository.reset_password.await_args.args
+    assert account_id == 5
+    assert verify_password(_NEW_PASSWORD, password_hash)
+    assert repository.reset_password.await_args.kwargs == {"is_password_change_required": False}
+    login_lock_service.release.assert_awaited_once_with("Admin@kindoc.care")
+    repository.update_inactivity_released_at.assert_awaited_once()
+    assert [call.args[0] for call in audit_service.record.await_args_list] == [
+        AuditEntry(
+            action=AuditAction.CREDENTIAL_RESET,
+            actor=SYSTEM_ACTOR,
+            target_type=AuditTargetType.ACCOUNT,
+            target_id="5",
+            reason=AuditReason.SERVER_COMMAND,
+        ),
+        AuditEntry(
+            action=AuditAction.LOGIN_UNLOCKED,
+            actor=SYSTEM_ACTOR,
+            target_type=AuditTargetType.ACCOUNT,
+            target_id="5",
+            reason=AuditReason.SERVER_COMMAND,
+            before_value={"is_locked": True, "is_inactive": False},
+        ),
+    ]
+
+
+async def test_restore_account_manager_unknown_email_raises_not_found(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_by_email.return_value = None
+
+    with pytest.raises(AccountNotFoundError):
+        await service.restore_account_manager("x@kindoc.care", _NEW_PASSWORD, history_count=3)
+
+
+async def test_restore_account_manager_not_manager_raises_not_manager(
+    service: AccountService, repository: AsyncMock, login_lock_service: AsyncMock
+) -> None:
+    repository.get_account_by_email.return_value = build_account(id=5, is_account_manager=False)
+
+    with pytest.raises(AccountNotManagerError):
+        await service.restore_account_manager("kim@kindoc.care", _NEW_PASSWORD, history_count=3)
+
+    repository.reset_password.assert_not_awaited()
+    login_lock_service.release.assert_not_awaited()
+
+
+async def test_restore_account_manager_current_password_raises_reused(
+    service: AccountService, repository: AsyncMock, login_lock_service: AsyncMock
+) -> None:
+    repository.get_account_by_email.return_value = _manager_account()
+    repository.find_password_history_hashes.return_value = []
+
+    with pytest.raises(AccountPasswordReusedError):
+        await service.restore_account_manager("admin@kindoc.care", PASSWORD, history_count=3)
+
+    repository.reset_password.assert_not_awaited()
+    login_lock_service.release.assert_not_awaited()
+
+
+async def test_restore_account_manager_recent_password_raises_reused(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account_by_email.return_value = _manager_account()
+    repository.find_password_history_hashes.return_value = [
+        bcrypt.hashpw(_NEW_PASSWORD.encode(), bcrypt.gensalt(rounds=4)).decode()
+    ]
+
+    with pytest.raises(AccountPasswordReusedError):
+        await service.restore_account_manager("admin@kindoc.care", _NEW_PASSWORD, history_count=3)
+
+    repository.reset_password.assert_not_awaited()

@@ -535,7 +535,7 @@ async def test_reset_password_requires_change_and_ends_login_of_that_account(
     )
     other = await create_account(email="lee@kindoc.care", refresh_token_hash="b" * 64)
 
-    await repository.reset_password(account.id, "new-hash")
+    await repository.reset_password(account.id, "new-hash", is_password_change_required=True)
 
     saved = await Account.get(id=account.id)
     assert saved.password_hash == "new-hash"  # pragma: allowlist secret (테스트 전용 값)
@@ -562,3 +562,13 @@ async def test_update_inactivity_released_at_saves_only_that_account_and_keeps_u
     assert saved.inactivity_released_at == released_at
     assert saved.updated_at == account.updated_at
     assert (await Account.get(id=other.id)).inactivity_released_at is None
+
+
+async def test_reset_password_without_change_required_saves_false(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account(email="kim@kindoc.care", is_password_change_required=True)
+
+    await repository.reset_password(account.id, "new-hash", is_password_change_required=False)
+
+    assert (await Account.get(id=account.id)).is_password_change_required is False

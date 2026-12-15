@@ -19,3 +19,20 @@ class OwnAccountChangeNotAllowedError(BusinessRuleError):
 
     code = "OWN_ACCOUNT_CHANGE_NOT_ALLOWED"
     message = "내 계정의 롤, 계정 관리 권한, 사용 여부, 비밀번호는 여기서 바꿀 수 없습니다."
+
+
+class AccountNotManagerError(BusinessRuleError):
+    """서버 명령으로 계정 관리 권한이 없는 계정을 풀려 했다."""
+
+    code = "ACCOUNT_NOT_MANAGER"
+    message = "계정 관리 권한이 있는 계정만 풀 수 있습니다."
+
+
+class AccountPasswordReusedError(BusinessRuleError):
+    """서버 명령의 새 비밀번호가 지금 또는 최근 비밀번호와 같다.
+
+    auth 의 비밀번호 변경과 같은 코드다.
+    """
+
+    code = "PASSWORD_REUSED"
+    message = "최근에 사용한 비밀번호는 쓸 수 없습니다."
