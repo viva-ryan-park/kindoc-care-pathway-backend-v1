@@ -1,0 +1,111 @@
+"""검사 분류·항목·해석 기준 테이블 제약 통합 테스트 (실제 MySQL)."""
+
+import pytest
+from tortoise.exceptions import IntegrityError, OperationalError
+
+from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup, SmallCheckupCriteria
+from app.enums.checkup_items import SmallCheckupValueType
+from tests.factories.checkup_items import (
+    create_large_checkup,
+    create_middle_checkup,
+    create_small_checkup,
+    create_small_checkup_criteria,
+)
+
+
+async def test_create_large_checkup_duplicated_code_raises_integrity_error() -> None:
+    await create_large_checkup(code="CA1")
+
+    with pytest.raises(IntegrityError):
+        await create_large_checkup(code="CA1")
+
+
+async def test_create_middle_checkup_duplicated_code_raises_integrity_error() -> None:
+    await create_middle_checkup(code="EX1")
+
+    with pytest.raises(IntegrityError):
+        await create_middle_checkup(code="EX1")
+
+
+async def test_create_small_checkup_duplicated_code_raises_integrity_error() -> None:
+    await create_small_checkup(code="CH1")
+
+    with pytest.raises(IntegrityError):
+        await create_small_checkup(code="CH1")
+
+
+async def test_delete_large_checkup_with_middle_checkup_raises_error() -> None:
+    middle = await create_middle_checkup()
+
+    with pytest.raises((IntegrityError, OperationalError)):
+        await LargeCheckup.filter(id=middle.large_checkup_id).delete()
+
+
+async def test_delete_middle_checkup_with_small_checkup_raises_error() -> None:
+    small = await create_small_checkup()
+
+    with pytest.raises((IntegrityError, OperationalError)):
+        await MiddleCheckup.filter(id=small.middle_checkup_id).delete()
+
+
+async def test_delete_small_checkup_deletes_criterias() -> None:
+    criteria = await create_small_checkup_criteria()
+
+    await SmallCheckup.filter(id=criteria.small_checkup_id).delete()
+
+    assert not await SmallCheckupCriteria.exists(id=criteria.id)
+
+
+async def test_create_small_checkup_defaults_match_legacy() -> None:
+    small = await create_small_checkup()
+
+    saved = await SmallCheckup.get(id=small.id)
+    assert saved.unit == ""
+    assert saved.is_result_use is True
+    assert saved.is_active is True
+    assert saved.state == 1
+    assert saved.is_normal_use is True
+    assert saved.is_warning_use is True
+    assert saved.value_type == SmallCheckupValueType.STRING
+    assert saved.gender is None
+    assert saved.evaluation_group is None
+
+
+async def test_create_small_checkup_is_evaluation_use_default_is_false() -> None:
+    middle = await create_middle_checkup()
+
+    small = await SmallCheckup.create(
+        code="CH1",
+        name="HDL 콜레스테롤",
+        large_checkup_id=middle.large_checkup_id,
+        middle_checkup=middle,
+        detail="",
+        precaution="",
+        method="",
+    )
+
+    saved = await SmallCheckup.get(id=small.id)
+    assert saved.is_evaluation_use is False
+
+
+async def test_create_small_checkup_criteria_defaults_match_legacy() -> None:
+    small = await create_small_checkup()
+
+    criteria = await SmallCheckupCriteria.create(small_checkup=small)
+
+    saved = await SmallCheckupCriteria.get(id=criteria.id)
+    assert saved.basic_graph_type == 0
+    assert saved.detail_graph_type == 5
+    assert saved.is_positive is None
+    assert saved.is_active is True
+    assert saved.male_min is None
+
+
+async def test_create_small_checkup_criteria_keeps_inactive_rows() -> None:
+    small = await create_small_checkup()
+    await create_small_checkup_criteria(small_checkup=small, is_active=False)
+    await create_small_checkup_criteria(small_checkup=small, is_active=True)
+
+    rows = await SmallCheckupCriteria.filter(small_checkup_id=small.id).order_by("id")
+
+    assert [row.is_active for row in rows] == [False, True]
