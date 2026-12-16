@@ -15,6 +15,9 @@ class CheckupCenterRepository:
             "hospital_category", "group"
         )
 
+    async def get_checkup_center_by_code(self, code: str) -> CheckupCenter | None:
+        return await CheckupCenter.get_or_none(code=code)
+
     async def find_checkup_centers_paged(
         self,
         page_query: PageQuery,

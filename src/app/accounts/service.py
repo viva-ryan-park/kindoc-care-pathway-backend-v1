@@ -89,12 +89,13 @@ class AccountService:
         actor 는 만든 사람이다 (서버 명령이면 SYSTEM_ACTOR, client 없음).
         is_password_change_required 는 기본값을 두지 않는다. 만드는 곳마다 정한다.
 
-        - 없는 센터: CheckupCenterNotFoundError (404)
+        - 없는 병원코드: CenterCodeNotFoundError (404)
         - 운영하지 않는 센터: CenterNotOperatingError (422)
         - 이미 있는 이메일: AccountEmailDuplicatedError (409)
         """
-        if request.center_id is not None:
-            await self.center_service.ensure_center_operating(request.center_id)
+        center_id = await self._center_id(request.center_code)
+        if center_id is not None:
+            await self.center_service.ensure_center_operating(center_id)
         # bcrypt 는 CPU 를 오래 쓰므로 다른 스레드에서 돌려 다른 요청을 막지 않는다.
         password_hash = await asyncio.to_thread(hash_password, request.password)
         data = AccountCreateData(
@@ -107,7 +108,7 @@ class AccountService:
             account_role=request.account_role,
             # 접속 서비스는 지금 하나뿐이라 요청에서 받지 않고 서버가 넣는다.
             access_service=AccessService.PATHWAY,
-            center_id=request.center_id,
+            center_id=center_id,
             is_active=request.is_active,
             is_account_manager=request.is_account_manager,
             is_password_change_required=is_password_change_required,
@@ -141,10 +142,19 @@ class AccountService:
         account: CurrentAccount,
         client: ClientInfo,
     ) -> AccountDetailResponse:
-        """계정 관리자가 계정을 고친다. 모든 칸을 받아 바뀐 칸만 저장한다."""
-        return await self._update_account(
-            account_id, request.model_dump(by_alias=False), account, client
-        )
+        """계정 관리자가 계정을 고친다. 모든 칸을 받아 바뀐 칸만 저장한다.
+
+        - 없는 병원코드: CenterCodeNotFoundError (404)
+        """
+        values = request.model_dump(by_alias=False, exclude={"center_code"})
+        values["center_id"] = await self._center_id(request.center_code)
+        return await self._update_account(account_id, values, account, client)
+
+    async def _center_id(self, center_code: str | None) -> int | None:
+        """요청의 병원코드를 저장할 센터 번호로 바꾼다. 코드가 없으면 None."""
+        if center_code is None:
+            return None
+        return await self.center_service.get_center_id_by_code(center_code)
 
     async def update_account_status(
         self,
@@ -171,7 +181,6 @@ class AccountService:
 
         - 없는 계정: AccountNotFoundError (404)
         - 내 계정의 롤·계정 관리 권한·사용 여부를 바꿈: OwnAccountChangeNotAllowedError (422)
-        - 새로 고른 센터가 없음: CheckupCenterNotFoundError (404)
         - 새로 고른 센터가 운영하지 않음: CenterNotOperatingError (422)
         """
         async with in_transaction():

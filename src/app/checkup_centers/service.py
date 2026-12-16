@@ -8,6 +8,7 @@ from app.audit_logs.service import AuditLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.exceptions import (
     CenterCodeDuplicatedError,
+    CenterCodeNotFoundError,
     CenterInUseError,
     CenterNotOperatingError,
     CheckupCenterNotFoundError,
@@ -52,6 +53,18 @@ class CheckupCenterService:
             group_id=query.group_id,
         )
         return to_page_response(page, _to_list_item)
+
+    async def get_center_id_by_code(self, code: str) -> int:
+        """병원코드로 센터 번호를 찾는다. 다른 도메인이 코드를 입력받을 때 쓴다.
+
+        기존 가입과 같이 대문자로 바꿔 찾는다. 운영 여부는 보지 않는다.
+        - 없는 코드: CenterCodeNotFoundError (404)
+        """
+        center = await self.repository.get_checkup_center_by_code(code.upper())
+        if center is None:
+            raise CenterCodeNotFoundError()
+        center_id: int = center.id
+        return center_id
 
     async def ensure_center_operating(self, center_id: int) -> None:
         """운영 중인 센터인지 확인한다. 다른 도메인이 센터를 고를 때 쓴다.

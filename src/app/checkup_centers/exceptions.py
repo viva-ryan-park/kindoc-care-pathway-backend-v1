@@ -6,6 +6,13 @@ class CheckupCenterNotFoundError(NotFoundError):
     message = "센터를 찾을 수 없습니다."
 
 
+class CenterCodeNotFoundError(NotFoundError):
+    """입력한 병원코드의 센터가 없음. 계정 만들기·고치기에서 코드를 입력받을 때 쓴다."""
+
+    code = "CENTER_CODE_NOT_FOUND"
+    message = "입력하신 검진센터 코드가 존재하지 않습니다. 올바른 검진센터 코드를 입력해주세요."
+
+
 class HospitalCategoryNotFoundError(NotFoundError):
     code = "HOSPITAL_CATEGORY_NOT_FOUND"
     message = "병원카테고리를 찾을 수 없습니다."

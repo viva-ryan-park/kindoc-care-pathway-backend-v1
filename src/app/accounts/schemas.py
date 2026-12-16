@@ -1,9 +1,9 @@
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Self
+from typing import Annotated, Self
 
-from pydantic import EmailStr, Field, field_validator, model_validator
+from pydantic import EmailStr, Field, StringConstraints, field_validator, model_validator
 
 from app.core.constants import MAX_PAGE_SIZE
 from app.core.pagination import PageQuery
@@ -15,10 +15,19 @@ from app.lib.passwords import RULE_DESCRIPTION, is_valid_password
 _EMAIL_MAX_LENGTH = 255
 _NAME_MAX_LENGTH = 30
 _PHONE_NUMBER_MAX_LENGTH = 100
+# 센터 병원코드 칸 길이와 같다.
+_CENTER_CODE_MAX_LENGTH = 50
 # 이름(30자)·병원명(100자) 칸 가운데 긴 쪽에 맞춘다.
 _SEARCH_MAX_LENGTH = 100
 # 기존 계정 목록과 같은 한 페이지 항목 수. 공통 기본값(20)과 다르다.
 _ACCOUNT_LIST_PAGE_SIZE = 50
+
+
+# 소속 센터 병원코드: 앞뒤 공백을 지우고, 지운 뒤 비어 있으면 거절한다.
+# 대소문자는 service 가 맞춘다.
+_CenterCode = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=_CENTER_CODE_MAX_LENGTH)
+]
 
 
 class AccountCreateRequest(RequestSchema):
@@ -30,8 +39,10 @@ class AccountCreateRequest(RequestSchema):
         default="", max_length=_PHONE_NUMBER_MAX_LENGTH, description="전화번호"
     )
     account_role: AccountRole = Field(description="계정 롤")
-    center_id: int | None = Field(
-        default=None, description="소속 센터 번호. 병원 담당자는 꼭 넣고, 관리자는 넣지 않는다"
+    center_code: _CenterCode | None = Field(
+        default=None,
+        description="소속 센터 병원코드 (대소문자 상관없음). "
+        "병원 담당자는 꼭 넣고, 관리자는 넣지 않는다",
     )
     is_account_manager: bool = Field(
         default=False, description="계정 관리 권한. 관리자만 참으로 할 수 있다"
@@ -47,7 +58,7 @@ class AccountCreateRequest(RequestSchema):
 
     @model_validator(mode="after")
     def _check_role_fields(self) -> Self:
-        _check_role_fields(self.account_role, self.center_id, self.is_account_manager)
+        _check_role_fields(self.account_role, self.center_code, self.is_account_manager)
         return self
 
 
@@ -59,15 +70,15 @@ class AccountUpdateRequest(RequestSchema):
         max_length=_PHONE_NUMBER_MAX_LENGTH, description="전화번호. 없으면 빈 문자열"
     )
     account_role: AccountRole = Field(description="계정 롤")
-    center_id: int | None = Field(
-        description="소속 센터 번호. 병원 담당자는 꼭 넣고, 관리자는 null"
+    center_code: _CenterCode | None = Field(
+        description="소속 센터 병원코드 (대소문자 상관없음). 병원 담당자는 꼭 넣고, 관리자는 null"
     )
     is_account_manager: bool = Field(description="계정 관리 권한. 관리자만 참으로 할 수 있다")
     is_active: bool = Field(description="사용 여부")
 
     @model_validator(mode="after")
     def _check_role_fields(self) -> Self:
-        _check_role_fields(self.account_role, self.center_id, self.is_account_manager)
+        _check_role_fields(self.account_role, self.center_code, self.is_account_manager)
         return self
 
 
@@ -90,12 +101,12 @@ class AccountPasswordResetRequest(RequestSchema):
 
 
 def _check_role_fields(
-    account_role: AccountRole, center_id: int | None, is_account_manager: bool
+    account_role: AccountRole, center_code: str | None, is_account_manager: bool
 ) -> None:
     """롤에 맞지 않는 소속 센터·계정 관리 권한이면 ValueError (400)."""
-    if account_role == AccountRole.USER and center_id is None:
+    if account_role == AccountRole.USER and center_code is None:
         raise ValueError("병원 담당자는 소속 센터가 있어야 합니다.")
-    if account_role == AccountRole.ADMIN and center_id is not None:
+    if account_role == AccountRole.ADMIN and center_code is not None:
         raise ValueError("관리자는 소속 센터를 넣을 수 없습니다.")
     if account_role == AccountRole.USER and is_account_manager:
         raise ValueError("병원 담당자에게는 계정 관리 권한을 줄 수 없습니다.")

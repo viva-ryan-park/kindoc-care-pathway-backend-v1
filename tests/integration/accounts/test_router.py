@@ -369,7 +369,7 @@ async def test_create_account_manager_returns_201_with_detail(client: AsyncClien
     response = await client.post(
         _ACCOUNTS_URL,
         headers=headers,
-        json=_create_body(accountRole="USER", centerId=center.id, phoneNumber="010-1234-5678"),
+        json=_create_body(accountRole="USER", centerCode=center.code, phoneNumber="010-1234-5678"),
     )
 
     assert response.status_code == 201
@@ -475,15 +475,31 @@ async def test_create_account_no_token_returns_401(client: AsyncClient) -> None:
     assert response.json()["error"]["code"] == "UNAUTHENTICATED"
 
 
-async def test_create_account_unknown_center_returns_404(client: AsyncClient) -> None:
+async def test_create_account_unknown_center_code_returns_404(client: AsyncClient) -> None:
     headers = await _manager_headers(client)
 
     response = await client.post(
-        _ACCOUNTS_URL, headers=headers, json=_create_body(accountRole="USER", centerId=999999)
+        _ACCOUNTS_URL, headers=headers, json=_create_body(accountRole="USER", centerCode="H999999")
     )
 
     assert response.status_code == 404
-    assert response.json()["error"]["code"] == "CENTER_NOT_FOUND"
+    assert response.json()["error"]["code"] == "CENTER_CODE_NOT_FOUND"
+    assert not await Account.exists(email="kim@kindoc.care")
+
+
+async def test_create_account_lowercase_center_code_saves_that_center(
+    client: AsyncClient,
+) -> None:
+    headers = await _manager_headers(client)
+    center = await create_checkup_center(code="H00007")
+
+    response = await client.post(
+        _ACCOUNTS_URL, headers=headers, json=_create_body(accountRole="USER", centerCode=" h00007 ")
+    )
+
+    assert response.status_code == 201
+    assert response.json()["data"]["center"]["id"] == center.id
+    assert (await Account.get(email="kim@kindoc.care")).center_id == center.id
 
 
 async def test_create_account_not_operating_center_returns_422(client: AsyncClient) -> None:
@@ -491,7 +507,9 @@ async def test_create_account_not_operating_center_returns_422(client: AsyncClie
     center = await create_checkup_center(is_operation=False)
 
     response = await client.post(
-        _ACCOUNTS_URL, headers=headers, json=_create_body(accountRole="USER", centerId=center.id)
+        _ACCOUNTS_URL,
+        headers=headers,
+        json=_create_body(accountRole="USER", centerCode=center.code),
     )
 
     assert response.status_code == 422
@@ -513,8 +531,10 @@ async def test_create_account_duplicated_email_returns_409(client: AsyncClient) 
     "fields",
     [
         {"accountRole": "USER"},
-        {"accountRole": "ADMIN", "centerId": 1},
-        {"accountRole": "USER", "centerId": 1, "isAccountManager": True},
+        {"accountRole": "ADMIN", "centerCode": "H1"},
+        {"accountRole": "USER", "centerCode": "H1", "isAccountManager": True},
+        {"accountRole": "USER", "centerCode": ""},
+        {"accountRole": "USER", "centerId": 1},
         {"password": "short"},  # pragma: allowlist secret (테스트 전용 값)
         {"accessService": "PATHWAY"},
         {"is_active": True},
@@ -537,7 +557,7 @@ def _update_body(**fields: object) -> dict[str, object]:
         "name": "김담당",
         "phoneNumber": "",
         "accountRole": "ADMIN",
-        "centerId": None,
+        "centerCode": None,
         "isAccountManager": False,
         "isActive": True,
         **fields,
@@ -553,7 +573,7 @@ async def test_update_account_manager_returns_200_with_detail(client: AsyncClien
         f"{_ACCOUNTS_URL}/{target.id}",
         headers=headers,
         json=_update_body(
-            name="김새이름", phoneNumber="010-1", accountRole="USER", centerId=center.id
+            name="김새이름", phoneNumber="010-1", accountRole="USER", centerCode=center.code
         ),
     )
 
@@ -655,11 +675,26 @@ async def test_update_account_not_operating_new_center_returns_422(client: Async
     response = await client.put(
         f"{_ACCOUNTS_URL}/{target.id}",
         headers=headers,
-        json=_update_body(accountRole="USER", centerId=center.id),
+        json=_update_body(accountRole="USER", centerCode=center.code),
     )
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "CENTER_NOT_OPERATING"
+    assert (await Account.get(id=target.id)).account_role == AccountRole.ADMIN
+
+
+async def test_update_account_unknown_center_code_returns_404(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    target = await create_account(email="kim@kindoc.care")
+
+    response = await client.put(
+        f"{_ACCOUNTS_URL}/{target.id}",
+        headers=headers,
+        json=_update_body(accountRole="USER", centerCode="H999999"),
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "CENTER_CODE_NOT_FOUND"
     assert (await Account.get(id=target.id)).account_role == AccountRole.ADMIN
 
 
@@ -684,6 +719,7 @@ async def test_update_account_without_manager_permission_returns_403(
         {"email": "new@kindoc.care"},
         {"password": _NEW_PASSWORD},
         {"accountRole": "USER"},
+        {"centerCode": "H1"},
         {"centerId": 1},
         {"is_active": True},
     ],

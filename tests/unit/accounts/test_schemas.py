@@ -52,7 +52,7 @@ def _role_request(**fields: object) -> AccountCreateRequest:
 
 
 def test_account_create_request_no_manager_and_active_uses_defaults() -> None:
-    request = _role_request(account_role=AccountRole.USER, center_id=7)
+    request = _role_request(account_role=AccountRole.USER, center_code="H7")
 
     assert request.is_account_manager is False
     assert request.is_active is True
@@ -61,7 +61,7 @@ def test_account_create_request_no_manager_and_active_uses_defaults() -> None:
 @pytest.mark.parametrize(
     "fields",
     [
-        {"account_role": AccountRole.USER, "center_id": 7},
+        {"account_role": AccountRole.USER, "center_code": "H7"},
         {"account_role": AccountRole.ADMIN, "is_account_manager": True},
         {"account_role": AccountRole.ADMIN},
     ],
@@ -74,8 +74,8 @@ def test_account_create_request_fields_fit_role_passes(fields: dict[str, object]
     "fields",
     [
         {"account_role": AccountRole.USER},
-        {"account_role": AccountRole.ADMIN, "center_id": 7},
-        {"account_role": AccountRole.USER, "center_id": 7, "is_account_manager": True},
+        {"account_role": AccountRole.ADMIN, "center_code": "H7"},
+        {"account_role": AccountRole.USER, "center_code": "H7", "is_account_manager": True},
     ],
 )
 def test_account_create_request_fields_not_fit_role_raises_validation_error(
@@ -85,13 +85,27 @@ def test_account_create_request_fields_not_fit_role_raises_validation_error(
         _role_request(**fields)
 
 
+def test_account_create_request_center_code_strips_spaces() -> None:
+    request = _role_request(account_role=AccountRole.USER, center_code="  h7 ")
+
+    assert request.center_code == "h7"
+
+
+@pytest.mark.parametrize("center_code", ["", "   ", "H" + "1" * 50])
+def test_account_create_request_blank_or_long_center_code_raises_validation_error(
+    center_code: str,
+) -> None:
+    with pytest.raises(ValidationError):
+        _role_request(account_role=AccountRole.USER, center_code=center_code)
+
+
 def _update_request(**fields: object) -> AccountUpdateRequest:
     return AccountUpdateRequest.model_validate(
         {
             "name": "홍길동",
             "phone_number": "",
             "account_role": AccountRole.ADMIN,
-            "center_id": None,
+            "center_code": None,
             "is_account_manager": False,
             "is_active": True,
             **fields,
@@ -103,9 +117,9 @@ def _update_request(**fields: object) -> AccountUpdateRequest:
 @pytest.mark.parametrize(
     "fields",
     [
-        {"account_role": AccountRole.USER, "center_id": None},
-        {"account_role": AccountRole.ADMIN, "center_id": 7},
-        {"account_role": AccountRole.USER, "center_id": 7, "is_account_manager": True},
+        {"account_role": AccountRole.USER, "center_code": None},
+        {"account_role": AccountRole.ADMIN, "center_code": "H7"},
+        {"account_role": AccountRole.USER, "center_code": "H7", "is_account_manager": True},
     ],
 )
 def test_account_update_request_fields_not_fit_role_raises_validation_error(
@@ -116,7 +130,8 @@ def test_account_update_request_fields_not_fit_role_raises_validation_error(
 
 
 @pytest.mark.parametrize(
-    "name", ["name", "phone_number", "account_role", "center_id", "is_account_manager", "is_active"]
+    "name",
+    ["name", "phone_number", "account_role", "center_code", "is_account_manager", "is_active"],
 )
 def test_account_update_request_missing_field_raises_validation_error(name: str) -> None:
     fields = _update_request().model_dump(by_alias=False)

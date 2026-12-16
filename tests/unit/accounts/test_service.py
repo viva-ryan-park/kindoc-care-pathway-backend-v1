@@ -40,7 +40,7 @@ from app.accounts.service import AccountService
 from app.audit_logs.schemas import SYSTEM_ACTOR, AuditEntry, account_actor
 from app.audit_logs.service import AuditLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
-from app.checkup_centers.exceptions import CenterNotOperatingError, CheckupCenterNotFoundError
+from app.checkup_centers.exceptions import CenterCodeNotFoundError, CenterNotOperatingError
 from app.checkup_centers.service import CheckupCenterService
 from app.core.config import Settings
 from app.db.models import Account
@@ -77,6 +77,8 @@ def _no_transaction(mocker: MockerFixture) -> None:
 @pytest.fixture
 def center_service(mocker: MockerFixture) -> AsyncMock:
     mock: AsyncMock = mocker.create_autospec(CheckupCenterService, instance=True)
+    # 병원코드 "H7" 은 센터 번호 7 로 찾아진다고 둔다.
+    mock.get_center_id_by_code.side_effect = lambda code: int(code.removeprefix("H"))
     return mock
 
 
@@ -110,7 +112,7 @@ def _create_request() -> AccountCreateRequest:
             "name": "김담당",
             "phone_number": "010-1234-5678",
             "account_role": AccountRole.USER,
-            "center_id": 7,
+            "center_code": "H7",
         },
         by_name=True,
     )
@@ -1008,6 +1010,7 @@ async def test_create_account_with_center_checks_center_operating(
 
     await service.create_account(_create_request(), SYSTEM_ACTOR, is_password_change_required=False)
 
+    center_service.get_center_id_by_code.assert_awaited_once_with("H7")
     center_service.ensure_center_operating.assert_awaited_once_with(7)
 
 
@@ -1027,18 +1030,26 @@ async def test_create_account_without_center_skips_center_check(
 
     await service.create_account(request, SYSTEM_ACTOR, is_password_change_required=False)
 
+    center_service.get_center_id_by_code.assert_not_awaited()
     center_service.ensure_center_operating.assert_not_awaited()
 
 
-@pytest.mark.parametrize("error", [CheckupCenterNotFoundError(), CenterNotOperatingError()])
+@pytest.mark.parametrize(
+    ("method", "error"),
+    [
+        ("get_center_id_by_code", CenterCodeNotFoundError()),
+        ("ensure_center_operating", CenterNotOperatingError()),
+    ],
+)
 async def test_create_account_center_check_fails_saves_nothing(
     service: AccountService,
     repository: AsyncMock,
     audit_service: AsyncMock,
     center_service: AsyncMock,
+    method: str,
     error: Exception,
 ) -> None:
-    center_service.ensure_center_operating.side_effect = error
+    getattr(center_service, method).side_effect = error
 
     with pytest.raises(type(error)):
         await service.create_account(
@@ -1055,7 +1066,7 @@ def _update_request(**fields: object) -> AccountUpdateRequest:
             "name": "김담당",
             "phone_number": "",
             "account_role": AccountRole.USER,
-            "center_id": 7,
+            "center_code": "H7",
             "is_account_manager": False,
             "is_active": True,
             **fields,
@@ -1156,7 +1167,7 @@ async def test_update_account_new_center_checks_center_operating(
 ) -> None:
     repository.get_account.return_value = _target()
 
-    await service.update_account(5, _update_request(center_id=8), _MANAGER, _CLIENT)
+    await service.update_account(5, _update_request(center_code="H8"), _MANAGER, _CLIENT)
 
     center_service.ensure_center_operating.assert_awaited_once_with(8)
 
@@ -1178,7 +1189,7 @@ async def test_update_account_to_admin_skips_center_check(
     repository.get_account.return_value = target
 
     await service.update_account(
-        5, _update_request(account_role=AccountRole.ADMIN, center_id=None), _MANAGER, _CLIENT
+        5, _update_request(account_role=AccountRole.ADMIN, center_code=None), _MANAGER, _CLIENT
     )
 
     center_service.ensure_center_operating.assert_not_awaited()
@@ -1197,7 +1208,7 @@ async def test_update_account_new_center_fails_saves_nothing(
     center_service.ensure_center_operating.side_effect = CenterNotOperatingError()
 
     with pytest.raises(CenterNotOperatingError):
-        await service.update_account(5, _update_request(center_id=8), _MANAGER, _CLIENT)
+        await service.update_account(5, _update_request(center_code="H8"), _MANAGER, _CLIENT)
 
     repository.update_account.assert_not_awaited()
     audit_service.record.assert_not_awaited()
@@ -1217,7 +1228,7 @@ _SELF = CurrentAccount(
 @pytest.mark.parametrize(
     "fields",
     [
-        {"account_role": AccountRole.USER, "center_id": 7, "is_account_manager": False},
+        {"account_role": AccountRole.USER, "center_code": "H7", "is_account_manager": False},
         {"is_account_manager": False},
         {"is_active": False},
     ],
@@ -1233,7 +1244,7 @@ async def test_update_account_own_locked_field_raises_not_allowed(
     )
     request = _update_request(
         **(
-            {"account_role": AccountRole.ADMIN, "center_id": None, "is_account_manager": True}
+            {"account_role": AccountRole.ADMIN, "center_code": None, "is_account_manager": True}
             | fields
         )
     )
@@ -1251,7 +1262,7 @@ async def test_update_account_own_name_saves(
     target = _target(account_role=AccountRole.ADMIN, center_id=None, is_account_manager=True)
     repository.get_account.return_value = target
     request = _update_request(
-        name="김새이름", account_role=AccountRole.ADMIN, center_id=None, is_account_manager=True
+        name="김새이름", account_role=AccountRole.ADMIN, center_code=None, is_account_manager=True
     )
 
     await service.update_account(5, request, _SELF, _CLIENT)
@@ -1620,3 +1631,20 @@ async def test_list_accounts_no_login_blocked_query_skips_lock_lookup(
     await service.list_accounts(AccountListQuery.model_validate({}))
 
     login_lock_service.find_all_locked_emails.assert_not_awaited()
+
+
+async def test_update_account_unknown_center_code_raises_not_found_and_saves_nothing(
+    service: AccountService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    center_service: AsyncMock,
+) -> None:
+    repository.get_account.return_value = _target()
+    center_service.get_center_id_by_code.side_effect = CenterCodeNotFoundError()
+
+    with pytest.raises(CenterCodeNotFoundError):
+        await service.update_account(5, _update_request(center_code="H99"), _MANAGER, _CLIENT)
+
+    center_service.get_center_id_by_code.assert_awaited_once_with("H99")
+    repository.update_account.assert_not_awaited()
+    audit_service.record.assert_not_awaited()

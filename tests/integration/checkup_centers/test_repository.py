@@ -146,6 +146,18 @@ async def test_find_checkup_centers_paged_pages() -> None:
     assert (page.page, page.size, page.total, page.pages) == (2, 2, 3, 2)
 
 
+async def test_get_checkup_center_by_code_returns_center_or_none() -> None:
+    repository = CheckupCenterRepository()
+    center = await create_checkup_center(code="H00007")
+
+    found = await repository.get_checkup_center_by_code("H00007")
+    missing = await repository.get_checkup_center_by_code("H99")
+
+    assert found is not None
+    assert found.id == center.id
+    assert missing is None
+
+
 async def test_get_checkup_center_joins_names_or_returns_none() -> None:
     repository = CheckupCenterRepository()
     center = await create_checkup_center(group=await create_center_group())

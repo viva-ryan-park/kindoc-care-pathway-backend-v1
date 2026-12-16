@@ -13,6 +13,7 @@ from app.audit_logs.service import AuditLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.exceptions import (
     CenterCodeDuplicatedError,
+    CenterCodeNotFoundError,
     CenterInUseError,
     CenterNotOperatingError,
     CheckupCenterNotFoundError,
@@ -632,6 +633,26 @@ async def test_delete_checkup_center_integrity_error_raises_in_use(
         await service.delete_checkup_center(12, _ADMIN, _CLIENT)
 
     audit_service.record.assert_not_awaited()
+
+
+async def test_get_center_id_by_code_lowercase_code_finds_by_uppercase(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.get_checkup_center_by_code.return_value = _center(mocker, id=7)
+
+    result = await service.get_center_id_by_code("h00007")
+
+    assert result == 7
+    repository.get_checkup_center_by_code.assert_awaited_once_with("H00007")
+
+
+async def test_get_center_id_by_code_unknown_code_raises_code_not_found(
+    service: CheckupCenterService, repository: AsyncMock
+) -> None:
+    repository.get_checkup_center_by_code.return_value = None
+
+    with pytest.raises(CenterCodeNotFoundError):
+        await service.get_center_id_by_code("H99")
 
 
 async def test_ensure_center_operating_operating_center_passes(
