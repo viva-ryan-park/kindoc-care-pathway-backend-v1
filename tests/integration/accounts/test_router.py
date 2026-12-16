@@ -231,7 +231,7 @@ async def test_list_accounts_no_token_returns_401(client: AsyncClient) -> None:
 
 
 async def test_get_account_admin_returns_detail(client: AsyncClient) -> None:
-    await create_account(email="admin@kindoc.care")
+    await create_account(email="admin@kindoc.care", is_account_manager=True)
     center = await create_checkup_center(code="H00007", name_kor="KMI 강남")
     user = await create_account(
         email="kim@kindoc.care",
@@ -274,7 +274,7 @@ async def test_get_account_admin_returns_detail(client: AsyncClient) -> None:
 
 
 async def test_get_account_admin_after_login_returns_last_visit(client: AsyncClient) -> None:
-    admin = await create_account(email="admin@kindoc.care")
+    admin = await create_account(email="admin@kindoc.care", is_account_manager=True)
     access_token = await _login(client, "admin@kindoc.care")
 
     response = await client.get(
@@ -290,7 +290,7 @@ async def test_get_account_admin_after_login_returns_last_visit(client: AsyncCli
 
 
 async def test_get_account_unknown_id_returns_404(client: AsyncClient) -> None:
-    await create_account(email="admin@kindoc.care")
+    await create_account(email="admin@kindoc.care", is_account_manager=True)
     access_token = await _login(client, "admin@kindoc.care")
 
     response = await client.get(f"{_ACCOUNTS_URL}/999999", headers=_bearer(access_token))
@@ -302,7 +302,7 @@ async def test_get_account_unknown_id_returns_404(client: AsyncClient) -> None:
 async def test_get_account_non_number_id_returns_400_with_camel_case_location(
     client: AsyncClient,
 ) -> None:
-    await create_account(email="admin@kindoc.care")
+    await create_account(email="admin@kindoc.care", is_account_manager=True)
     access_token = await _login(client, "admin@kindoc.care")
 
     response = await client.get(f"{_ACCOUNTS_URL}/abc", headers=_bearer(access_token))
@@ -311,6 +311,17 @@ async def test_get_account_non_number_id_returns_400_with_camel_case_location(
     error = response.json()["error"]
     assert error["code"] == "VALIDATION_ERROR"
     assert [item["location"] for item in error["details"]] == [["path", "accountId"]]
+
+
+async def test_get_account_without_manager_permission_returns_403(client: AsyncClient) -> None:
+    await create_account(email="admin@kindoc.care", is_account_manager=False)
+    target = await create_account(email="kim@kindoc.care")
+    access_token = await _login(client, "admin@kindoc.care")
+
+    response = await client.get(f"{_ACCOUNTS_URL}/{target.id}", headers=_bearer(access_token))
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ACCOUNT_MANAGER_REQUIRED"
 
 
 async def test_get_account_hospital_account_returns_403(client: AsyncClient) -> None:

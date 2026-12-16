@@ -66,15 +66,19 @@ async def list_accounts(
     response_model=ApiResponse[AccountDetailResponse],
     status_code=status.HTTP_200_OK,
     summary="계정 상세",
-    # 관리자는 누구나 본다. 병원 담당자는 403 ADMIN_REQUIRED.
-    dependencies=[Depends(get_current_admin)],
+    # 전화번호·접속 기록이 있어 계정 관리자만 본다 (목록은 관리자 누구나).
+    dependencies=[Depends(get_current_account_manager)],
 )
 async def get_account(
     # 경로의 이름도 밖에 보이므로 camelCase 로 둔다 (문서, 검증 오류 위치).
     account_id: Annotated[int, Path(alias="accountId", description="계정 번호")],
     service: Annotated[AccountService, Depends(get_account_service)],
 ) -> ApiResponse[AccountDetailResponse]:
-    """- 404 ACCOUNT_NOT_FOUND: 없는 계정"""
+    """계정 관리자만 쓴다.
+
+    - 403 ACCOUNT_MANAGER_REQUIRED: 계정 관리 권한이 없음 (병원 담당자는 ADMIN_REQUIRED)
+    - 404 ACCOUNT_NOT_FOUND: 없는 계정
+    """
     return ok(await service.get_account_detail(account_id))
 
 
