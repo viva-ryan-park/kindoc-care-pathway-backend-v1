@@ -1,0 +1,98 @@
+from enum import StrEnum
+
+
+class CheckupType(StrEnum):
+    """검진 타입. 기존은 숫자(1~6)였으나 규칙대로 이름을 저장한다."""
+
+    # 종합 (기존 1)
+    TOTAL = "TOTAL"
+    # 국가 (기존 2)
+    NATIONAL = "NATIONAL"
+    # 채용 (기존 3)
+    RECRUIT = "RECRUIT"
+    # 특수 (기존 4)
+    SPECIAL = "SPECIAL"
+    # 추가 (기존 5)
+    ADDITIONAL = "ADDITIONAL"
+    # 안과 (기존 6)
+    OPHTHALMOLOGY = "OPHTHALMOLOGY"
+
+
+class ReservationType(StrEnum):
+    """예약 방식. 기존은 한글 값(착한의사, 현장, 기업)이었다."""
+
+    # 착한의사
+    ADOC = "ADOC"
+    # 현장
+    WALK_IN = "WALK_IN"
+    # 기업
+    PLATFORM = "PLATFORM"
+
+
+class SummaryState(StrEnum):
+    """종합소견 상태. 기존 state 한 칸에 섞여 있던 소견 쪽 값만 담는다 (이름은 기존과 같음)."""
+
+    # 등록완료
+    REGISTERED = "REGISTERED"
+    # 소견생성중
+    AI_SUMMARY_PROCESSING = "AI_SUMMARY_PROCESSING"
+    # 소견생성
+    AI_SUMMARY_SUCCESS = "AI_SUMMARY_SUCCESS"
+    # 생성실패
+    AI_SUMMARY_FAIL = "AI_SUMMARY_FAIL"
+    # 소견확정
+    SUMMARY_CONFIRM = "SUMMARY_CONFIRM"
+
+
+class SendState(StrEnum):
+    """발송 상태. 기존 state 한 칸에 섞여 있던 발송 쪽 값만 담는다. 발송예약 전에는 값이 없다."""
+
+    # 발송예약
+    WAIT = "WAIT"
+    # 발송성공
+    SUCCESS = "SUCCESS"
+    # 발송실패
+    FAIL = "FAIL"
+    # 발송취소
+    CANCEL = "CANCEL"
+
+
+class EvaluationState(StrEnum):
+    """유소견 상태 (기존 7개 값과 같은 순서)."""
+
+    # 결과등록
+    REGISTERED = "REGISTERED"
+    # 분류중
+    AI_PROCESSING = "AI_PROCESSING"
+    # 분류 성공
+    AI_SUCCESS = "AI_SUCCESS"
+    # 분류실패
+    AI_FAILURE = "AI_FAILURE"
+    # 검토 확정
+    AI_CONFIRM = "AI_CONFIRM"
+    # 발송 중
+    SENDING = "SENDING"
+    # 모두 발송
+    ALL_SENT = "ALL_SENT"
+
+
+class SummaryKind(StrEnum):
+    """종합소견 한 줄이 어떤 소견인지. 기존 값은 하이픈(AI-PRIMARY)이었다."""
+
+    # AI 가 처음 만든 소견
+    AI_PRIMARY = "AI_PRIMARY"
+    # AI 가 다시 만든 소견
+    AI_SECONDARY = "AI_SECONDARY"
+    # 병원이 결과와 함께 보낸 원래 소견 (결과의 CH673)
+    HUMAN_PRIMARY = "HUMAN_PRIMARY"
+    # 사용자가 확정한 소견
+    HUMAN_CONFIRMED = "HUMAN_CONFIRMED"
+
+
+class DispatchStateType(StrEnum):
+    """상태 이력 한 줄이 어느 상태를 바꾼 것인지 (기존에 없는 값)."""
+
+    # 종합소견 상태 (SummaryState)
+    SUMMARY = "SUMMARY"
+    # 발송 상태 (SendState)
+    SEND = "SEND"

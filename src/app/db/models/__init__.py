@@ -13,6 +13,13 @@ from app.db.models.checkup_items import (
     SmallCheckup,
     SmallCheckupCriteria,
 )
+from app.db.models.checkup_results import (
+    CheckupResult,
+    CheckupResultDetail,
+    CheckupResultDispatch,
+    CheckupResultDispatchStateLog,
+    CheckupResultSummary,
+)
 from app.db.models.login_locks import LoginFailure, LoginLock
 
 __all__ = [
@@ -20,6 +27,11 @@ __all__ = [
     "AuditLog",
     "CenterGroup",
     "CheckupCenter",
+    "CheckupResult",
+    "CheckupResultDetail",
+    "CheckupResultDispatch",
+    "CheckupResultDispatchStateLog",
+    "CheckupResultSummary",
     "HospitalCategory",
     "LargeCheckup",
     "LoginFailure",
