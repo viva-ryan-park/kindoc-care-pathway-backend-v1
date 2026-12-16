@@ -1,10 +1,16 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Path, status
 
-from app.auth.dependencies import get_current_admin
+from app.auth.dependencies import get_client_info, get_current_admin
+from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_items.dependencies import get_checkup_item_service
-from app.checkup_items.schemas import LargeCheckupTreeItem
+from app.checkup_items.schemas import (
+    LargeCheckupCreateRequest,
+    LargeCheckupResponse,
+    LargeCheckupTreeItem,
+    LargeCheckupUpdateRequest,
+)
 from app.checkup_items.service import CheckupItemService
 from app.core.responses import ApiResponse, ok
 
@@ -25,3 +31,47 @@ async def list_large_checkups(
 ) -> ApiResponse[list[LargeCheckupTreeItem]]:
     """모든 대분류와 그 아래 중분류. 둘 다 코드 뒤 숫자 순서 (CA2 가 CA10 보다 앞)."""
     return ok(await service.list_large_checkups())
+
+
+@large_checkup_router.post(
+    "",
+    response_model=ApiResponse[LargeCheckupResponse],
+    status_code=status.HTTP_201_CREATED,
+    summary="대분류 등록",
+)
+async def create_large_checkup(
+    request: LargeCheckupCreateRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_admin)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[CheckupItemService, Depends(get_checkup_item_service)],
+) -> ApiResponse[LargeCheckupResponse]:
+    """코드 중복은 따로 미리 확인하지 않고 저장할 때 막는다.
+
+    - 409 LARGE_CHECKUP_CODE_DUPLICATED: 이미 있는 코드
+    - 400 VALIDATION_ERROR: 코드가 CA 뒤 숫자가 아님(0 으로 시작 포함), 이름이 비었거나 30자 넘음
+    """
+    return ok(await service.create_large_checkup(request, current_account, client))
+
+
+@large_checkup_router.patch(
+    "/{largeCheckupId}",
+    response_model=ApiResponse[LargeCheckupResponse],
+    status_code=status.HTTP_200_OK,
+    summary="대분류 수정",
+)
+async def update_large_checkup(
+    # 경로의 이름도 밖에 보이므로 camelCase 로 둔다 (문서, 검증 오류 위치).
+    large_checkup_id: Annotated[int, Path(alias="largeCheckupId", description="대분류 번호")],
+    request: LargeCheckupUpdateRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_admin)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[CheckupItemService, Depends(get_checkup_item_service)],
+) -> ApiResponse[LargeCheckupResponse]:
+    """이름만 바꾼다. 코드는 바꿀 수 없다 (보내면 400).
+
+    - 404 LARGE_CHECKUP_NOT_FOUND: 없는 대분류
+    - 400 VALIDATION_ERROR: 이름이 비었거나 30자 넘음, code 등 모르는 칸
+    """
+    return ok(
+        await service.update_large_checkup(large_checkup_id, request, current_account, client)
+    )

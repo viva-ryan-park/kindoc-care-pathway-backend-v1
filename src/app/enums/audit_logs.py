@@ -48,6 +48,10 @@ class AuditAction(StrEnum):
     CENTER_DELETED = "CENTER_DELETED"
     # 센터 등록·수정 때 병원대분류가 새로 생겼다. after_value 에 이름.
     CENTER_GROUP_CREATED = "CENTER_GROUP_CREATED"
+    # after_value 에 저장한 칸 전부.
+    LARGE_CHECKUP_CREATED = "LARGE_CHECKUP_CREATED"
+    # before_value·after_value 에 바뀐 칸만. 바뀐 칸이 없으면 남기지 않는다.
+    LARGE_CHECKUP_UPDATED = "LARGE_CHECKUP_UPDATED"
 
 
 class AuditTargetType(StrEnum):
@@ -56,6 +60,7 @@ class AuditTargetType(StrEnum):
     ACCOUNT = "ACCOUNT"
     CHECKUP_CENTER = "CHECKUP_CENTER"
     CENTER_GROUP = "CENTER_GROUP"
+    LARGE_CHECKUP = "LARGE_CHECKUP"
 
 
 class AuditReason(StrEnum):

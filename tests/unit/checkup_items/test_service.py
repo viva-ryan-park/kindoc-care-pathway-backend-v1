@@ -1,14 +1,43 @@
 """CheckupItemService 단위 테스트 — repository 를 mock 으로 바꿔 업무 규칙만 본다."""
 
+from contextlib import nullcontext
 from unittest.mock import AsyncMock
 
 import pytest
 from pytest_mock import MockerFixture
+from tortoise.exceptions import IntegrityError
 
+from app.audit_logs.schemas import AuditEntry, account_actor
+from app.audit_logs.service import AuditLogService
+from app.auth.schemas import ClientInfo, CurrentAccount
+from app.checkup_items.exceptions import (
+    LargeCheckupCodeDuplicatedError,
+    LargeCheckupNotFoundError,
+)
 from app.checkup_items.repository import CheckupItemRepository
-from app.checkup_items.schemas import LargeCheckupTreeItem, MiddleCheckupTreeItem
+from app.checkup_items.schemas import (
+    LargeCheckupCreateData,
+    LargeCheckupCreateRequest,
+    LargeCheckupResponse,
+    LargeCheckupTreeItem,
+    LargeCheckupUpdateRequest,
+    MiddleCheckupTreeItem,
+)
 from app.checkup_items.service import CheckupItemService
 from app.db.models import LargeCheckup, MiddleCheckup
+from app.enums.accounts import AccountRole
+from app.enums.audit_logs import AuditAction, AuditTargetType
+
+_ADMIN = CurrentAccount(
+    id=1,
+    user_key="0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f",
+    name="김관리",
+    account_role=AccountRole.ADMIN,
+    center_id=None,
+    is_account_manager=False,
+    is_password_change_required=False,
+)
+_CLIENT = ClientInfo(ip_address="203.0.113.5", user_agent="Chrome/1")
 
 
 @pytest.fixture
@@ -19,8 +48,48 @@ def repository(mocker: MockerFixture) -> AsyncMock:
 
 
 @pytest.fixture
-def service(repository: AsyncMock) -> CheckupItemService:
-    return CheckupItemService(repository)
+def audit_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(AuditLogService, instance=True)
+    return mock
+
+
+@pytest.fixture(autouse=True)
+def _no_transaction(mocker: MockerFixture) -> None:
+    # 단위 테스트에는 DB 연결이 없다. 트랜잭션은 통합 테스트에서 본다.
+    mocker.patch("app.checkup_items.service.in_transaction", return_value=nullcontext())
+
+
+@pytest.fixture
+def service(repository: AsyncMock, audit_service: AsyncMock) -> CheckupItemService:
+    return CheckupItemService(repository, audit_service)
+
+
+def _entry(
+    action: AuditAction,
+    target_id: int,
+    *,
+    before_value: dict[str, object] | None = None,
+    after_value: dict[str, object] | None = None,
+) -> AuditEntry:
+    return AuditEntry(
+        action=action,
+        actor=account_actor(_ADMIN),
+        target_type=AuditTargetType.LARGE_CHECKUP,
+        target_id=str(target_id),
+        before_value=before_value,
+        after_value=after_value,
+        ip_address="203.0.113.5",
+        user_agent="Chrome/1",
+    )
+
+
+def _create_request(**fields: object) -> LargeCheckupCreateRequest:
+    values: dict[str, object] = {"code": "CA36", "name": "기타 검사"}
+    return LargeCheckupCreateRequest.model_validate(values | fields, by_name=True)
+
+
+def _update_request(**fields: object) -> LargeCheckupUpdateRequest:
+    return LargeCheckupUpdateRequest.model_validate(fields, by_name=True)
 
 
 async def test_list_large_checkups_groups_middles_under_large(
@@ -60,3 +129,97 @@ async def test_list_large_checkups_no_large_returns_empty(
     result = await service.list_large_checkups()
 
     assert result == []
+
+
+async def test_create_large_checkup_new_code_saves_and_records(
+    service: CheckupItemService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.exists_large_checkup_code.return_value = False
+    repository.create_large_checkup.return_value = LargeCheckup(
+        id=36, code="CA36", name="기타 검사"
+    )
+
+    result = await service.create_large_checkup(_create_request(), _ADMIN, _CLIENT)
+
+    assert result == LargeCheckupResponse(id=36, code="CA36", name="기타 검사")
+    repository.create_large_checkup.assert_awaited_once_with(
+        LargeCheckupCreateData(code="CA36", name="기타 검사")
+    )
+    audit_service.record.assert_awaited_once_with(
+        _entry(
+            AuditAction.LARGE_CHECKUP_CREATED,
+            36,
+            after_value={"code": "CA36", "name": "기타 검사"},
+        )
+    )
+
+
+async def test_create_large_checkup_existing_code_raises_conflict(
+    service: CheckupItemService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.exists_large_checkup_code.return_value = True
+
+    with pytest.raises(LargeCheckupCodeDuplicatedError):
+        await service.create_large_checkup(_create_request(), _ADMIN, _CLIENT)
+
+    repository.create_large_checkup.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+async def test_create_large_checkup_integrity_error_raises_conflict(
+    service: CheckupItemService, repository: AsyncMock
+) -> None:
+    repository.exists_large_checkup_code.return_value = False
+    repository.create_large_checkup.side_effect = IntegrityError("duplicate code")
+
+    with pytest.raises(LargeCheckupCodeDuplicatedError):
+        await service.create_large_checkup(_create_request(), _ADMIN, _CLIENT)
+
+
+async def test_update_large_checkup_changed_name_saves_and_records_change(
+    service: CheckupItemService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    large = LargeCheckup(id=3, code="CA3", name="혈액")
+    repository.get_large_checkup.return_value = large
+
+    result = await service.update_large_checkup(
+        3, _update_request(name="혈액 검사"), _ADMIN, _CLIENT
+    )
+
+    assert result.code == "CA3"
+    repository.update_large_checkup.assert_awaited_once_with(large, {"name": "혈액 검사"})
+    audit_service.record.assert_awaited_once_with(
+        _entry(
+            AuditAction.LARGE_CHECKUP_UPDATED,
+            3,
+            before_value={"name": "혈액"},
+            after_value={"name": "혈액 검사"},
+        )
+    )
+
+
+@pytest.mark.parametrize("fields", [{"name": "혈액"}, {}])
+async def test_update_large_checkup_nothing_changed_skips_save_and_record(
+    service: CheckupItemService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    fields: dict[str, object],
+) -> None:
+    repository.get_large_checkup.return_value = LargeCheckup(id=3, code="CA3", name="혈액")
+
+    result = await service.update_large_checkup(3, _update_request(**fields), _ADMIN, _CLIENT)
+
+    assert result == LargeCheckupResponse(id=3, code="CA3", name="혈액")
+    repository.update_large_checkup.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+async def test_update_large_checkup_unknown_id_raises_not_found(
+    service: CheckupItemService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.get_large_checkup.return_value = None
+
+    with pytest.raises(LargeCheckupNotFoundError):
+        await service.update_large_checkup(3, _update_request(name="혈액"), _ADMIN, _CLIENT)
+
+    audit_service.record.assert_not_awaited()

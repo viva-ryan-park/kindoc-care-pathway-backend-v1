@@ -1,6 +1,26 @@
-from pydantic import Field
+from dataclasses import dataclass
+from typing import Annotated
 
-from app.core.schemas import Schema
+from pydantic import Field, StringConstraints
+
+from app.core.schemas import RequestSchema, Schema
+
+# 대분류 코드: CA 뒤에 숫자 1~8자리, 0 으로 시작하지 않는다 (2026-12-16 결정).
+# 0 으로 시작하면 CA01 과 CA1 이 둘 다 생겨 코드 뒤 숫자 정렬에서 같은 자리가 된다.
+LARGE_CHECKUP_CODE_PATTERN = r"^CA[1-9]\d{0,7}$"
+# DB 칸 길이와 같게 둔다.
+_LARGE_CHECKUP_NAME_MAX_LENGTH = 30
+
+# 등록·수정 요청의 문자 칸: 앞뒤 공백을 지우고, 지운 뒤 비어 있으면 거절한다.
+_LargeCheckupCode = Annotated[
+    str, StringConstraints(strip_whitespace=True, pattern=LARGE_CHECKUP_CODE_PATTERN)
+]
+_LargeCheckupName = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=_LARGE_CHECKUP_NAME_MAX_LENGTH
+    ),
+]
 
 
 class MiddleCheckupTreeItem(Schema):
@@ -18,3 +38,32 @@ class LargeCheckupTreeItem(Schema):
     middle_checkups: list[MiddleCheckupTreeItem] = Field(
         description="하위 중분류. 코드 뒤 숫자 순서. 없으면 빈 목록"
     )
+
+
+class LargeCheckupResponse(Schema):
+    id: int = Field(description="대분류 번호")
+    code: str = Field(description="대분류 코드 (CA 뒤에 숫자)")
+    name: str = Field(description="대분류 이름")
+
+
+class LargeCheckupCreateRequest(RequestSchema):
+    """대분류 등록."""
+
+    code: _LargeCheckupCode = Field(
+        description="대분류 코드. CA 뒤에 숫자 1~8자리, 0 으로 시작하지 않는다 (예: CA36)"
+    )
+    name: _LargeCheckupName = Field(description="대분류 이름 (30자 이하)")
+
+
+class LargeCheckupUpdateRequest(RequestSchema):
+    """대분류 수정. 코드는 바꿀 수 없다. 보낸 칸만 바꾼다."""
+
+    name: _LargeCheckupName | None = Field(default=None, description="대분류 이름 (30자 이하)")
+
+
+@dataclass(frozen=True)
+class LargeCheckupCreateData:
+    """service → repository 전달용."""
+
+    code: str
+    name: str

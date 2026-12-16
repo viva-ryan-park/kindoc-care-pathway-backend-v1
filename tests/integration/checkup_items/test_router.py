@@ -3,7 +3,9 @@
 import pytest
 from httpx import AsyncClient
 
+from app.db.models import AuditLog, LargeCheckup
 from app.enums.accounts import AccountRole
+from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
 from tests.factories.checkup_items import create_large_checkup, create_middle_checkup
@@ -58,8 +60,144 @@ async def test_list_large_checkups_hospital_account_returns_403(client: AsyncCli
     assert response.json()["error"]["code"] == "ADMIN_REQUIRED"
 
 
-@pytest.mark.parametrize("url", [_LARGE_URL])
-async def test_checkup_item_apis_no_token_returns_401(client: AsyncClient, url: str) -> None:
-    response = await client.get(url)
+@pytest.mark.parametrize(
+    ("method", "url"),
+    [("GET", _LARGE_URL), ("POST", _LARGE_URL), ("PATCH", f"{_LARGE_URL}/1")],
+)
+async def test_checkup_item_apis_no_token_returns_401(
+    client: AsyncClient, method: str, url: str
+) -> None:
+    response = await client.request(method, url, json={})
 
     assert response.status_code == 401
+
+
+async def test_create_large_checkup_returns_201_and_records_audit(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+
+    response = await client.post(
+        _LARGE_URL, json={"code": " CA36 ", "name": " 기타 검사 "}, headers=headers
+    )
+
+    assert response.status_code == 201
+    saved = await LargeCheckup.get(code="CA36")
+    assert response.json()["data"] == {"id": saved.id, "code": "CA36", "name": "기타 검사"}
+    log = await AuditLog.get(action=AuditAction.LARGE_CHECKUP_CREATED)
+    assert (log.target_type, log.target_id) == (AuditTargetType.LARGE_CHECKUP, str(saved.id))
+    assert log.actor_type == AuditActorType.ADMIN
+    assert log.after_value == {"code": "CA36", "name": "기타 검사"}
+
+
+async def test_create_large_checkup_existing_code_returns_409(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    await create_large_checkup(code="CA36")
+
+    response = await client.post(
+        _LARGE_URL, json={"code": "CA36", "name": "기타 검사"}, headers=headers
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "LARGE_CHECKUP_CODE_DUPLICATED"
+    assert await LargeCheckup.filter(code="CA36").count() == 1
+    assert not await AuditLog.filter(action=AuditAction.LARGE_CHECKUP_CREATED).exists()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"code": "CA036", "name": "기타"},
+        {"code": "CA0", "name": "기타"},
+        {"code": "CA", "name": "기타"},
+        {"code": "ca36", "name": "기타"},
+        {"code": "EX36", "name": "기타"},
+        {"code": "CA100000000", "name": "기타"},
+        {"code": "CA36", "name": "  "},
+        {"code": "CA36", "name": "가" * 31},
+        {"code": "CA36"},
+    ],
+)
+async def test_create_large_checkup_invalid_body_returns_400(
+    client: AsyncClient, body: dict[str, object]
+) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+
+    response = await client.post(_LARGE_URL, json=body, headers=headers)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert not await LargeCheckup.exists()
+
+
+async def test_create_large_checkup_eight_digit_code_returns_201(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+
+    response = await client.post(
+        _LARGE_URL, json={"code": "CA10000000", "name": "기타"}, headers=headers
+    )
+
+    assert response.status_code == 201
+
+
+async def test_update_large_checkup_returns_200_and_records_change(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    large = await create_large_checkup(code="CA3", name="혈액")
+
+    response = await client.patch(
+        f"{_LARGE_URL}/{large.id}", json={"name": "혈액 검사"}, headers=headers
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"] == {"id": large.id, "code": "CA3", "name": "혈액 검사"}
+    assert (await LargeCheckup.get(id=large.id)).name == "혈액 검사"
+    log = await AuditLog.get(action=AuditAction.LARGE_CHECKUP_UPDATED)
+    assert (log.target_type, log.target_id) == (AuditTargetType.LARGE_CHECKUP, str(large.id))
+    assert log.before_value == {"name": "혈액"}
+    assert log.after_value == {"name": "혈액 검사"}
+
+
+async def test_update_large_checkup_same_name_saves_no_audit(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    large = await create_large_checkup(code="CA3", name="혈액")
+
+    response = await client.patch(
+        f"{_LARGE_URL}/{large.id}", json={"name": "혈액"}, headers=headers
+    )
+
+    assert response.status_code == 200
+    assert not await AuditLog.filter(action=AuditAction.LARGE_CHECKUP_UPDATED).exists()
+
+
+async def test_update_large_checkup_code_field_returns_400(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    large = await create_large_checkup(code="CA3", name="혈액")
+
+    response = await client.patch(f"{_LARGE_URL}/{large.id}", json={"code": "CA4"}, headers=headers)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert (await LargeCheckup.get(id=large.id)).code == "CA3"
+
+
+async def test_update_large_checkup_unknown_id_returns_404(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+
+    response = await client.patch(f"{_LARGE_URL}/999999", json={"name": "혈액"}, headers=headers)
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "LARGE_CHECKUP_NOT_FOUND"
+
+
+@pytest.mark.parametrize(("method", "path"), [("POST", ""), ("PATCH", "/1")])
+async def test_change_large_checkup_hospital_account_returns_403(
+    client: AsyncClient, method: str, path: str
+) -> None:
+    headers = await _login_headers(
+        client, account_role=AccountRole.USER, center_id=(await create_checkup_center()).id
+    )
+
+    response = await client.request(
+        method, f"{_LARGE_URL}{path}", json={"code": "CA36", "name": "기타"}, headers=headers
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ADMIN_REQUIRED"

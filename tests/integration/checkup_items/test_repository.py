@@ -4,6 +4,7 @@ import pytest
 from tortoise.exceptions import IntegrityError, OperationalError
 
 from app.checkup_items.repository import CheckupItemRepository
+from app.checkup_items.schemas import LargeCheckupCreateData
 from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup, SmallCheckupCriteria
 from app.enums.checkup_items import SmallCheckupValueType
 from tests.factories.checkup_items import (
@@ -128,3 +129,35 @@ async def test_find_middle_checkups_orders_by_code_number() -> None:
     middles = await CheckupItemRepository().find_middle_checkups()
 
     assert [middle.code for middle in middles] == ["EX9", "EX15", "EX100"]
+
+
+async def test_exists_large_checkup_code_matches_exact_code() -> None:
+    await create_large_checkup(code="CA12")
+    repository = CheckupItemRepository()
+
+    assert await repository.exists_large_checkup_code("CA12") is True
+    assert await repository.exists_large_checkup_code("CA1") is False
+
+
+async def test_create_large_checkup_saves_code_and_name() -> None:
+    created = await CheckupItemRepository().create_large_checkup(
+        LargeCheckupCreateData(code="CA36", name="기타 검사")
+    )
+
+    saved = await LargeCheckup.get(id=created.id)
+    assert (saved.code, saved.name) == ("CA36", "기타 검사")
+
+
+async def test_update_large_checkup_saves_changes() -> None:
+    large = await create_large_checkup(code="CA3", name="혈액")
+    repository = CheckupItemRepository()
+
+    await repository.update_large_checkup(large, {"name": "혈액 검사"})
+
+    saved = await repository.get_large_checkup(large.id)
+    assert saved is not None
+    assert (saved.code, saved.name) == ("CA3", "혈액 검사")
+
+
+async def test_get_large_checkup_unknown_id_returns_none() -> None:
+    assert await CheckupItemRepository().get_large_checkup(999999) is None
