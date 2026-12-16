@@ -1,30 +1,51 @@
 from typing import Any
 
-from tortoise.expressions import RawSQL
+from tortoise.expressions import Q, RawSQL
 
 from app.checkup_items.schemas import LargeCheckupCreateData, MiddleCheckupCreateData
 from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup
 
 # 분류 코드는 영문 두 글자(CA, EX) 뒤에 숫자다. 문자 순서로는 CA10 이 CA2 보다 앞이므로
 # 세 번째 글자부터를 숫자로 바꿔 정렬한다.
-_CODE_NUMBER = "CAST(SUBSTRING(code, 3) AS UNSIGNED)"
+# 검색하면 다른 분류 테이블과 조인하므로 테이블 이름을 붙인다.
+_LARGE_CODE_NUMBER = "CAST(SUBSTRING(large_checkups.code, 3) AS UNSIGNED)"
+_MIDDLE_CODE_NUMBER = "CAST(SUBSTRING(middle_checkups.code, 3) AS UNSIGNED)"
 
 
 class CheckupItemRepository:
-    async def find_large_checkups(self) -> list[LargeCheckup]:
-        """코드 뒤 숫자 순서."""
-        return (
-            await LargeCheckup.all()
-            .annotate(code_number=RawSQL(_CODE_NUMBER))
-            .order_by("code_number", "id")
+    async def find_large_checkups(self, *, search: str | None = None) -> list[LargeCheckup]:
+        """코드 뒤 숫자 순서.
+
+        search: 대분류 또는 그 아래 중분류의 이름·코드에 이 글자가 들어간 대분류만.
+        """
+        queryset = LargeCheckup.all()
+        if search is not None:
+            queryset = queryset.filter(
+                Q(name__icontains=search)
+                | Q(code__icontains=search)
+                | Q(middle_checkups__name__icontains=search)
+                | Q(middle_checkups__code__icontains=search)
+            ).distinct()
+        return await queryset.annotate(code_number=RawSQL(_LARGE_CODE_NUMBER)).order_by(
+            "code_number", "id"
         )
 
-    async def find_middle_checkups(self) -> list[MiddleCheckup]:
-        """코드 뒤 숫자 순서."""
-        return (
-            await MiddleCheckup.all()
-            .annotate(code_number=RawSQL(_CODE_NUMBER))
-            .order_by("code_number", "id")
+    async def find_middle_checkups(self, *, search: str | None = None) -> list[MiddleCheckup]:
+        """코드 뒤 숫자 순서.
+
+        search: 중분류 또는 그 위 대분류의 이름·코드에 이 글자가 들어간 중분류만.
+        대분류가 맞으면 그 아래 중분류가 모두 나온다.
+        """
+        queryset = MiddleCheckup.all()
+        if search is not None:
+            queryset = queryset.filter(
+                Q(name__icontains=search)
+                | Q(code__icontains=search)
+                | Q(large_checkup__name__icontains=search)
+                | Q(large_checkup__code__icontains=search)
+            )
+        return await queryset.annotate(code_number=RawSQL(_MIDDLE_CODE_NUMBER)).order_by(
+            "code_number", "id"
         )
 
     async def get_large_checkup(self, large_checkup_id: int) -> LargeCheckup | None:

@@ -22,6 +22,7 @@ from app.checkup_items.schemas import (
     LargeCheckupCreateRequest,
     LargeCheckupResponse,
     LargeCheckupTreeItem,
+    LargeCheckupTreeQuery,
     LargeCheckupUpdateRequest,
     MiddleCheckupCreateData,
     MiddleCheckupCreateRequest,
@@ -111,7 +112,7 @@ async def test_list_large_checkups_groups_middles_under_large(
         MiddleCheckup(id=11, code="EX2", name="간", large_checkup_id=1),
     ]
 
-    result = await service.list_large_checkups()
+    result = await service.list_large_checkups(LargeCheckupTreeQuery())
 
     assert result == [
         LargeCheckupTreeItem(
@@ -133,9 +134,27 @@ async def test_list_large_checkups_no_large_returns_empty(
     repository.find_large_checkups.return_value = []
     repository.find_middle_checkups.return_value = []
 
-    result = await service.list_large_checkups()
+    result = await service.list_large_checkups(LargeCheckupTreeQuery())
 
     assert result == []
+
+
+@pytest.mark.parametrize(("search", "expected"), [("CA1", "CA1"), ("  ", None), (None, None)])
+async def test_list_large_checkups_passes_search_blank_as_none(
+    service: CheckupItemService,
+    repository: AsyncMock,
+    search: str | None,
+    expected: str | None,
+) -> None:
+    repository.find_large_checkups.return_value = []
+    repository.find_middle_checkups.return_value = []
+
+    await service.list_large_checkups(
+        LargeCheckupTreeQuery.model_validate({"search": search}, by_name=True)
+    )
+
+    repository.find_large_checkups.assert_awaited_once_with(search=expected)
+    repository.find_middle_checkups.assert_awaited_once_with(search=expected)
 
 
 async def test_create_large_checkup_new_code_saves_and_records(

@@ -19,6 +19,7 @@ from app.checkup_items.schemas import (
     LargeCheckupCreateRequest,
     LargeCheckupResponse,
     LargeCheckupTreeItem,
+    LargeCheckupTreeQuery,
     LargeCheckupUpdateRequest,
     MiddleCheckupCreateData,
     MiddleCheckupCreateRequest,
@@ -35,10 +36,15 @@ class CheckupItemService:
         self.repository = repository
         self.audit_service = audit_service
 
-    async def list_large_checkups(self) -> list[LargeCheckupTreeItem]:
-        """분류 나무. 대분류·중분류 모두 코드 뒤 숫자 순서."""
-        larges = await self.repository.find_large_checkups()
-        middles = await self.repository.find_middle_checkups()
+    async def list_large_checkups(self, query: LargeCheckupTreeQuery) -> list[LargeCheckupTreeItem]:
+        """분류 트리뷰. 대분류·중분류 모두 코드 뒤 숫자 순서.
+
+        검색어가 있으면 맞는 대분류는 중분류를 모두, 중분류만 맞는 대분류는 맞는 중분류만 담는다.
+        """
+        # 빈 검색어는 검색하지 않은 것과 같다.
+        search = query.search or None
+        larges = await self.repository.find_large_checkups(search=search)
+        middles = await self.repository.find_middle_checkups(search=search)
         middles_by_large: defaultdict[int, list[MiddleCheckupTreeItem]] = defaultdict(list)
         for middle in middles:
             middles_by_large[middle.large_checkup_id].append(

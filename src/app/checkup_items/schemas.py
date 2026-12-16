@@ -11,6 +11,7 @@ LARGE_CHECKUP_CODE_PATTERN = r"^CA[1-9]\d{0,7}$"
 # 중분류 코드: EX 뒤에 숫자, 규칙은 대분류와 같다.
 MIDDLE_CHECKUP_CODE_PATTERN = r"^EX[1-9]\d{0,7}$"
 # DB 칸 길이와 같게 둔다.
+_SEARCH_MAX_LENGTH = 30
 _LARGE_CHECKUP_NAME_MAX_LENGTH = 30
 _MIDDLE_CHECKUP_NAME_MAX_LENGTH = 30
 
@@ -39,6 +40,23 @@ class MiddleCheckupTreeItem(Schema):
     id: int = Field(description="중분류 번호")
     code: str = Field(description="중분류 코드 (EX 뒤에 숫자)")
     name: str = Field(description="중분류 이름")
+
+
+class LargeCheckupTreeQuery(RequestSchema):
+    """분류 트리뷰 검색 조건 (쿼리 파라미터). 모두 선택."""
+
+    search: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=_SEARCH_MAX_LENGTH)]
+        | None
+    ) = Field(
+        default=None,
+        description=(
+            "대분류·중분류의 이름 또는 코드에 이 글자가 들어간 것만"
+            " (대소문자 무시, 띄어쓰기는 그대로)."
+            " 대분류가 맞으면 그 아래 중분류를 모두, 중분류만 맞으면 맞는 중분류만 준다."
+            " 비어 있으면 모두"
+        ),
+    )
 
 
 class LargeCheckupTreeItem(Schema):

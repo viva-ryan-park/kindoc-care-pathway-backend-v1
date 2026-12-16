@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, status
+from fastapi import APIRouter, Depends, Path, Query, status
 
 from app.auth.dependencies import get_client_info, get_current_admin
 from app.auth.schemas import ClientInfo, CurrentAccount
@@ -9,6 +9,7 @@ from app.checkup_items.schemas import (
     LargeCheckupCreateRequest,
     LargeCheckupResponse,
     LargeCheckupTreeItem,
+    LargeCheckupTreeQuery,
     LargeCheckupUpdateRequest,
     MiddleCheckupCreateRequest,
     MiddleCheckupResponse,
@@ -31,13 +32,18 @@ middle_checkup_router = APIRouter(
     "",
     response_model=ApiResponse[list[LargeCheckupTreeItem]],
     status_code=status.HTTP_200_OK,
-    summary="분류 나무",
+    summary="분류 트리뷰",
 )
 async def list_large_checkups(
+    query: Annotated[LargeCheckupTreeQuery, Query()],
     service: Annotated[CheckupItemService, Depends(get_checkup_item_service)],
 ) -> ApiResponse[list[LargeCheckupTreeItem]]:
-    """모든 대분류와 그 아래 중분류. 둘 다 코드 뒤 숫자 순서 (CA2 가 CA10 보다 앞)."""
-    return ok(await service.list_large_checkups())
+    """대분류와 그 아래 중분류. 둘 다 코드 뒤 숫자 순서 (CA2 가 CA10 보다 앞).
+
+    search 가 있으면 맞는 대분류는 중분류를 모두, 중분류만 맞는 대분류는 맞는 중분류만 담고,
+    맞는 것이 없는 대분류는 뺀다. 결과가 없으면 빈 배열.
+    """
+    return ok(await service.list_large_checkups(query))
 
 
 @large_checkup_router.post(

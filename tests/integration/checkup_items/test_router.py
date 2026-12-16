@@ -54,6 +54,53 @@ async def test_list_large_checkups_returns_tree_in_code_number_order(
     ]
 
 
+async def test_list_large_checkups_search_returns_matching_tree(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    liver = await create_large_checkup(code="CA2", name="간 기능")
+    ast = await create_middle_checkup(code="EX1", name="효소", large_checkup=liver)
+    blood = await create_large_checkup(code="CA10", name="혈액")
+    lipid = await create_middle_checkup(code="EX3", name="간 지질", large_checkup=blood)
+    await create_middle_checkup(code="EX4", name="빈혈", large_checkup=blood)
+    await create_large_checkup(code="CA11", name="소변")
+
+    response = await client.get(_LARGE_URL, params={"search": " 간 "}, headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["data"] == [
+        {
+            "id": liver.id,
+            "code": "CA2",
+            "name": "간 기능",
+            "middleCheckups": [{"id": ast.id, "code": "EX1", "name": "효소"}],
+        },
+        {
+            "id": blood.id,
+            "code": "CA10",
+            "name": "혈액",
+            "middleCheckups": [{"id": lipid.id, "code": "EX3", "name": "간 지질"}],
+        },
+    ]
+
+
+async def test_list_large_checkups_search_no_match_returns_empty(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    await create_middle_checkup(code="EX1", name="효소")
+
+    response = await client.get(_LARGE_URL, params={"search": "없는말"}, headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["data"] == []
+
+
+async def test_list_large_checkups_search_too_long_returns_400(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+
+    response = await client.get(_LARGE_URL, params={"search": "가" * 31}, headers=headers)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
 async def test_list_large_checkups_hospital_account_returns_403(client: AsyncClient) -> None:
     headers = await _login_headers(
         client, account_role=AccountRole.USER, center_id=(await create_checkup_center()).id

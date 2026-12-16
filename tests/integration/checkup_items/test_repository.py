@@ -220,3 +220,43 @@ async def test_update_small_checkups_large_checkup_changes_only_that_middle() ->
     assert (
         await SmallCheckup.get(id=untouched.id)
     ).large_checkup_id == other_middle.large_checkup_id
+
+
+async def test_find_checkups_search_large_match_returns_all_its_middles() -> None:
+    large = await create_large_checkup(code="CA5", name="간 기능")
+    lipid = await create_middle_checkup(code="EX1", name="지질", large_checkup=large)
+    enzyme = await create_middle_checkup(code="EX2", name="효소", large_checkup=large)
+    await create_middle_checkup(code="EX3", name="소변", large_checkup=await create_large_checkup())
+    repository = CheckupItemRepository()
+
+    larges = await repository.find_large_checkups(search="간 기능")
+    middles = await repository.find_middle_checkups(search="간 기능")
+
+    assert [item.id for item in larges] == [large.id]
+    assert [item.id for item in middles] == [lipid.id, enzyme.id]
+
+
+async def test_find_checkups_search_middle_match_returns_only_matching_middles() -> None:
+    large = await create_large_checkup(code="CA5", name="혈액")
+    lipid = await create_middle_checkup(code="EX1", name="지질", large_checkup=large)
+    await create_middle_checkup(code="EX2", name="효소", large_checkup=large)
+    # 맞는 중분류가 둘인 대분류도 한 번만 나온다.
+    await create_middle_checkup(code="EX3", name="지질 2", large_checkup=large)
+    repository = CheckupItemRepository()
+
+    larges = await repository.find_large_checkups(search="지질")
+    middles = await repository.find_middle_checkups(search="지질")
+
+    assert [item.id for item in larges] == [large.id]
+    assert [item.code for item in middles] == ["EX1", "EX3"]
+    assert lipid.id == middles[0].id
+
+
+@pytest.mark.parametrize(("search", "count"), [("ca12", 1), ("ex7", 1), ("간기능", 0)])
+async def test_find_checkups_search_ignores_case_but_not_spaces(search: str, count: int) -> None:
+    large = await create_large_checkup(code="CA12", name="간 기능")
+    await create_middle_checkup(code="EX7", name="효소", large_checkup=large)
+
+    larges = await CheckupItemRepository().find_large_checkups(search=search)
+
+    assert len(larges) == count
