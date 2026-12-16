@@ -260,3 +260,68 @@ async def test_find_checkups_search_ignores_case_but_not_spaces(search: str, cou
     larges = await CheckupItemRepository().find_large_checkups(search=search)
 
     assert len(larges) == count
+
+
+async def test_find_small_checkups_orders_by_code_number() -> None:
+    for code in ["CH10", "CH2", "CH1"]:
+        await create_small_checkup(code=code)
+
+    smalls = await CheckupItemRepository().find_small_checkups()
+
+    assert [small.code for small in smalls] == ["CH1", "CH2", "CH10"]
+
+
+async def test_find_small_checkups_scope_filters_by_large_and_middle() -> None:
+    large = await create_large_checkup()
+    middle = await create_middle_checkup(large_checkup=large)
+    other_middle = await create_middle_checkup(large_checkup=large)
+    in_middle = await create_small_checkup(middle_checkup=middle)
+    in_other_middle = await create_small_checkup(middle_checkup=other_middle)
+    await create_small_checkup()
+    repository = CheckupItemRepository()
+
+    by_large = await repository.find_small_checkups(large_checkup_id=large.id)
+    by_middle = await repository.find_small_checkups(middle_checkup_id=middle.id)
+    by_both = await repository.find_small_checkups(
+        large_checkup_id=large.id, middle_checkup_id=middle.id
+    )
+    by_mismatch = await repository.find_small_checkups(
+        large_checkup_id=(await create_large_checkup()).id, middle_checkup_id=middle.id
+    )
+    by_unknown = await repository.find_small_checkups(middle_checkup_id=999999)
+
+    assert [small.id for small in by_large] == [in_middle.id, in_other_middle.id]
+    assert [small.id for small in by_middle] == [in_middle.id]
+    assert [small.id for small in by_both] == [in_middle.id]
+    assert by_mismatch == []
+    assert by_unknown == []
+
+
+@pytest.mark.parametrize(
+    ("search", "codes"),
+    [("ch12", ["CH12"]), ("콜레", ["CH12", "CH13"]), ("HDL 콜", ["CH12"]), ("HDL콜", [])],
+)
+async def test_find_small_checkups_search_name_or_code(search: str, codes: list[str]) -> None:
+    await create_small_checkup(code="CH12", name="HDL 콜레스테롤")
+    await create_small_checkup(code="CH13", name="총콜레스테롤")
+    await create_small_checkup(code="CH14", name="혈당")
+
+    smalls = await CheckupItemRepository().find_small_checkups(search=search)
+
+    assert [small.code for small in smalls] == codes
+
+
+async def test_find_small_checkups_flags_filter_with_and() -> None:
+    target = await create_small_checkup(
+        is_active=False, is_result_use=False, is_evaluation_use=True
+    )
+    await create_small_checkup(is_active=False, is_result_use=False, is_evaluation_use=False)
+    await create_small_checkup(is_active=False, is_result_use=True, is_evaluation_use=True)
+    await create_small_checkup(is_active=True, is_result_use=False, is_evaluation_use=True)
+    repository = CheckupItemRepository()
+
+    smalls = await repository.find_small_checkups(
+        is_active=False, is_result_use=False, is_evaluation_use=True
+    )
+
+    assert [small.id for small in smalls] == [target.id]

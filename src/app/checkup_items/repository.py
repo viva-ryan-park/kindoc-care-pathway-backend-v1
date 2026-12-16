@@ -10,6 +10,7 @@ from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup
 # 검색하면 다른 분류 테이블과 조인하므로 테이블 이름을 붙인다.
 _LARGE_CODE_NUMBER = "CAST(SUBSTRING(large_checkups.code, 3) AS UNSIGNED)"
 _MIDDLE_CODE_NUMBER = "CAST(SUBSTRING(middle_checkups.code, 3) AS UNSIGNED)"
+_SMALL_CODE_NUMBER = "CAST(SUBSTRING(small_checkups.code, 3) AS UNSIGNED)"
 
 
 class CheckupItemRepository:
@@ -45,6 +46,37 @@ class CheckupItemRepository:
                 | Q(large_checkup__code__icontains=search)
             )
         return await queryset.annotate(code_number=RawSQL(_MIDDLE_CODE_NUMBER)).order_by(
+            "code_number", "id"
+        )
+
+    async def find_small_checkups(
+        self,
+        *,
+        large_checkup_id: int | None = None,
+        middle_checkup_id: int | None = None,
+        search: str | None = None,
+        is_active: bool | None = None,
+        is_result_use: bool | None = None,
+        is_evaluation_use: bool | None = None,
+    ) -> list[SmallCheckup]:
+        """코드 뒤 숫자 순서. 응답에 중분류 이름이 들어가므로 함께 가져온다. 조건은 모두 AND.
+
+        search: 검사 이름 또는 코드에 이 글자가 들어간 소분류만.
+        """
+        queryset = SmallCheckup.all().select_related("middle_checkup")
+        if large_checkup_id is not None:
+            queryset = queryset.filter(large_checkup_id=large_checkup_id)
+        if middle_checkup_id is not None:
+            queryset = queryset.filter(middle_checkup_id=middle_checkup_id)
+        if search is not None:
+            queryset = queryset.filter(Q(name__icontains=search) | Q(code__icontains=search))
+        if is_active is not None:
+            queryset = queryset.filter(is_active=is_active)
+        if is_result_use is not None:
+            queryset = queryset.filter(is_result_use=is_result_use)
+        if is_evaluation_use is not None:
+            queryset = queryset.filter(is_evaluation_use=is_evaluation_use)
+        return await queryset.annotate(code_number=RawSQL(_SMALL_CODE_NUMBER)).order_by(
             "code_number", "id"
         )
 

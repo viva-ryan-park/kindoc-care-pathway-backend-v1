@@ -26,8 +26,11 @@ from app.checkup_items.schemas import (
     MiddleCheckupResponse,
     MiddleCheckupTreeItem,
     MiddleCheckupUpdateRequest,
+    SmallCheckupListItem,
+    SmallCheckupListQuery,
+    SmallCheckupMiddleSummary,
 )
-from app.db.models import LargeCheckup, MiddleCheckup
+from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup
 from app.enums.audit_logs import AuditAction, AuditTargetType
 
 
@@ -59,6 +62,23 @@ class CheckupItemService:
             )
             for large in larges
         ]
+
+    async def list_small_checkups(self, query: SmallCheckupListQuery) -> list[SmallCheckupListItem]:
+        """소분류 목록. 코드 뒤 숫자 순서, 조건은 모두 AND.
+
+        대분류와 중분류를 함께 주면 둘 다 맞는 것만 나온다 (중분류가 그 대분류 아래가 아니면
+        빈 목록). 없는 분류 번호도 오류 없이 빈 목록이다.
+        """
+        small_checkups = await self.repository.find_small_checkups(
+            large_checkup_id=query.large_checkup_id,
+            middle_checkup_id=query.middle_checkup_id,
+            # 빈 검색어는 검색하지 않은 것과 같다.
+            search=query.search or None,
+            is_active=query.is_active,
+            is_result_use=query.is_result_use,
+            is_evaluation_use=query.is_evaluation_use,
+        )
+        return [_to_small_list_item(small_checkup) for small_checkup in small_checkups]
 
     async def create_large_checkup(
         self, request: LargeCheckupCreateRequest, account: CurrentAccount, client: ClientInfo
@@ -244,4 +264,18 @@ def _to_middle_response(middle_checkup: MiddleCheckup) -> MiddleCheckupResponse:
         code=middle_checkup.code,
         name=middle_checkup.name,
         large_checkup_id=middle_checkup.large_checkup_id,
+    )
+
+
+def _to_small_list_item(small_checkup: SmallCheckup) -> SmallCheckupListItem:
+    middle_checkup = small_checkup.middle_checkup
+    return SmallCheckupListItem(
+        id=small_checkup.id,
+        code=small_checkup.code,
+        name=small_checkup.name,
+        middle_checkup=SmallCheckupMiddleSummary(id=middle_checkup.id, name=middle_checkup.name),
+        unit=small_checkup.unit,
+        is_result_use=small_checkup.is_result_use,
+        is_evaluation_use=small_checkup.is_evaluation_use,
+        is_active=small_checkup.is_active,
     )

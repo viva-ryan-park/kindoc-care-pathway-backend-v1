@@ -16,6 +16,7 @@ from tests.factories.checkup_items import (
 
 _LARGE_URL = "/api/v1/large-checkups"
 _MIDDLE_URL = "/api/v1/middle-checkups"
+_SMALL_URL = "/api/v1/small-checkups"
 
 
 async def _login_headers(
@@ -116,6 +117,7 @@ async def test_list_large_checkups_hospital_account_returns_403(client: AsyncCli
     ("method", "url"),
     [
         ("GET", _LARGE_URL),
+        ("GET", _SMALL_URL),
         ("POST", _LARGE_URL),
         ("PATCH", f"{_LARGE_URL}/1"),
         ("POST", _MIDDLE_URL),
@@ -248,6 +250,7 @@ async def test_update_large_checkup_unknown_id_returns_404(client: AsyncClient) 
 @pytest.mark.parametrize(
     ("method", "url"),
     [
+        ("GET", _SMALL_URL),
         ("POST", _LARGE_URL),
         ("PATCH", f"{_LARGE_URL}/1"),
         ("POST", _MIDDLE_URL),
@@ -411,3 +414,77 @@ async def test_update_middle_checkup_unknown_id_returns_404(client: AsyncClient)
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "MIDDLE_CHECKUP_NOT_FOUND"
+
+
+async def test_list_small_checkups_returns_items_with_conditions(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    middle = await create_middle_checkup(name="지질")
+    target = await create_small_checkup(
+        code="CH10", name="HDL 콜레스테롤", middle_checkup=middle, unit="mg/dL"
+    )
+    no_unit = await create_small_checkup(code="CH2", name="LDL 콜레스테롤", middle_checkup=middle)
+    await create_small_checkup(code="CH3", name="중성지방", middle_checkup=middle)
+    await create_small_checkup(
+        code="CH4", name="콜레스테롤 비율", middle_checkup=middle, is_active=False
+    )
+
+    response = await client.get(
+        _SMALL_URL,
+        params={
+            "largeCheckupId": middle.large_checkup_id,
+            "middleCheckupId": middle.id,
+            "search": "콜레",
+            "isActive": "true",
+        },
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"] == [
+        {
+            "id": no_unit.id,
+            "code": "CH2",
+            "name": "LDL 콜레스테롤",
+            "middleCheckup": {"id": middle.id, "name": "지질"},
+            "unit": "",
+            "isResultUse": True,
+            "isEvaluationUse": False,
+            "isActive": True,
+        },
+        {
+            "id": target.id,
+            "code": "CH10",
+            "name": "HDL 콜레스테롤",
+            "middleCheckup": {"id": middle.id, "name": "지질"},
+            "unit": "mg/dL",
+            "isResultUse": True,
+            "isEvaluationUse": False,
+            "isActive": True,
+        },
+    ]
+
+
+async def test_list_small_checkups_middle_not_under_large_returns_empty(
+    client: AsyncClient,
+) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    small = await create_small_checkup()
+    other_large = await create_large_checkup()
+
+    response = await client.get(
+        _SMALL_URL,
+        params={"largeCheckupId": other_large.id, "middleCheckupId": small.middle_checkup_id},
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"] == []
+
+
+async def test_list_small_checkups_unknown_field_returns_400(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+
+    response = await client.get(_SMALL_URL, params={"page": 1}, headers=headers)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"

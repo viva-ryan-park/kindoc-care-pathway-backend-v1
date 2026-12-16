@@ -59,6 +59,29 @@ class LargeCheckupTreeQuery(RequestSchema):
     )
 
 
+class SmallCheckupListQuery(RequestSchema):
+    """소분류 목록 검색 조건 (쿼리 파라미터). 모두 선택이고 모두 AND 로 건다."""
+
+    large_checkup_id: int | None = Field(default=None, description="이 대분류의 소분류만")
+    middle_checkup_id: int | None = Field(
+        default=None,
+        description="이 중분류의 소분류만. largeCheckupId 와 함께 오면 둘 다 맞는 것만",
+    )
+    search: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=_SEARCH_MAX_LENGTH)]
+        | None
+    ) = Field(
+        default=None,
+        description=(
+            "검사 이름 또는 CH 코드에 이 글자가 들어간 것만"
+            " (대소문자 무시, 띄어쓰기는 그대로). 비어 있으면 모두"
+        ),
+    )
+    is_active: bool | None = Field(default=None, description="사용 여부")
+    is_result_use: bool | None = Field(default=None, description="결과 입력 대상 여부")
+    is_evaluation_use: bool | None = Field(default=None, description="판정 항목 여부")
+
+
 class LargeCheckupTreeItem(Schema):
     """분류 나무의 대분류 하나와 그 아래 중분류."""
 
@@ -132,3 +155,21 @@ class MiddleCheckupCreateData:
     code: str
     name: str
     large_checkup_id: int
+
+
+class SmallCheckupMiddleSummary(Schema):
+    id: int = Field(description="중분류 번호")
+    name: str = Field(description="중분류 이름")
+
+
+class SmallCheckupListItem(Schema):
+    """소분류 목록의 한 줄."""
+
+    id: int = Field(description="소분류 번호")
+    code: str = Field(description="검사 코드 (CH 뒤에 숫자)")
+    name: str = Field(description="검사 이름")
+    middle_checkup: SmallCheckupMiddleSummary = Field(description="중분류")
+    unit: str = Field(description="측정 단위. 없으면 빈 문자열")
+    is_result_use: bool = Field(description="결과 입력 대상 여부")
+    is_evaluation_use: bool = Field(description="판정 항목 여부. 참이면 화면에서 바꿀 수 없다")
+    is_active: bool = Field(description="사용 여부")

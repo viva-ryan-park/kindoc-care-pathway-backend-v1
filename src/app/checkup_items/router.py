@@ -14,6 +14,8 @@ from app.checkup_items.schemas import (
     MiddleCheckupCreateRequest,
     MiddleCheckupResponse,
     MiddleCheckupUpdateRequest,
+    SmallCheckupListItem,
+    SmallCheckupListQuery,
 )
 from app.checkup_items.service import CheckupItemService
 from app.core.responses import ApiResponse, ok
@@ -25,6 +27,10 @@ large_checkup_router = APIRouter(
 
 middle_checkup_router = APIRouter(
     prefix="/middle-checkups", tags=["검사항목"], dependencies=[Depends(get_current_admin)]
+)
+
+small_checkup_router = APIRouter(
+    prefix="/small-checkups", tags=["검사항목"], dependencies=[Depends(get_current_admin)]
 )
 
 
@@ -135,3 +141,21 @@ async def update_middle_checkup(
     return ok(
         await service.update_middle_checkup(middle_checkup_id, request, current_account, client)
     )
+
+
+@small_checkup_router.get(
+    "",
+    response_model=ApiResponse[list[SmallCheckupListItem]],
+    status_code=status.HTTP_200_OK,
+    summary="소분류 목록",
+)
+async def list_small_checkups(
+    query: Annotated[SmallCheckupListQuery, Query()],
+    service: Annotated[CheckupItemService, Depends(get_checkup_item_service)],
+) -> ApiResponse[list[SmallCheckupListItem]]:
+    """페이지 없이 모두 준다. 코드 뒤 숫자 순서 (CH2 가 CH10 보다 앞). 조건은 모두 AND.
+
+    largeCheckupId 와 middleCheckupId 를 함께 보내면 둘 다 맞는 것만 (중분류가 그 대분류
+    아래가 아니면 빈 배열). 없는 분류 번호도 빈 배열.
+    """
+    return ok(await service.list_small_checkups(query))

@@ -31,6 +31,9 @@ async def create_small_checkup(
     code: str | None = None,
     name: str = "HDL 콜레스테롤",
     middle_checkup: MiddleCheckup | None = None,
+    unit: str = "",
+    is_active: bool = True,
+    is_result_use: bool = True,
     is_evaluation_use: bool = False,
 ) -> SmallCheckup:
     """DB 에 저장한다 (통합 테스트용). 중분류를 주지 않으면 새로 만든다.
@@ -46,6 +49,9 @@ async def create_small_checkup(
         detail="",
         precaution="",
         method="",
+        unit=unit,
+        is_active=is_active,
+        is_result_use=is_result_use,
         is_evaluation_use=is_evaluation_use,
     )
 

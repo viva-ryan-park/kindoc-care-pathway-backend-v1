@@ -29,9 +29,12 @@ from app.checkup_items.schemas import (
     MiddleCheckupResponse,
     MiddleCheckupTreeItem,
     MiddleCheckupUpdateRequest,
+    SmallCheckupListItem,
+    SmallCheckupListQuery,
+    SmallCheckupMiddleSummary,
 )
 from app.checkup_items.service import CheckupItemService
-from app.db.models import LargeCheckup, MiddleCheckup
+from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditTargetType
 
@@ -412,3 +415,54 @@ async def test_update_middle_checkup_unknown_id_raises_not_found(
 
     with pytest.raises(MiddleCheckupNotFoundError):
         await service.update_middle_checkup(7, _middle_update_request(name="지질"), _ADMIN, _CLIENT)
+
+
+async def test_list_small_checkups_passes_conditions_and_maps_items(
+    service: CheckupItemService, repository: AsyncMock
+) -> None:
+    middle = MiddleCheckup(id=10, code="EX1", name="지질", large_checkup_id=1)
+    small = SmallCheckup(
+        id=5,
+        code="CH5",
+        name="HDL",
+        unit="mg/dL",
+        is_active=True,
+        is_result_use=False,
+        is_evaluation_use=True,
+    )
+    small.middle_checkup = middle
+    repository.find_small_checkups.return_value = [small]
+    query = SmallCheckupListQuery.model_validate(
+        {
+            "large_checkup_id": 1,
+            "middle_checkup_id": 10,
+            "search": " ",
+            "is_active": True,
+            "is_result_use": False,
+            "is_evaluation_use": True,
+        },
+        by_name=True,
+    )
+
+    result = await service.list_small_checkups(query)
+
+    repository.find_small_checkups.assert_awaited_once_with(
+        large_checkup_id=1,
+        middle_checkup_id=10,
+        search=None,
+        is_active=True,
+        is_result_use=False,
+        is_evaluation_use=True,
+    )
+    assert result == [
+        SmallCheckupListItem(
+            id=5,
+            code="CH5",
+            name="HDL",
+            middle_checkup=SmallCheckupMiddleSummary(id=10, name="지질"),
+            unit="mg/dL",
+            is_result_use=False,
+            is_evaluation_use=True,
+            is_active=True,
+        )
+    ]
