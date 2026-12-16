@@ -4,7 +4,7 @@ import pytest
 from tortoise.exceptions import IntegrityError, OperationalError
 
 from app.checkup_items.repository import CheckupItemRepository
-from app.checkup_items.schemas import LargeCheckupCreateData
+from app.checkup_items.schemas import LargeCheckupCreateData, MiddleCheckupCreateData
 from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup, SmallCheckupCriteria
 from app.enums.checkup_items import SmallCheckupValueType
 from tests.factories.checkup_items import (
@@ -161,3 +161,62 @@ async def test_update_large_checkup_saves_changes() -> None:
 
 async def test_get_large_checkup_unknown_id_returns_none() -> None:
     assert await CheckupItemRepository().get_large_checkup(999999) is None
+
+
+async def test_exists_middle_checkup_code_matches_exact_code() -> None:
+    await create_middle_checkup(code="EX12")
+    repository = CheckupItemRepository()
+
+    assert await repository.exists_middle_checkup_code("EX12") is True
+    assert await repository.exists_middle_checkup_code("EX1") is False
+
+
+async def test_create_middle_checkup_saves_code_name_and_large() -> None:
+    large = await create_large_checkup()
+
+    created = await CheckupItemRepository().create_middle_checkup(
+        MiddleCheckupCreateData(code="EX159", name="기타", large_checkup_id=large.id)
+    )
+
+    saved = await MiddleCheckup.get(id=created.id)
+    assert (saved.code, saved.name, saved.large_checkup_id) == ("EX159", "기타", large.id)
+
+
+async def test_update_middle_checkup_saves_changes() -> None:
+    middle = await create_middle_checkup(code="EX3", name="지질")
+    other_large = await create_large_checkup()
+    repository = CheckupItemRepository()
+
+    await repository.update_middle_checkup(
+        middle, {"name": "지질 검사", "large_checkup_id": other_large.id}
+    )
+
+    saved = await repository.get_middle_checkup(middle.id)
+    assert saved is not None
+    assert (saved.code, saved.name, saved.large_checkup_id) == ("EX3", "지질 검사", other_large.id)
+
+
+async def test_get_middle_checkup_unknown_id_returns_none() -> None:
+    assert await CheckupItemRepository().get_middle_checkup(999999) is None
+
+
+async def test_update_small_checkups_large_checkup_changes_only_that_middle() -> None:
+    middle = await create_middle_checkup()
+    other_middle = await create_middle_checkup()
+    moved = [
+        await create_small_checkup(middle_checkup=middle),
+        await create_small_checkup(middle_checkup=middle, is_evaluation_use=True),
+    ]
+    untouched = await create_small_checkup(middle_checkup=other_middle)
+    new_large = await create_large_checkup()
+
+    count = await CheckupItemRepository().update_small_checkups_large_checkup(
+        middle.id, new_large.id
+    )
+
+    assert count == 2
+    for small in moved:
+        assert (await SmallCheckup.get(id=small.id)).large_checkup_id == new_large.id
+    assert (
+        await SmallCheckup.get(id=untouched.id)
+    ).large_checkup_id == other_middle.large_checkup_id

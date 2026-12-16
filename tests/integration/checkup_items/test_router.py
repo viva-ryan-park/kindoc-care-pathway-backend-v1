@@ -3,14 +3,19 @@
 import pytest
 from httpx import AsyncClient
 
-from app.db.models import AuditLog, LargeCheckup
+from app.db.models import AuditLog, LargeCheckup, MiddleCheckup, SmallCheckup
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
-from tests.factories.checkup_items import create_large_checkup, create_middle_checkup
+from tests.factories.checkup_items import (
+    create_large_checkup,
+    create_middle_checkup,
+    create_small_checkup,
+)
 
 _LARGE_URL = "/api/v1/large-checkups"
+_MIDDLE_URL = "/api/v1/middle-checkups"
 
 
 async def _login_headers(
@@ -62,7 +67,13 @@ async def test_list_large_checkups_hospital_account_returns_403(client: AsyncCli
 
 @pytest.mark.parametrize(
     ("method", "url"),
-    [("GET", _LARGE_URL), ("POST", _LARGE_URL), ("PATCH", f"{_LARGE_URL}/1")],
+    [
+        ("GET", _LARGE_URL),
+        ("POST", _LARGE_URL),
+        ("PATCH", f"{_LARGE_URL}/1"),
+        ("POST", _MIDDLE_URL),
+        ("PATCH", f"{_MIDDLE_URL}/1"),
+    ],
 )
 async def test_checkup_item_apis_no_token_returns_401(
     client: AsyncClient, method: str, url: str
@@ -187,17 +198,169 @@ async def test_update_large_checkup_unknown_id_returns_404(client: AsyncClient) 
     assert response.json()["error"]["code"] == "LARGE_CHECKUP_NOT_FOUND"
 
 
-@pytest.mark.parametrize(("method", "path"), [("POST", ""), ("PATCH", "/1")])
-async def test_change_large_checkup_hospital_account_returns_403(
-    client: AsyncClient, method: str, path: str
+@pytest.mark.parametrize(
+    ("method", "url"),
+    [
+        ("POST", _LARGE_URL),
+        ("PATCH", f"{_LARGE_URL}/1"),
+        ("POST", _MIDDLE_URL),
+        ("PATCH", f"{_MIDDLE_URL}/1"),
+    ],
+)
+async def test_change_checkup_category_hospital_account_returns_403(
+    client: AsyncClient, method: str, url: str
 ) -> None:
     headers = await _login_headers(
         client, account_role=AccountRole.USER, center_id=(await create_checkup_center()).id
     )
 
-    response = await client.request(
-        method, f"{_LARGE_URL}{path}", json={"code": "CA36", "name": "기타"}, headers=headers
-    )
+    response = await client.request(method, url, json={"name": "기타"}, headers=headers)
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "ADMIN_REQUIRED"
+
+
+async def test_create_middle_checkup_returns_201_and_records_audit(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    large = await create_large_checkup()
+
+    response = await client.post(
+        _MIDDLE_URL,
+        json={"code": " EX159 ", "name": " 기타 ", "largeCheckupId": large.id},
+        headers=headers,
+    )
+
+    assert response.status_code == 201
+    saved = await MiddleCheckup.get(code="EX159")
+    assert response.json()["data"] == {
+        "id": saved.id,
+        "code": "EX159",
+        "name": "기타",
+        "largeCheckupId": large.id,
+    }
+    log = await AuditLog.get(action=AuditAction.MIDDLE_CHECKUP_CREATED)
+    assert (log.target_type, log.target_id) == (AuditTargetType.MIDDLE_CHECKUP, str(saved.id))
+    assert log.after_value == {"code": "EX159", "name": "기타", "large_checkup_id": large.id}
+
+
+async def test_create_middle_checkup_existing_code_returns_409(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    middle = await create_middle_checkup(code="EX159")
+
+    response = await client.post(
+        _MIDDLE_URL,
+        json={"code": "EX159", "name": "기타", "largeCheckupId": middle.large_checkup_id},
+        headers=headers,
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "MIDDLE_CHECKUP_CODE_DUPLICATED"
+    assert not await AuditLog.filter(action=AuditAction.MIDDLE_CHECKUP_CREATED).exists()
+
+
+async def test_create_middle_checkup_unknown_large_returns_404(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+
+    response = await client.post(
+        _MIDDLE_URL,
+        json={"code": "EX159", "name": "기타", "largeCheckupId": 999999},
+        headers=headers,
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "LARGE_CHECKUP_NOT_FOUND"
+    assert not await MiddleCheckup.exists()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"code": "EX0159", "name": "기타"},
+        {"code": "EX0", "name": "기타"},
+        {"code": "CA159", "name": "기타"},
+        {"code": "EX100000000", "name": "기타"},
+        {"code": "EX159", "name": "  "},
+        {"code": "EX159", "name": "가" * 31},
+        {"code": "EX159"},
+    ],
+)
+async def test_create_middle_checkup_invalid_body_returns_400(
+    client: AsyncClient, body: dict[str, object]
+) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    large = await create_large_checkup()
+
+    response = await client.post(
+        _MIDDLE_URL, json=body | {"largeCheckupId": large.id}, headers=headers
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert not await MiddleCheckup.exists()
+
+
+async def test_update_middle_checkup_move_large_moves_small_checkups(
+    client: AsyncClient,
+) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    middle = await create_middle_checkup(code="EX7", name="지질")
+    small = await create_small_checkup(middle_checkup=middle)
+    evaluation_small = await create_small_checkup(middle_checkup=middle, is_evaluation_use=True)
+    new_large = await create_large_checkup()
+
+    response = await client.patch(
+        f"{_MIDDLE_URL}/{middle.id}",
+        json={"name": "지질 검사", "largeCheckupId": new_large.id},
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"] == {
+        "id": middle.id,
+        "code": "EX7",
+        "name": "지질 검사",
+        "largeCheckupId": new_large.id,
+    }
+    for item in [small, evaluation_small]:
+        assert (await SmallCheckup.get(id=item.id)).large_checkup_id == new_large.id
+    log = await AuditLog.get(action=AuditAction.MIDDLE_CHECKUP_UPDATED)
+    assert (log.target_type, log.target_id) == (AuditTargetType.MIDDLE_CHECKUP, str(middle.id))
+    assert log.before_value == {"name": "지질", "large_checkup_id": middle.large_checkup_id}
+    assert log.after_value == {"name": "지질 검사", "large_checkup_id": new_large.id}
+
+
+async def test_update_middle_checkup_unknown_large_keeps_everything(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    middle = await create_middle_checkup(name="지질")
+
+    response = await client.patch(
+        f"{_MIDDLE_URL}/{middle.id}",
+        json={"name": "지질 검사", "largeCheckupId": 999999},
+        headers=headers,
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "LARGE_CHECKUP_NOT_FOUND"
+    saved = await MiddleCheckup.get(id=middle.id)
+    assert (saved.name, saved.large_checkup_id) == ("지질", middle.large_checkup_id)
+
+
+async def test_update_middle_checkup_code_field_returns_400(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    middle = await create_middle_checkup(code="EX7")
+
+    response = await client.patch(
+        f"{_MIDDLE_URL}/{middle.id}", json={"code": "EX8"}, headers=headers
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_update_middle_checkup_unknown_id_returns_404(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+
+    response = await client.patch(f"{_MIDDLE_URL}/999999", json={"name": "지질"}, headers=headers)
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "MIDDLE_CHECKUP_NOT_FOUND"

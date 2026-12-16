@@ -10,6 +10,8 @@ from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_items.exceptions import (
     LargeCheckupCodeDuplicatedError,
     LargeCheckupNotFoundError,
+    MiddleCheckupCodeDuplicatedError,
+    MiddleCheckupNotFoundError,
 )
 from app.checkup_items.repository import CheckupItemRepository
 from app.checkup_items.schemas import (
@@ -18,9 +20,13 @@ from app.checkup_items.schemas import (
     LargeCheckupResponse,
     LargeCheckupTreeItem,
     LargeCheckupUpdateRequest,
+    MiddleCheckupCreateData,
+    MiddleCheckupCreateRequest,
+    MiddleCheckupResponse,
     MiddleCheckupTreeItem,
+    MiddleCheckupUpdateRequest,
 )
-from app.db.models import LargeCheckup
+from app.db.models import LargeCheckup, MiddleCheckup
 from app.enums.audit_logs import AuditAction, AuditTargetType
 
 
@@ -63,6 +69,7 @@ class CheckupItemService:
                 large_checkup = await self.repository.create_large_checkup(data)
                 await self._record(
                     AuditAction.LARGE_CHECKUP_CREATED,
+                    AuditTargetType.LARGE_CHECKUP,
                     large_checkup.id,
                     account_actor(account),
                     client,
@@ -99,6 +106,7 @@ class CheckupItemService:
                 await self.repository.update_large_checkup(large_checkup, changes)
                 await self._record(
                     AuditAction.LARGE_CHECKUP_UPDATED,
+                    AuditTargetType.LARGE_CHECKUP,
                     large_checkup.id,
                     account_actor(account),
                     client,
@@ -107,9 +115,96 @@ class CheckupItemService:
                 )
         return _to_response(large_checkup)
 
+    async def create_middle_checkup(
+        self, request: MiddleCheckupCreateRequest, account: CurrentAccount, client: ClientInfo
+    ) -> MiddleCheckupResponse:
+        """중분류를 등록하고 감사 기록을 남긴다.
+
+        - 없는 대분류: LargeCheckupNotFoundError (404)
+        - 이미 있는 코드: MiddleCheckupCodeDuplicatedError (409)
+        """
+        try:
+            async with in_transaction():
+                await self._ensure_large_checkup(request.large_checkup_id)
+                if await self.repository.exists_middle_checkup_code(request.code):
+                    raise MiddleCheckupCodeDuplicatedError()
+                data = MiddleCheckupCreateData(
+                    code=request.code,
+                    name=request.name,
+                    large_checkup_id=request.large_checkup_id,
+                )
+                middle_checkup = await self.repository.create_middle_checkup(data)
+                await self._record(
+                    AuditAction.MIDDLE_CHECKUP_CREATED,
+                    AuditTargetType.MIDDLE_CHECKUP,
+                    middle_checkup.id,
+                    account_actor(account),
+                    client,
+                    after_value={
+                        "code": data.code,
+                        "name": data.name,
+                        "large_checkup_id": data.large_checkup_id,
+                    },
+                )
+        except IntegrityError as error:
+            # 위에서 확인한 뒤 같은 코드가 동시에 저장되면 DB 고유 제약이 막는다.
+            raise MiddleCheckupCodeDuplicatedError() from error
+        return _to_middle_response(middle_checkup)
+
+    async def update_middle_checkup(
+        self,
+        middle_checkup_id: int,
+        request: MiddleCheckupUpdateRequest,
+        account: CurrentAccount,
+        client: ClientInfo,
+    ) -> MiddleCheckupResponse:
+        """보낸 칸 가운데 바뀐 칸만 저장하고 감사 기록에 이전·새 값을 남긴다.
+
+        코드는 바꾸지 않는다. 대분류를 옮기면 하위 소분류의 대분류도 함께 바꾼다
+        (소분류도 대분류 번호를 가진다). 판정 항목인 소분류도 상위 분류는 바꿀 수 있다
+        (2026-12-16 결정). 바뀐 칸이 없으면 저장도 기록도 하지 않는다.
+
+        - 없는 중분류: MiddleCheckupNotFoundError (404)
+        - 옮길 대분류가 없음: LargeCheckupNotFoundError (404)
+        """
+        async with in_transaction():
+            middle_checkup = await self.repository.get_middle_checkup(middle_checkup_id)
+            if middle_checkup is None:
+                raise MiddleCheckupNotFoundError()
+            sent = request.model_dump(by_alias=False, exclude_none=True)
+            changes = {
+                name: value
+                for name, value in sent.items()
+                if getattr(middle_checkup, name) != value
+            }
+            if "large_checkup_id" in changes:
+                await self._ensure_large_checkup(changes["large_checkup_id"])
+            if changes:
+                before_value = {name: getattr(middle_checkup, name) for name in changes}
+                await self.repository.update_middle_checkup(middle_checkup, changes)
+                if "large_checkup_id" in changes:
+                    await self.repository.update_small_checkups_large_checkup(
+                        middle_checkup.id, changes["large_checkup_id"]
+                    )
+                await self._record(
+                    AuditAction.MIDDLE_CHECKUP_UPDATED,
+                    AuditTargetType.MIDDLE_CHECKUP,
+                    middle_checkup.id,
+                    account_actor(account),
+                    client,
+                    before_value=before_value,
+                    after_value=changes,
+                )
+        return _to_middle_response(middle_checkup)
+
+    async def _ensure_large_checkup(self, large_checkup_id: int) -> None:
+        if await self.repository.get_large_checkup(large_checkup_id) is None:
+            raise LargeCheckupNotFoundError()
+
     async def _record(
         self,
         action: AuditAction,
+        target_type: AuditTargetType,
         target_id: int,
         actor: AuditActor,
         client: ClientInfo,
@@ -121,7 +216,7 @@ class CheckupItemService:
             AuditEntry(
                 action=action,
                 actor=actor,
-                target_type=AuditTargetType.LARGE_CHECKUP,
+                target_type=target_type,
                 target_id=str(target_id),
                 before_value=before_value,
                 after_value=after_value,
@@ -134,4 +229,13 @@ class CheckupItemService:
 def _to_response(large_checkup: LargeCheckup) -> LargeCheckupResponse:
     return LargeCheckupResponse(
         id=large_checkup.id, code=large_checkup.code, name=large_checkup.name
+    )
+
+
+def _to_middle_response(middle_checkup: MiddleCheckup) -> MiddleCheckupResponse:
+    return MiddleCheckupResponse(
+        id=middle_checkup.id,
+        code=middle_checkup.code,
+        name=middle_checkup.name,
+        large_checkup_id=middle_checkup.large_checkup_id,
     )

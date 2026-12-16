@@ -52,6 +52,11 @@ class AuditAction(StrEnum):
     LARGE_CHECKUP_CREATED = "LARGE_CHECKUP_CREATED"
     # before_value·after_value 에 바뀐 칸만. 바뀐 칸이 없으면 남기지 않는다.
     LARGE_CHECKUP_UPDATED = "LARGE_CHECKUP_UPDATED"
+    # after_value 에 저장한 칸 전부.
+    MIDDLE_CHECKUP_CREATED = "MIDDLE_CHECKUP_CREATED"
+    # before_value·after_value 에 바뀐 칸만. 바뀐 칸이 없으면 남기지 않는다.
+    # 대분류를 옮기면 하위 소분류의 대분류도 함께 바뀌지만 소분류마다 따로 남기지 않는다.
+    MIDDLE_CHECKUP_UPDATED = "MIDDLE_CHECKUP_UPDATED"
 
 
 class AuditTargetType(StrEnum):
@@ -61,6 +66,7 @@ class AuditTargetType(StrEnum):
     CHECKUP_CENTER = "CHECKUP_CENTER"
     CENTER_GROUP = "CENTER_GROUP"
     LARGE_CHECKUP = "LARGE_CHECKUP"
+    MIDDLE_CHECKUP = "MIDDLE_CHECKUP"
 
 
 class AuditReason(StrEnum):

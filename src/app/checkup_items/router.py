@@ -10,6 +10,9 @@ from app.checkup_items.schemas import (
     LargeCheckupResponse,
     LargeCheckupTreeItem,
     LargeCheckupUpdateRequest,
+    MiddleCheckupCreateRequest,
+    MiddleCheckupResponse,
+    MiddleCheckupUpdateRequest,
 )
 from app.checkup_items.service import CheckupItemService
 from app.core.responses import ApiResponse, ok
@@ -17,6 +20,10 @@ from app.core.responses import ApiResponse, ok
 # 검사항목 관리는 관리자 누구나 쓴다. 병원 담당자는 403 ADMIN_REQUIRED.
 large_checkup_router = APIRouter(
     prefix="/large-checkups", tags=["검사항목"], dependencies=[Depends(get_current_admin)]
+)
+
+middle_checkup_router = APIRouter(
+    prefix="/middle-checkups", tags=["검사항목"], dependencies=[Depends(get_current_admin)]
 )
 
 
@@ -74,4 +81,51 @@ async def update_large_checkup(
     """
     return ok(
         await service.update_large_checkup(large_checkup_id, request, current_account, client)
+    )
+
+
+@middle_checkup_router.post(
+    "",
+    response_model=ApiResponse[MiddleCheckupResponse],
+    status_code=status.HTTP_201_CREATED,
+    summary="중분류 등록",
+)
+async def create_middle_checkup(
+    request: MiddleCheckupCreateRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_admin)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[CheckupItemService, Depends(get_checkup_item_service)],
+) -> ApiResponse[MiddleCheckupResponse]:
+    """코드 중복은 따로 미리 확인하지 않고 저장할 때 막는다.
+
+    - 404 LARGE_CHECKUP_NOT_FOUND: 없는 대분류
+    - 409 MIDDLE_CHECKUP_CODE_DUPLICATED: 이미 있는 코드
+    - 400 VALIDATION_ERROR: 코드가 EX 뒤 숫자가 아님(0 으로 시작 포함), 이름이 비었거나 30자 넘음
+    """
+    return ok(await service.create_middle_checkup(request, current_account, client))
+
+
+@middle_checkup_router.patch(
+    "/{middleCheckupId}",
+    response_model=ApiResponse[MiddleCheckupResponse],
+    status_code=status.HTTP_200_OK,
+    summary="중분류 수정",
+)
+async def update_middle_checkup(
+    # 경로의 이름도 밖에 보이므로 camelCase 로 둔다 (문서, 검증 오류 위치).
+    middle_checkup_id: Annotated[int, Path(alias="middleCheckupId", description="중분류 번호")],
+    request: MiddleCheckupUpdateRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_admin)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[CheckupItemService, Depends(get_checkup_item_service)],
+) -> ApiResponse[MiddleCheckupResponse]:
+    """이름과 대분류를 바꾼다. 대분류를 옮기면 하위 소분류의 대분류도 함께 바뀐다.
+    코드는 바꿀 수 없다 (보내면 400).
+
+    - 404 MIDDLE_CHECKUP_NOT_FOUND: 없는 중분류
+    - 404 LARGE_CHECKUP_NOT_FOUND: 옮길 대분류가 없음
+    - 400 VALIDATION_ERROR: 이름이 비었거나 30자 넘음, code 등 모르는 칸
+    """
+    return ok(
+        await service.update_middle_checkup(middle_checkup_id, request, current_account, client)
     )

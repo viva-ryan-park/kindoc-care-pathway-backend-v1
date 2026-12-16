@@ -13,6 +13,8 @@ from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_items.exceptions import (
     LargeCheckupCodeDuplicatedError,
     LargeCheckupNotFoundError,
+    MiddleCheckupCodeDuplicatedError,
+    MiddleCheckupNotFoundError,
 )
 from app.checkup_items.repository import CheckupItemRepository
 from app.checkup_items.schemas import (
@@ -21,7 +23,11 @@ from app.checkup_items.schemas import (
     LargeCheckupResponse,
     LargeCheckupTreeItem,
     LargeCheckupUpdateRequest,
+    MiddleCheckupCreateData,
+    MiddleCheckupCreateRequest,
+    MiddleCheckupResponse,
     MiddleCheckupTreeItem,
+    MiddleCheckupUpdateRequest,
 )
 from app.checkup_items.service import CheckupItemService
 from app.db.models import LargeCheckup, MiddleCheckup
@@ -68,13 +74,14 @@ def _entry(
     action: AuditAction,
     target_id: int,
     *,
+    target_type: AuditTargetType = AuditTargetType.LARGE_CHECKUP,
     before_value: dict[str, object] | None = None,
     after_value: dict[str, object] | None = None,
 ) -> AuditEntry:
     return AuditEntry(
         action=action,
         actor=account_actor(_ADMIN),
-        target_type=AuditTargetType.LARGE_CHECKUP,
+        target_type=target_type,
         target_id=str(target_id),
         before_value=before_value,
         after_value=after_value,
@@ -223,3 +230,166 @@ async def test_update_large_checkup_unknown_id_raises_not_found(
         await service.update_large_checkup(3, _update_request(name="혈액"), _ADMIN, _CLIENT)
 
     audit_service.record.assert_not_awaited()
+
+
+def _middle_create_request(**fields: object) -> MiddleCheckupCreateRequest:
+    values: dict[str, object] = {"code": "EX159", "name": "기타", "large_checkup_id": 1}
+    return MiddleCheckupCreateRequest.model_validate(values | fields, by_name=True)
+
+
+def _middle_update_request(**fields: object) -> MiddleCheckupUpdateRequest:
+    return MiddleCheckupUpdateRequest.model_validate(fields, by_name=True)
+
+
+def _middle() -> MiddleCheckup:
+    return MiddleCheckup(id=7, code="EX7", name="지질", large_checkup_id=1)
+
+
+async def test_create_middle_checkup_new_code_saves_and_records(
+    service: CheckupItemService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.get_large_checkup.return_value = LargeCheckup(id=1, code="CA1", name="혈액")
+    repository.exists_middle_checkup_code.return_value = False
+    repository.create_middle_checkup.return_value = MiddleCheckup(
+        id=159, code="EX159", name="기타", large_checkup_id=1
+    )
+
+    result = await service.create_middle_checkup(_middle_create_request(), _ADMIN, _CLIENT)
+
+    assert result == MiddleCheckupResponse(id=159, code="EX159", name="기타", large_checkup_id=1)
+    repository.create_middle_checkup.assert_awaited_once_with(
+        MiddleCheckupCreateData(code="EX159", name="기타", large_checkup_id=1)
+    )
+    audit_service.record.assert_awaited_once_with(
+        _entry(
+            AuditAction.MIDDLE_CHECKUP_CREATED,
+            159,
+            target_type=AuditTargetType.MIDDLE_CHECKUP,
+            after_value={"code": "EX159", "name": "기타", "large_checkup_id": 1},
+        )
+    )
+
+
+async def test_create_middle_checkup_unknown_large_raises_not_found(
+    service: CheckupItemService, repository: AsyncMock
+) -> None:
+    repository.get_large_checkup.return_value = None
+
+    with pytest.raises(LargeCheckupNotFoundError):
+        await service.create_middle_checkup(_middle_create_request(), _ADMIN, _CLIENT)
+
+    repository.create_middle_checkup.assert_not_awaited()
+
+
+async def test_create_middle_checkup_existing_code_raises_conflict(
+    service: CheckupItemService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.get_large_checkup.return_value = LargeCheckup(id=1, code="CA1", name="혈액")
+    repository.exists_middle_checkup_code.return_value = True
+
+    with pytest.raises(MiddleCheckupCodeDuplicatedError):
+        await service.create_middle_checkup(_middle_create_request(), _ADMIN, _CLIENT)
+
+    repository.create_middle_checkup.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+async def test_create_middle_checkup_integrity_error_raises_conflict(
+    service: CheckupItemService, repository: AsyncMock
+) -> None:
+    repository.get_large_checkup.return_value = LargeCheckup(id=1, code="CA1", name="혈액")
+    repository.exists_middle_checkup_code.return_value = False
+    repository.create_middle_checkup.side_effect = IntegrityError("duplicate code")
+
+    with pytest.raises(MiddleCheckupCodeDuplicatedError):
+        await service.create_middle_checkup(_middle_create_request(), _ADMIN, _CLIENT)
+
+
+async def test_update_middle_checkup_name_only_keeps_small_checkups(
+    service: CheckupItemService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    middle = _middle()
+    repository.get_middle_checkup.return_value = middle
+
+    await service.update_middle_checkup(
+        7, _middle_update_request(name="지질 검사", large_checkup_id=1), _ADMIN, _CLIENT
+    )
+
+    repository.update_middle_checkup.assert_awaited_once_with(middle, {"name": "지질 검사"})
+    repository.update_small_checkups_large_checkup.assert_not_awaited()
+    audit_service.record.assert_awaited_once_with(
+        _entry(
+            AuditAction.MIDDLE_CHECKUP_UPDATED,
+            7,
+            target_type=AuditTargetType.MIDDLE_CHECKUP,
+            before_value={"name": "지질"},
+            after_value={"name": "지질 검사"},
+        )
+    )
+
+
+async def test_update_middle_checkup_move_large_moves_small_checkups(
+    service: CheckupItemService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    middle = _middle()
+    repository.get_middle_checkup.return_value = middle
+    repository.get_large_checkup.return_value = LargeCheckup(id=2, code="CA2", name="소변")
+
+    await service.update_middle_checkup(
+        7, _middle_update_request(large_checkup_id=2), _ADMIN, _CLIENT
+    )
+
+    repository.get_large_checkup.assert_awaited_once_with(2)
+    repository.update_small_checkups_large_checkup.assert_awaited_once_with(7, 2)
+    audit_service.record.assert_awaited_once_with(
+        _entry(
+            AuditAction.MIDDLE_CHECKUP_UPDATED,
+            7,
+            target_type=AuditTargetType.MIDDLE_CHECKUP,
+            before_value={"large_checkup_id": 1},
+            after_value={"large_checkup_id": 2},
+        )
+    )
+
+
+async def test_update_middle_checkup_unknown_large_raises_not_found(
+    service: CheckupItemService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.get_middle_checkup.return_value = _middle()
+    repository.get_large_checkup.return_value = None
+
+    with pytest.raises(LargeCheckupNotFoundError):
+        await service.update_middle_checkup(
+            7, _middle_update_request(large_checkup_id=2), _ADMIN, _CLIENT
+        )
+
+    repository.update_middle_checkup.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+@pytest.mark.parametrize("fields", [{"name": "지질", "large_checkup_id": 1}, {}])
+async def test_update_middle_checkup_nothing_changed_skips_save_and_record(
+    service: CheckupItemService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    fields: dict[str, object],
+) -> None:
+    repository.get_middle_checkup.return_value = _middle()
+
+    result = await service.update_middle_checkup(
+        7, _middle_update_request(**fields), _ADMIN, _CLIENT
+    )
+
+    assert result == MiddleCheckupResponse(id=7, code="EX7", name="지질", large_checkup_id=1)
+    repository.get_large_checkup.assert_not_awaited()
+    repository.update_middle_checkup.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+async def test_update_middle_checkup_unknown_id_raises_not_found(
+    service: CheckupItemService, repository: AsyncMock
+) -> None:
+    repository.get_middle_checkup.return_value = None
+
+    with pytest.raises(MiddleCheckupNotFoundError):
+        await service.update_middle_checkup(7, _middle_update_request(name="지질"), _ADMIN, _CLIENT)
