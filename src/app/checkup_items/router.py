@@ -15,6 +15,8 @@ from app.checkup_items.schemas import (
     MiddleCheckupResponse,
     MiddleCheckupUpdateRequest,
     SmallCheckupCreateRequest,
+    SmallCheckupCriteriaResponse,
+    SmallCheckupCriteriaUpdateRequest,
     SmallCheckupListItem,
     SmallCheckupListQuery,
     SmallCheckupResponse,
@@ -197,7 +199,10 @@ async def get_small_checkup(
     small_checkup_id: Annotated[int, Path(alias="smallCheckupId", description="소분류 번호")],
     service: Annotated[CheckupItemService, Depends(get_checkup_item_service)],
 ) -> ApiResponse[SmallCheckupResponse]:
-    """- 404 SMALL_CHECKUP_NOT_FOUND: 없는 소분류"""
+    """해석 기준(criteria)은 지금 쓰는 것 하나다. 아직 없으면 null.
+
+    - 404 SMALL_CHECKUP_NOT_FOUND: 없는 소분류
+    """
     return ok(await service.get_small_checkup(small_checkup_id))
 
 
@@ -224,4 +229,36 @@ async def update_small_checkup(
     """
     return ok(
         await service.update_small_checkup(small_checkup_id, request, current_account, client)
+    )
+
+
+@small_checkup_router.put(
+    "/{smallCheckupId}/criteria",
+    response_model=ApiResponse[SmallCheckupCriteriaResponse],
+    status_code=status.HTTP_200_OK,
+    summary="해석 기준 바꾸기",
+)
+async def replace_small_checkup_criteria(
+    small_checkup_id: Annotated[int, Path(alias="smallCheckupId", description="소분류 번호")],
+    request: SmallCheckupCriteriaUpdateRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_admin)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[CheckupItemService, Depends(get_checkup_item_service)],
+) -> ApiResponse[SmallCheckupCriteriaResponse]:
+    """11칸을 모두 보낸다 (값이 없는 칸은 null). 지금 기준은 이력으로 남기고 새 기준을 쓴다.
+    기준이 없던 소분류는 첫 기준이 생긴다. 지금 기준과 모두 같으면 아무것도 바꾸지 않는다.
+    응답은 지금 쓰는 기준이다.
+
+    판정 방식(detailGraphType)과 기본 그래프 종류(basicGraphType)는 1→3, 2→4, 3→2, 5→0 짝만 쓴다.
+
+    - 404 SMALL_CHECKUP_NOT_FOUND: 없는 소분류
+    - 422 SMALL_CHECKUP_EVALUATION_LOCKED: 판정 항목
+    - 422 SMALL_CHECKUP_CRITERIA_GRAPH_TYPE_INVALID: 판정 방식과 기본 그래프 종류가 짝이 아님
+    - 422 SMALL_CHECKUP_CRITERIA_RANGE_INVALID: 최솟값이 최댓값보다 큼
+    - 400 VALIDATION_ERROR: 칸이 빠졌거나 형식이 틀림, 모르는 칸
+    """
+    return ok(
+        await service.replace_small_checkup_criteria(
+            small_checkup_id, request, current_account, client
+        )
     )

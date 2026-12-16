@@ -36,3 +36,17 @@ class SmallCheckupEvaluationLockedError(BusinessRuleError):
 
     code = "SMALL_CHECKUP_EVALUATION_LOCKED"
     message = "판정에 쓰는 검사 항목은 분류만 바꿀 수 있습니다."
+
+
+class SmallCheckupCriteriaGraphTypeInvalidError(BusinessRuleError):
+    """판정 방식과 기본 그래프 종류는 정해진 짝만 쓴다 (2026-12-16 결정)."""
+
+    code = "SMALL_CHECKUP_CRITERIA_GRAPH_TYPE_INVALID"
+    message = "판정 방식과 그래프 종류가 맞지 않습니다."
+
+
+class SmallCheckupCriteriaRangeInvalidError(BusinessRuleError):
+    """최소와 최대가 둘 다 있으면 최소가 최대보다 크면 안 된다 (2026-12-16 결정)."""
+
+    code = "SMALL_CHECKUP_CRITERIA_RANGE_INVALID"
+    message = "최솟값이 최댓값보다 큽니다."

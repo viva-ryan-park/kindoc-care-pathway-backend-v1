@@ -7,7 +7,7 @@ from app.checkup_items.schemas import (
     MiddleCheckupCreateData,
     SmallCheckupCreateData,
 )
-from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup
+from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup, SmallCheckupCriteria
 
 # 분류 코드는 영문 두 글자(CA, EX) 뒤에 숫자다. 문자 순서로는 CA10 이 CA2 보다 앞이므로
 # 세 번째 글자부터를 숫자로 바꿔 정렬한다.
@@ -130,6 +130,11 @@ class CheckupItemRepository:
             "large_checkup", "middle_checkup"
         )
 
+    async def get_small_checkup_for_update(self, small_checkup_id: int) -> SmallCheckup | None:
+        """트랜잭션이 끝날 때까지 행을 잠근다. 같은 소분류의 해석 기준을 동시에 바꾸면
+        한쪽이 기다리므로 지금 쓰는 기준이 둘이 되지 않는다."""
+        return await SmallCheckup.select_for_update().get_or_none(id=small_checkup_id)
+
     async def exists_small_checkup_code(self, code: str) -> bool:
         return await SmallCheckup.filter(code=code).exists()
 
@@ -154,3 +159,23 @@ class CheckupItemRepository:
     ) -> None:
         """changes: 바꿀 DB 칸 이름과 새 값."""
         await small_checkup.update_from_dict(changes).save()
+
+    async def get_active_criteria(self, small_checkup_id: int) -> SmallCheckupCriteria | None:
+        """지금 쓰는 해석 기준. 소분류마다 하나다."""
+        return await SmallCheckupCriteria.get_or_none(
+            small_checkup_id=small_checkup_id, is_active=True
+        )
+
+    async def replace_criteria(
+        self, small_checkup_id: int, values: dict[str, Any]
+    ) -> SmallCheckupCriteria:
+        """지금 기준을 끄고 새 기준을 넣는다. 기준 행은 고치지 않는다 (이 테이블이 이력이다).
+
+        values: 해석 기준 DB 칸 이름과 값 11개.
+        """
+        await SmallCheckupCriteria.filter(small_checkup_id=small_checkup_id, is_active=True).update(
+            is_active=False
+        )
+        return await SmallCheckupCriteria.create(
+            small_checkup_id=small_checkup_id, is_active=True, **values
+        )

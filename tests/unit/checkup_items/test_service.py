@@ -16,6 +16,8 @@ from app.checkup_items.exceptions import (
     MiddleCheckupCodeDuplicatedError,
     MiddleCheckupNotFoundError,
     SmallCheckupCodeDuplicatedError,
+    SmallCheckupCriteriaGraphTypeInvalidError,
+    SmallCheckupCriteriaRangeInvalidError,
     SmallCheckupEvaluationLockedError,
     SmallCheckupNotFoundError,
 )
@@ -34,13 +36,15 @@ from app.checkup_items.schemas import (
     MiddleCheckupUpdateRequest,
     SmallCheckupCreateData,
     SmallCheckupCreateRequest,
+    SmallCheckupCriteriaResponse,
+    SmallCheckupCriteriaUpdateRequest,
     SmallCheckupListItem,
     SmallCheckupListQuery,
     SmallCheckupMiddleSummary,
     SmallCheckupUpdateRequest,
 )
 from app.checkup_items.service import CheckupItemService
-from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup
+from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup, SmallCheckupCriteria
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.enums.checkup_items import SmallCheckupValueType
@@ -61,6 +65,8 @@ _CLIENT = ClientInfo(ip_address="203.0.113.5", user_agent="Chrome/1")
 def repository(mocker: MockerFixture) -> AsyncMock:
     # autospec: 실제 repository 에 없는 메서드를 부르거나 인자를 틀리면 테스트가 실패한다.
     mock: AsyncMock = mocker.create_autospec(CheckupItemRepository, instance=True)
+    # 소분류 상세 응답을 만들 때 부른다. 따로 정하지 않으면 해석 기준이 없는 소분류다.
+    mock.get_active_criteria.return_value = None
     return mock
 
 
@@ -722,3 +728,230 @@ async def test_update_small_checkup_unknown_id_raises_not_found(
 
     with pytest.raises(SmallCheckupNotFoundError):
         await service.update_small_checkup(12, _small_update_request(name="HDL"), _ADMIN, _CLIENT)
+
+
+# 판정 방식 3(min~max 정상)의 해석 기준 11칸. DB 칸 이름.
+_CRITERIA_VALUES: dict[str, object] = {
+    "male_min": 40.0,
+    "male_max": 60.0,
+    "female_min": 45.0,
+    "female_max": 65.0,
+    "graph_male_min": 0.0,
+    "graph_male_max": 80.0,
+    "graph_female_min": 0.0,
+    "graph_female_max": 85.0,
+    "basic_graph_type": 2,
+    "detail_graph_type": 3,
+    "is_positive": None,
+}
+
+
+def _criteria_request(**fields: object) -> SmallCheckupCriteriaUpdateRequest:
+    return SmallCheckupCriteriaUpdateRequest.model_validate(
+        {**_CRITERIA_VALUES, **fields}, by_name=True
+    )
+
+
+def _criteria(**fields: object) -> SmallCheckupCriteria:
+    return SmallCheckupCriteria(
+        id=7, small_checkup_id=12, is_active=True, **{**_CRITERIA_VALUES, **fields}
+    )
+
+
+async def test_get_small_checkup_with_criteria_includes_active_criteria(
+    service: CheckupItemService, repository: AsyncMock
+) -> None:
+    repository.get_small_checkup.return_value = _small()
+    repository.get_active_criteria.return_value = _criteria()
+
+    response = await service.get_small_checkup(12)
+
+    repository.get_active_criteria.assert_awaited_once_with(12)
+    assert response.criteria == SmallCheckupCriteriaResponse.model_validate(
+        _CRITERIA_VALUES, by_name=True
+    )
+
+
+async def test_get_small_checkup_without_criteria_returns_null_criteria(
+    service: CheckupItemService, repository: AsyncMock
+) -> None:
+    repository.get_small_checkup.return_value = _small()
+
+    response = await service.get_small_checkup(12)
+
+    assert response.criteria is None
+
+
+async def test_replace_criteria_first_time_creates_and_records_all_values(
+    service: CheckupItemService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.get_small_checkup_for_update.return_value = _small()
+    repository.replace_criteria.return_value = _criteria()
+
+    response = await service.replace_small_checkup_criteria(
+        12, _criteria_request(), _ADMIN, _CLIENT
+    )
+
+    repository.replace_criteria.assert_awaited_once_with(12, _CRITERIA_VALUES)
+    audit_service.record.assert_awaited_once_with(
+        AuditEntry(
+            action=AuditAction.SMALL_CHECKUP_CRITERIA_UPDATED,
+            actor=account_actor(_ADMIN),
+            target_type=AuditTargetType.SMALL_CHECKUP,
+            target_id="12",
+            before_value=None,
+            after_value=_CRITERIA_VALUES,
+            ip_address=_CLIENT.ip_address,
+            user_agent=_CLIENT.user_agent,
+        )
+    )
+    assert response == SmallCheckupCriteriaResponse.model_validate(_CRITERIA_VALUES, by_name=True)
+
+
+async def test_replace_criteria_changed_value_replaces_and_records_change_only(
+    service: CheckupItemService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.get_small_checkup_for_update.return_value = _small()
+    repository.get_active_criteria.return_value = _criteria()
+    repository.replace_criteria.return_value = _criteria(male_max=70.0)
+
+    response = await service.replace_small_checkup_criteria(
+        12, _criteria_request(male_max=70), _ADMIN, _CLIENT
+    )
+
+    repository.replace_criteria.assert_awaited_once_with(12, {**_CRITERIA_VALUES, "male_max": 70.0})
+    entry = audit_service.record.await_args.args[0]
+    assert entry.before_value == {"male_max": 60.0}
+    assert entry.after_value == {"male_max": 70.0}
+    assert response.male_max == 70.0
+
+
+async def test_replace_criteria_same_values_skips_save_and_record(
+    service: CheckupItemService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.get_small_checkup_for_update.return_value = _small()
+    repository.get_active_criteria.return_value = _criteria()
+
+    response = await service.replace_small_checkup_criteria(
+        12, _criteria_request(), _ADMIN, _CLIENT
+    )
+
+    repository.replace_criteria.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+    assert response.male_max == 60.0
+
+
+async def test_replace_criteria_unknown_id_raises_not_found(
+    service: CheckupItemService, repository: AsyncMock
+) -> None:
+    repository.get_small_checkup_for_update.return_value = None
+
+    with pytest.raises(SmallCheckupNotFoundError):
+        await service.replace_small_checkup_criteria(12, _criteria_request(), _ADMIN, _CLIENT)
+
+
+async def test_replace_criteria_evaluation_item_raises_locked(
+    service: CheckupItemService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.get_small_checkup_for_update.return_value = _small(is_evaluation_use=True)
+
+    with pytest.raises(SmallCheckupEvaluationLockedError):
+        await service.replace_small_checkup_criteria(12, _criteria_request(), _ADMIN, _CLIENT)
+
+    repository.replace_criteria.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("detail_graph_type", "basic_graph_type"), [(1, 3), (2, 4), (3, 2), (5, 0)]
+)
+async def test_replace_criteria_known_graph_type_pair_saves(
+    service: CheckupItemService,
+    repository: AsyncMock,
+    detail_graph_type: int,
+    basic_graph_type: int,
+) -> None:
+    repository.get_small_checkup_for_update.return_value = _small()
+    repository.replace_criteria.return_value = _criteria()
+
+    await service.replace_small_checkup_criteria(
+        12,
+        _criteria_request(detail_graph_type=detail_graph_type, basic_graph_type=basic_graph_type),
+        _ADMIN,
+        _CLIENT,
+    )
+
+    repository.replace_criteria.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("detail_graph_type", "basic_graph_type"), [(1, 2), (3, 3), (5, 2), (4, 0), (0, 0)]
+)
+async def test_replace_criteria_wrong_graph_type_pair_raises_invalid(
+    service: CheckupItemService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    detail_graph_type: int,
+    basic_graph_type: int,
+) -> None:
+    repository.get_small_checkup_for_update.return_value = _small()
+
+    with pytest.raises(SmallCheckupCriteriaGraphTypeInvalidError):
+        await service.replace_small_checkup_criteria(
+            12,
+            _criteria_request(
+                detail_graph_type=detail_graph_type, basic_graph_type=basic_graph_type
+            ),
+            _ADMIN,
+            _CLIENT,
+        )
+
+    repository.replace_criteria.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("min_name", "max_name"),
+    [
+        ("male_min", "male_max"),
+        ("female_min", "female_max"),
+        ("graph_male_min", "graph_male_max"),
+        ("graph_female_min", "graph_female_max"),
+    ],
+)
+async def test_replace_criteria_min_over_max_raises_invalid(
+    service: CheckupItemService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    min_name: str,
+    max_name: str,
+) -> None:
+    repository.get_small_checkup_for_update.return_value = _small()
+
+    with pytest.raises(SmallCheckupCriteriaRangeInvalidError):
+        await service.replace_small_checkup_criteria(
+            12, _criteria_request(**{min_name: 70, max_name: 40}), _ADMIN, _CLIENT
+        )
+
+    repository.replace_criteria.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"male_min": 60, "male_max": 60},
+        {"male_min": None, "male_max": 10},
+        {"male_min": 70, "male_max": None},
+        {"female_max": None},
+    ],
+)
+async def test_replace_criteria_equal_or_missing_range_saves(
+    service: CheckupItemService, repository: AsyncMock, fields: dict[str, object]
+) -> None:
+    repository.get_small_checkup_for_update.return_value = _small()
+    repository.replace_criteria.return_value = _criteria()
+
+    await service.replace_small_checkup_criteria(12, _criteria_request(**fields), _ADMIN, _CLIENT)
+
+    repository.replace_criteria.assert_awaited_once()

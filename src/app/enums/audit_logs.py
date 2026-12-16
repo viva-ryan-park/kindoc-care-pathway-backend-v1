@@ -61,6 +61,10 @@ class AuditAction(StrEnum):
     SMALL_CHECKUP_CREATED = "SMALL_CHECKUP_CREATED"
     # before_value·after_value 에 바뀐 칸만. 바뀐 칸이 없으면 남기지 않는다.
     SMALL_CHECKUP_UPDATED = "SMALL_CHECKUP_UPDATED"
+    # 대상은 소분류(SMALL_CHECKUP). 기준 행 번호는 바꿀 때마다 새로 생기므로 소분류 번호로 남긴다.
+    # before_value·after_value 에 바뀐 칸만. 처음 넣으면 after_value 에 11칸 전부.
+    # 모두 지금 기준과 같으면 새 행도 기록도 남기지 않는다.
+    SMALL_CHECKUP_CRITERIA_UPDATED = "SMALL_CHECKUP_CRITERIA_UPDATED"
 
 
 class AuditTargetType(StrEnum):

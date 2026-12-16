@@ -2,6 +2,7 @@
 
 import pytest
 from tortoise.exceptions import IntegrityError, OperationalError
+from tortoise.transactions import in_transaction
 
 from app.checkup_items.repository import CheckupItemRepository
 from app.checkup_items.schemas import (
@@ -393,3 +394,66 @@ async def test_update_small_checkup_saves_changes() -> None:
 
     saved = await SmallCheckup.get(id=small.id)
     assert (saved.name, saved.unit) == ("HDL-C", "mg/dL")
+
+
+async def test_get_active_criteria_returns_active_row_only() -> None:
+    small = await create_small_checkup()
+    await create_small_checkup_criteria(small_checkup=small, is_active=False)
+    active = await create_small_checkup_criteria(small_checkup=small)
+    no_active = await create_small_checkup()
+    await create_small_checkup_criteria(small_checkup=no_active, is_active=False)
+    repository = CheckupItemRepository()
+
+    found = await repository.get_active_criteria(small.id)
+
+    assert found is not None
+    assert found.id == active.id
+    assert await repository.get_active_criteria(no_active.id) is None
+
+
+async def test_replace_criteria_deactivates_only_that_small_checkup() -> None:
+    small = await create_small_checkup()
+    old = await create_small_checkup_criteria(small_checkup=small)
+    other = await create_small_checkup_criteria()
+    repository = CheckupItemRepository()
+
+    created = await repository.replace_criteria(
+        small.id,
+        {
+            "male_min": 41.0,
+            "male_max": None,
+            "female_min": 51.0,
+            "female_max": None,
+            "graph_male_min": 0.0,
+            "graph_male_max": 100.0,
+            "graph_female_min": 0.0,
+            "graph_female_max": 100.0,
+            "basic_graph_type": 3,
+            "detail_graph_type": 1,
+            "is_positive": None,
+        },
+    )
+
+    saved = await SmallCheckupCriteria.get(id=created.id)
+    assert (saved.small_checkup_id, saved.is_active, saved.male_min, saved.male_max) == (
+        small.id,
+        True,
+        41.0,
+        None,
+    )
+    assert (saved.graph_male_max, saved.basic_graph_type, saved.detail_graph_type) == (100.0, 3, 1)
+    assert (await SmallCheckupCriteria.get(id=old.id)).is_active is False
+    assert (await SmallCheckupCriteria.get(id=other.id)).is_active is True
+
+
+async def test_get_small_checkup_for_update_returns_row_or_none() -> None:
+    small = await create_small_checkup()
+    repository = CheckupItemRepository()
+
+    async with in_transaction():
+        found = await repository.get_small_checkup_for_update(small.id)
+        missing = await repository.get_small_checkup_for_update(999999)
+
+    assert found is not None
+    assert found.id == small.id
+    assert missing is None

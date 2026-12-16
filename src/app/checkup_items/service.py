@@ -13,6 +13,8 @@ from app.checkup_items.exceptions import (
     MiddleCheckupCodeDuplicatedError,
     MiddleCheckupNotFoundError,
     SmallCheckupCodeDuplicatedError,
+    SmallCheckupCriteriaGraphTypeInvalidError,
+    SmallCheckupCriteriaRangeInvalidError,
     SmallCheckupEvaluationLockedError,
     SmallCheckupNotFoundError,
 )
@@ -32,17 +34,32 @@ from app.checkup_items.schemas import (
     MiddleCheckupUpdateRequest,
     SmallCheckupCreateData,
     SmallCheckupCreateRequest,
+    SmallCheckupCriteriaResponse,
+    SmallCheckupCriteriaUpdateRequest,
     SmallCheckupListItem,
     SmallCheckupListQuery,
     SmallCheckupMiddleSummary,
     SmallCheckupResponse,
     SmallCheckupUpdateRequest,
 )
-from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup
+from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup, SmallCheckupCriteria
 from app.enums.audit_logs import AuditAction, AuditTargetType
 
 # 판정 항목에서 바꿀 수 있는 칸: 분류만 (대분류는 중분류를 따라 바뀐다).
 _EVALUATION_CHANGEABLE_FIELDS = frozenset({"middle_checkup_id"})
+
+# 판정 방식(detail_graph_type) → 함께 쓰는 기본 그래프 종류(basic_graph_type).
+# 기존 데이터에 있는 네 짝만 받는다 (2026-12-16 결정).
+# 1 min 이상 정상, 2 max 이하 정상, 3 min~max 정상, 5 정성(is_positive 로 판정).
+_GRAPH_TYPE_PAIRS = {1: 3, 2: 4, 3: 2, 5: 0}
+
+# 둘 다 있으면 최소 ≤ 최대여야 하는 칸 짝 (2026-12-16 결정).
+_CRITERIA_RANGE_FIELDS = (
+    ("male_min", "male_max"),
+    ("female_min", "female_max"),
+    ("graph_male_min", "graph_male_max"),
+    ("graph_female_min", "graph_female_max"),
+)
 
 
 class CheckupItemService:
@@ -239,7 +256,8 @@ class CheckupItemService:
         small_checkup = await self.repository.get_small_checkup(small_checkup_id)
         if small_checkup is None:
             raise SmallCheckupNotFoundError()
-        return _to_small_response(small_checkup)
+        criteria = await self.repository.get_active_criteria(small_checkup_id)
+        return _to_small_response(small_checkup, criteria)
 
     async def create_small_checkup(
         self, request: SmallCheckupCreateRequest, account: CurrentAccount, client: ClientInfo
@@ -325,6 +343,54 @@ class CheckupItemService:
                 )
         return await self.get_small_checkup(small_checkup_id)
 
+    async def replace_small_checkup_criteria(
+        self,
+        small_checkup_id: int,
+        request: SmallCheckupCriteriaUpdateRequest,
+        account: CurrentAccount,
+        client: ClientInfo,
+    ) -> SmallCheckupCriteriaResponse:
+        """해석 기준을 통째로 바꾼다. 지금 기준을 끄고 새 행을 넣는다.
+
+        기준이 없으면 첫 행을 만든다. 보낸 값이 지금 기준과 모두 같으면 새 행도 기록도
+        남기지 않는다. 감사 기록은 소분류를 대상으로 바뀐 칸만 남긴다.
+
+        - 없는 소분류: SmallCheckupNotFoundError (404)
+        - 판정 항목: SmallCheckupEvaluationLockedError (422)
+        - 판정 방식과 기본 그래프 종류가 짝이 아님: SmallCheckupCriteriaGraphTypeInvalidError (422)
+        - 최소가 최대보다 큼: SmallCheckupCriteriaRangeInvalidError (422)
+        """
+        values = request.model_dump(by_alias=False)
+        async with in_transaction():
+            small_checkup = await self.repository.get_small_checkup_for_update(small_checkup_id)
+            if small_checkup is None:
+                raise SmallCheckupNotFoundError()
+            if small_checkup.is_evaluation_use:
+                raise SmallCheckupEvaluationLockedError()
+            _check_criteria(values)
+            current = await self.repository.get_active_criteria(small_checkup_id)
+            if current is None:
+                before_value = None
+                after_value = values
+            else:
+                after_value = {
+                    name: value for name, value in values.items() if getattr(current, name) != value
+                }
+                if not after_value:
+                    return _to_criteria_response(current)
+                before_value = {name: getattr(current, name) for name in after_value}
+            criteria = await self.repository.replace_criteria(small_checkup_id, values)
+            await self._record(
+                AuditAction.SMALL_CHECKUP_CRITERIA_UPDATED,
+                AuditTargetType.SMALL_CHECKUP,
+                small_checkup_id,
+                account_actor(account),
+                client,
+                before_value=before_value,
+                after_value=after_value,
+            )
+        return _to_criteria_response(criteria)
+
     async def _middle_checkup(self, middle_checkup_id: int) -> MiddleCheckup:
         middle_checkup = await self.repository.get_middle_checkup(middle_checkup_id)
         if middle_checkup is None:
@@ -403,7 +469,34 @@ def _small_create_values(data: SmallCheckupCreateData) -> dict[str, Any]:
     }
 
 
-def _to_small_response(small_checkup: SmallCheckup) -> SmallCheckupResponse:
+def _check_criteria(values: dict[str, Any]) -> None:
+    if _GRAPH_TYPE_PAIRS.get(values["detail_graph_type"]) != values["basic_graph_type"]:
+        raise SmallCheckupCriteriaGraphTypeInvalidError()
+    for min_name, max_name in _CRITERIA_RANGE_FIELDS:
+        minimum, maximum = values[min_name], values[max_name]
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise SmallCheckupCriteriaRangeInvalidError()
+
+
+def _to_criteria_response(criteria: SmallCheckupCriteria) -> SmallCheckupCriteriaResponse:
+    return SmallCheckupCriteriaResponse(
+        male_min=criteria.male_min,
+        male_max=criteria.male_max,
+        female_min=criteria.female_min,
+        female_max=criteria.female_max,
+        graph_male_min=criteria.graph_male_min,
+        graph_male_max=criteria.graph_male_max,
+        graph_female_min=criteria.graph_female_min,
+        graph_female_max=criteria.graph_female_max,
+        basic_graph_type=criteria.basic_graph_type,
+        detail_graph_type=criteria.detail_graph_type,
+        is_positive=criteria.is_positive,
+    )
+
+
+def _to_small_response(
+    small_checkup: SmallCheckup, criteria: SmallCheckupCriteria | None
+) -> SmallCheckupResponse:
     large_checkup = small_checkup.large_checkup
     middle_checkup = small_checkup.middle_checkup
     return SmallCheckupResponse(
@@ -421,4 +514,5 @@ def _to_small_response(small_checkup: SmallCheckup) -> SmallCheckupResponse:
         is_active=small_checkup.is_active,
         is_result_use=small_checkup.is_result_use,
         is_evaluation_use=small_checkup.is_evaluation_use,
+        criteria=None if criteria is None else _to_criteria_response(criteria),
     )

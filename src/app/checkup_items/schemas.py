@@ -54,6 +54,10 @@ _LargeCheckupName = Annotated[
 ]
 
 
+# 해석 기준 값. JSON 의 NaN·Infinity 는 DB 에 넣을 수 없어 거절한다.
+_CriteriaValue = Annotated[float, Field(allow_inf_nan=False)]
+
+
 class MiddleCheckupTreeItem(Schema):
     id: int = Field(description="중분류 번호")
     code: str = Field(description="중분류 코드 (EX 뒤에 숫자)")
@@ -199,6 +203,52 @@ class CheckupCategorySummary(Schema):
     name: str = Field(description="분류 이름")
 
 
+class SmallCheckupCriteriaResponse(Schema):
+    """지금 쓰는 해석 기준."""
+
+    male_min: float | None = Field(description="남성 정상 범위 최소")
+    male_max: float | None = Field(description="남성 정상 범위 최대")
+    female_min: float | None = Field(description="여성 정상 범위 최소")
+    female_max: float | None = Field(description="여성 정상 범위 최대")
+    graph_male_min: float | None = Field(description="남성 그래프 범위 최소")
+    graph_male_max: float | None = Field(description="남성 그래프 범위 최대")
+    graph_female_min: float | None = Field(description="여성 그래프 범위 최소")
+    graph_female_max: float | None = Field(description="여성 그래프 범위 최대")
+    basic_graph_type: int = Field(description="기본 그래프 종류")
+    detail_graph_type: int = Field(
+        description="판정 방식. 1 min 이상 정상, 2 max 이하 정상, 3 min~max 정상, 5 정성"
+    )
+    is_positive: bool | None = Field(
+        description="정성 기준. 거짓이면 음성이 정상, 참이면 양성이 정상, 없으면 판정 안 함"
+    )
+
+
+class SmallCheckupCriteriaUpdateRequest(RequestSchema):
+    """해석 기준 바꾸기. 11칸을 모두 보낸다 (값이 없는 칸은 null).
+
+    판정 방식과 기본 그래프 종류는 정해진 짝만 쓰고, 최소가 최대보다 크면 안 된다
+    (둘 다 서비스에서 422 로 막는다).
+    """
+
+    male_min: _CriteriaValue | None = Field(description="남성 정상 범위 최소")
+    male_max: _CriteriaValue | None = Field(description="남성 정상 범위 최대")
+    female_min: _CriteriaValue | None = Field(description="여성 정상 범위 최소")
+    female_max: _CriteriaValue | None = Field(description="여성 정상 범위 최대")
+    graph_male_min: _CriteriaValue | None = Field(description="남성 그래프 범위 최소")
+    graph_male_max: _CriteriaValue | None = Field(description="남성 그래프 범위 최대")
+    graph_female_min: _CriteriaValue | None = Field(description="여성 그래프 범위 최소")
+    graph_female_max: _CriteriaValue | None = Field(description="여성 그래프 범위 최대")
+    basic_graph_type: int = Field(
+        description="기본 그래프 종류. 판정 방식 1→3, 2→4, 3→2, 5→0 으로만 쓴다"
+    )
+    detail_graph_type: int = Field(
+        description="판정 방식. 1 min 이상 정상, 2 max 이하 정상, 3 min~max 정상, 5 정성"
+    )
+    is_positive: bool | None = Field(
+        description="정성 기준. 거짓이면 음성이 정상, 참이면 양성이 정상, 없으면 판정 안 함"
+    )
+
+
 class SmallCheckupResponse(Schema):
     """소분류 상세. 등록·수정 응답도 같다."""
 
@@ -213,6 +263,9 @@ class SmallCheckupResponse(Schema):
     is_result_use: bool = Field(description="결과 입력 대상 여부")
     is_evaluation_use: bool = Field(
         description="판정 항목 여부. 참이면 분류 말고는 바꿀 수 없다 (마이그레이션으로만 정함)"
+    )
+    criteria: SmallCheckupCriteriaResponse | None = Field(
+        description="지금 쓰는 해석 기준. 아직 없으면 null"
     )
 
 
