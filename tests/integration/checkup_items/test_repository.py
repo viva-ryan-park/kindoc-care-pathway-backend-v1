@@ -3,6 +3,7 @@
 import pytest
 from tortoise.exceptions import IntegrityError, OperationalError
 
+from app.checkup_items.repository import CheckupItemRepository
 from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup, SmallCheckupCriteria
 from app.enums.checkup_items import SmallCheckupValueType
 from tests.factories.checkup_items import (
@@ -109,3 +110,21 @@ async def test_create_small_checkup_criteria_keeps_inactive_rows() -> None:
     rows = await SmallCheckupCriteria.filter(small_checkup_id=small.id).order_by("id")
 
     assert [row.is_active for row in rows] == [False, True]
+
+
+async def test_find_large_checkups_orders_by_code_number() -> None:
+    for code in ["CA10", "CA0", "CA2"]:
+        await create_large_checkup(code=code)
+
+    larges = await CheckupItemRepository().find_large_checkups()
+
+    assert [large.code for large in larges] == ["CA0", "CA2", "CA10"]
+
+
+async def test_find_middle_checkups_orders_by_code_number() -> None:
+    for code in ["EX100", "EX9", "EX15"]:
+        await create_middle_checkup(code=code)
+
+    middles = await CheckupItemRepository().find_middle_checkups()
+
+    assert [middle.code for middle in middles] == ["EX9", "EX15", "EX100"]
