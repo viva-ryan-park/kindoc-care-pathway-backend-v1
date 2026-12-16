@@ -2,7 +2,11 @@ from typing import Any
 
 from tortoise.expressions import Q, RawSQL
 
-from app.checkup_items.schemas import LargeCheckupCreateData, MiddleCheckupCreateData
+from app.checkup_items.schemas import (
+    LargeCheckupCreateData,
+    MiddleCheckupCreateData,
+    SmallCheckupCreateData,
+)
 from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup
 
 # 분류 코드는 영문 두 글자(CA, EX) 뒤에 숫자다. 문자 순서로는 CA10 이 CA2 보다 앞이므로
@@ -119,3 +123,34 @@ class CheckupItemRepository:
         return await SmallCheckup.filter(middle_checkup_id=middle_checkup_id).update(
             large_checkup_id=large_checkup_id
         )
+
+    async def get_small_checkup(self, small_checkup_id: int) -> SmallCheckup | None:
+        """응답에 대분류·중분류가 들어가므로 함께 가져온다."""
+        return await SmallCheckup.get_or_none(id=small_checkup_id).select_related(
+            "large_checkup", "middle_checkup"
+        )
+
+    async def exists_small_checkup_code(self, code: str) -> bool:
+        return await SmallCheckup.filter(code=code).exists()
+
+    async def create_small_checkup(self, data: SmallCheckupCreateData) -> SmallCheckup:
+        """받지 않는 칸은 모델 기본값. 기본값이 없는 글 칸은 빈 문자열로 둔다."""
+        return await SmallCheckup.create(
+            code=data.code,
+            name=data.name,
+            large_checkup_id=data.large_checkup_id,
+            middle_checkup_id=data.middle_checkup_id,
+            unit=data.unit,
+            value_type=data.value_type,
+            is_active=data.is_active,
+            is_result_use=data.is_result_use,
+            detail="",
+            precaution="",
+            method="",
+        )
+
+    async def update_small_checkup(
+        self, small_checkup: SmallCheckup, changes: dict[str, Any]
+    ) -> None:
+        """changes: 바꿀 DB 칸 이름과 새 값."""
+        await small_checkup.update_from_dict(changes).save()

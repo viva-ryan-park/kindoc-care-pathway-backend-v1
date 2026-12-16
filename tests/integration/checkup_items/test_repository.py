@@ -4,7 +4,11 @@ import pytest
 from tortoise.exceptions import IntegrityError, OperationalError
 
 from app.checkup_items.repository import CheckupItemRepository
-from app.checkup_items.schemas import LargeCheckupCreateData, MiddleCheckupCreateData
+from app.checkup_items.schemas import (
+    LargeCheckupCreateData,
+    MiddleCheckupCreateData,
+    SmallCheckupCreateData,
+)
 from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup, SmallCheckupCriteria
 from app.enums.checkup_items import SmallCheckupValueType
 from tests.factories.checkup_items import (
@@ -325,3 +329,67 @@ async def test_find_small_checkups_flags_filter_with_and() -> None:
     )
 
     assert [small.id for small in smalls] == [target.id]
+
+
+async def test_create_small_checkup_saves_input_and_defaults() -> None:
+    middle = await create_middle_checkup()
+
+    created = await CheckupItemRepository().create_small_checkup(
+        SmallCheckupCreateData(
+            code="CH760",
+            name="새 검사",
+            large_checkup_id=middle.large_checkup_id,
+            middle_checkup_id=middle.id,
+            unit="mg/dL",
+            value_type=SmallCheckupValueType.DECIMAL,
+            is_active=False,
+            is_result_use=False,
+        )
+    )
+
+    saved = await SmallCheckup.get(id=created.id)
+    assert (saved.code, saved.name, saved.unit, saved.value_type) == (
+        "CH760",
+        "새 검사",
+        "mg/dL",
+        SmallCheckupValueType.DECIMAL,
+    )
+    assert (saved.large_checkup_id, saved.middle_checkup_id) == (
+        middle.large_checkup_id,
+        middle.id,
+    )
+    assert (saved.is_active, saved.is_result_use, saved.is_evaluation_use) == (False, False, False)
+    # 받지 않는 칸은 모델 기본값 (2026-12-16 결정).
+    assert (saved.detail, saved.precaution, saved.method, saved.sub_title) == ("", "", "", "")
+    assert (saved.state, saved.is_normal_use, saved.is_warning_use) == (1, True, True)
+    assert (saved.gender, saved.evaluation_group) == (None, None)
+
+
+async def test_get_small_checkup_loads_categories() -> None:
+    small = await create_small_checkup()
+    repository = CheckupItemRepository()
+
+    found = await repository.get_small_checkup(small.id)
+
+    assert found is not None
+    assert found.large_checkup.id == small.large_checkup_id
+    assert found.middle_checkup.id == small.middle_checkup_id
+    assert await repository.get_small_checkup(999999) is None
+
+
+async def test_exists_small_checkup_code_matches_exact_code() -> None:
+    await create_small_checkup(code="CH12")
+    repository = CheckupItemRepository()
+
+    assert await repository.exists_small_checkup_code("CH12") is True
+    assert await repository.exists_small_checkup_code("CH1") is False
+
+
+async def test_update_small_checkup_saves_changes() -> None:
+    small = await create_small_checkup(name="HDL")
+    repository = CheckupItemRepository()
+
+    await repository.update_small_checkup(small, {"name": "HDL-C", "unit": "mg/dL"})
+
+    saved = await SmallCheckup.get(id=small.id)
+    assert (saved.name, saved.unit) == ("HDL-C", "mg/dL")

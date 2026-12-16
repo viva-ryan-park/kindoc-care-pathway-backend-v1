@@ -12,9 +12,13 @@ from app.checkup_items.exceptions import (
     LargeCheckupNotFoundError,
     MiddleCheckupCodeDuplicatedError,
     MiddleCheckupNotFoundError,
+    SmallCheckupCodeDuplicatedError,
+    SmallCheckupEvaluationLockedError,
+    SmallCheckupNotFoundError,
 )
 from app.checkup_items.repository import CheckupItemRepository
 from app.checkup_items.schemas import (
+    CheckupCategorySummary,
     LargeCheckupCreateData,
     LargeCheckupCreateRequest,
     LargeCheckupResponse,
@@ -26,12 +30,19 @@ from app.checkup_items.schemas import (
     MiddleCheckupResponse,
     MiddleCheckupTreeItem,
     MiddleCheckupUpdateRequest,
+    SmallCheckupCreateData,
+    SmallCheckupCreateRequest,
     SmallCheckupListItem,
     SmallCheckupListQuery,
     SmallCheckupMiddleSummary,
+    SmallCheckupResponse,
+    SmallCheckupUpdateRequest,
 )
 from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup
 from app.enums.audit_logs import AuditAction, AuditTargetType
+
+# 판정 항목에서 바꿀 수 있는 칸: 분류만 (대분류는 중분류를 따라 바뀐다).
+_EVALUATION_CHANGEABLE_FIELDS = frozenset({"middle_checkup_id"})
 
 
 class CheckupItemService:
@@ -223,6 +234,103 @@ class CheckupItemService:
                 )
         return _to_middle_response(middle_checkup)
 
+    async def get_small_checkup(self, small_checkup_id: int) -> SmallCheckupResponse:
+        """- 없는 소분류: SmallCheckupNotFoundError (404)"""
+        small_checkup = await self.repository.get_small_checkup(small_checkup_id)
+        if small_checkup is None:
+            raise SmallCheckupNotFoundError()
+        return _to_small_response(small_checkup)
+
+    async def create_small_checkup(
+        self, request: SmallCheckupCreateRequest, account: CurrentAccount, client: ClientInfo
+    ) -> SmallCheckupResponse:
+        """소분류를 등록하고 감사 기록을 남긴다. 대분류는 중분류의 대분류로 정한다.
+
+        화면에서 만든 항목은 판정 항목이 아니다 (is_evaluation_use 는 모델 기본값 거짓).
+
+        - 없는 중분류: MiddleCheckupNotFoundError (404)
+        - 이미 있는 코드: SmallCheckupCodeDuplicatedError (409)
+        """
+        try:
+            async with in_transaction():
+                middle_checkup = await self._middle_checkup(request.middle_checkup_id)
+                if await self.repository.exists_small_checkup_code(request.code):
+                    raise SmallCheckupCodeDuplicatedError()
+                data = SmallCheckupCreateData(
+                    code=request.code,
+                    name=request.name,
+                    large_checkup_id=middle_checkup.large_checkup_id,
+                    middle_checkup_id=middle_checkup.id,
+                    unit=request.unit,
+                    value_type=request.value_type,
+                    is_active=request.is_active,
+                    is_result_use=request.is_result_use,
+                )
+                small_checkup = await self.repository.create_small_checkup(data)
+                await self._record(
+                    AuditAction.SMALL_CHECKUP_CREATED,
+                    AuditTargetType.SMALL_CHECKUP,
+                    small_checkup.id,
+                    account_actor(account),
+                    client,
+                    after_value=_small_create_values(data),
+                )
+        except IntegrityError as error:
+            # 위에서 확인한 뒤 같은 코드가 동시에 저장되면 DB 고유 제약이 막는다.
+            raise SmallCheckupCodeDuplicatedError() from error
+        return await self.get_small_checkup(small_checkup.id)
+
+    async def update_small_checkup(
+        self,
+        small_checkup_id: int,
+        request: SmallCheckupUpdateRequest,
+        account: CurrentAccount,
+        client: ClientInfo,
+    ) -> SmallCheckupResponse:
+        """보낸 칸 가운데 바뀐 칸만 저장하고 감사 기록에 이전·새 값을 남긴다.
+
+        코드는 바꾸지 않는다. 중분류를 옮기면 대분류도 그 중분류의 대분류로 바꾼다.
+        판정 항목은 분류 말고 다른 칸이 바뀌면 거절한다. 지금 값과 같은 칸은 보내도 된다.
+        바뀐 칸이 없으면 저장도 기록도 하지 않는다.
+
+        - 없는 소분류: SmallCheckupNotFoundError (404)
+        - 옮길 중분류가 없음: MiddleCheckupNotFoundError (404)
+        - 판정 항목의 분류 말고 다른 칸을 바꿈: SmallCheckupEvaluationLockedError (422)
+        """
+        async with in_transaction():
+            small_checkup = await self.repository.get_small_checkup(small_checkup_id)
+            if small_checkup is None:
+                raise SmallCheckupNotFoundError()
+            sent = request.model_dump(by_alias=False, exclude_none=True)
+            changes = {
+                name: value for name, value in sent.items() if getattr(small_checkup, name) != value
+            }
+            if small_checkup.is_evaluation_use and set(changes) - _EVALUATION_CHANGEABLE_FIELDS:
+                raise SmallCheckupEvaluationLockedError()
+            if "middle_checkup_id" in changes:
+                middle_checkup = await self._middle_checkup(changes["middle_checkup_id"])
+                if middle_checkup.large_checkup_id != small_checkup.large_checkup_id:
+                    changes["large_checkup_id"] = middle_checkup.large_checkup_id
+            if changes:
+                before_value = {name: getattr(small_checkup, name) for name in changes}
+                await self.repository.update_small_checkup(small_checkup, changes)
+                await self._record(
+                    AuditAction.SMALL_CHECKUP_UPDATED,
+                    AuditTargetType.SMALL_CHECKUP,
+                    small_checkup.id,
+                    account_actor(account),
+                    client,
+                    before_value=before_value,
+                    after_value=changes,
+                )
+        return await self.get_small_checkup(small_checkup_id)
+
+    async def _middle_checkup(self, middle_checkup_id: int) -> MiddleCheckup:
+        middle_checkup = await self.repository.get_middle_checkup(middle_checkup_id)
+        if middle_checkup is None:
+            raise MiddleCheckupNotFoundError()
+        return middle_checkup
+
     async def _ensure_large_checkup(self, large_checkup_id: int) -> None:
         if await self.repository.get_large_checkup(large_checkup_id) is None:
             raise LargeCheckupNotFoundError()
@@ -278,4 +386,39 @@ def _to_small_list_item(small_checkup: SmallCheckup) -> SmallCheckupListItem:
         is_result_use=small_checkup.is_result_use,
         is_evaluation_use=small_checkup.is_evaluation_use,
         is_active=small_checkup.is_active,
+    )
+
+
+def _small_create_values(data: SmallCheckupCreateData) -> dict[str, Any]:
+    """감사 기록에 남길 등록 값. 키는 DB 칸 이름이다."""
+    return {
+        "code": data.code,
+        "name": data.name,
+        "large_checkup_id": data.large_checkup_id,
+        "middle_checkup_id": data.middle_checkup_id,
+        "unit": data.unit,
+        "value_type": data.value_type,
+        "is_active": data.is_active,
+        "is_result_use": data.is_result_use,
+    }
+
+
+def _to_small_response(small_checkup: SmallCheckup) -> SmallCheckupResponse:
+    large_checkup = small_checkup.large_checkup
+    middle_checkup = small_checkup.middle_checkup
+    return SmallCheckupResponse(
+        id=small_checkup.id,
+        code=small_checkup.code,
+        name=small_checkup.name,
+        large_checkup=CheckupCategorySummary(
+            id=large_checkup.id, code=large_checkup.code, name=large_checkup.name
+        ),
+        middle_checkup=CheckupCategorySummary(
+            id=middle_checkup.id, code=middle_checkup.code, name=middle_checkup.name
+        ),
+        unit=small_checkup.unit,
+        value_type=small_checkup.value_type,
+        is_active=small_checkup.is_active,
+        is_result_use=small_checkup.is_result_use,
+        is_evaluation_use=small_checkup.is_evaluation_use,
     )

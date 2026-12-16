@@ -122,6 +122,9 @@ async def test_list_large_checkups_hospital_account_returns_403(client: AsyncCli
         ("PATCH", f"{_LARGE_URL}/1"),
         ("POST", _MIDDLE_URL),
         ("PATCH", f"{_MIDDLE_URL}/1"),
+        ("GET", f"{_SMALL_URL}/1"),
+        ("POST", _SMALL_URL),
+        ("PATCH", f"{_SMALL_URL}/1"),
     ],
 )
 async def test_checkup_item_apis_no_token_returns_401(
@@ -255,6 +258,9 @@ async def test_update_large_checkup_unknown_id_returns_404(client: AsyncClient) 
         ("PATCH", f"{_LARGE_URL}/1"),
         ("POST", _MIDDLE_URL),
         ("PATCH", f"{_MIDDLE_URL}/1"),
+        ("GET", f"{_SMALL_URL}/1"),
+        ("POST", _SMALL_URL),
+        ("PATCH", f"{_SMALL_URL}/1"),
     ],
 )
 async def test_change_checkup_category_hospital_account_returns_403(
@@ -488,3 +494,261 @@ async def test_list_small_checkups_unknown_field_returns_400(client: AsyncClient
 
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def _small_detail(
+    small: SmallCheckup, middle: MiddleCheckup, large: LargeCheckup
+) -> dict[str, object]:
+    return {
+        "id": small.id,
+        "code": small.code,
+        "name": small.name,
+        "largeCheckup": {"id": large.id, "code": large.code, "name": large.name},
+        "middleCheckup": {"id": middle.id, "code": middle.code, "name": middle.name},
+        "unit": small.unit,
+        "valueType": small.value_type,
+        "isActive": small.is_active,
+        "isResultUse": small.is_result_use,
+        "isEvaluationUse": small.is_evaluation_use,
+    }
+
+
+async def test_get_small_checkup_returns_detail(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    large = await create_large_checkup(code="CA1", name="혈액")
+    middle = await create_middle_checkup(code="EX10", name="지질", large_checkup=large)
+    small = await create_small_checkup(
+        code="CH12", name="HDL", middle_checkup=middle, unit="mg/dL", is_evaluation_use=True
+    )
+
+    response = await client.get(f"{_SMALL_URL}/{small.id}", headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["data"] == {
+        "id": small.id,
+        "code": "CH12",
+        "name": "HDL",
+        "largeCheckup": {"id": large.id, "code": "CA1", "name": "혈액"},
+        "middleCheckup": {"id": middle.id, "code": "EX10", "name": "지질"},
+        "unit": "mg/dL",
+        "valueType": "STRING",
+        "isActive": True,
+        "isResultUse": True,
+        "isEvaluationUse": True,
+    }
+
+
+async def test_get_small_checkup_unknown_id_returns_404(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+
+    response = await client.get(f"{_SMALL_URL}/999999", headers=headers)
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "SMALL_CHECKUP_NOT_FOUND"
+
+
+async def test_create_small_checkup_returns_201_and_records_audit(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    large = await create_large_checkup()
+    middle = await create_middle_checkup(large_checkup=large)
+
+    response = await client.post(
+        _SMALL_URL,
+        json={
+            "code": " CH760 ",
+            "name": " 새 검사 ",
+            "middleCheckupId": middle.id,
+            "unit": "mg/dL",
+            "valueType": "UDECIMAL",
+            "isResultUse": False,
+        },
+        headers=headers,
+    )
+
+    assert response.status_code == 201
+    saved = await SmallCheckup.get(code="CH760")
+    assert response.json()["data"] == {
+        "id": saved.id,
+        "code": "CH760",
+        "name": "새 검사",
+        "largeCheckup": {"id": large.id, "code": large.code, "name": large.name},
+        "middleCheckup": {"id": middle.id, "code": middle.code, "name": middle.name},
+        "unit": "mg/dL",
+        "valueType": "UDECIMAL",
+        "isActive": True,
+        "isResultUse": False,
+        "isEvaluationUse": False,
+    }
+    log = await AuditLog.get(action=AuditAction.SMALL_CHECKUP_CREATED)
+    assert (log.target_type, log.target_id) == (AuditTargetType.SMALL_CHECKUP, str(saved.id))
+    assert log.after_value == {
+        "code": "CH760",
+        "name": "새 검사",
+        "large_checkup_id": large.id,
+        "middle_checkup_id": middle.id,
+        "unit": "mg/dL",
+        "value_type": "UDECIMAL",
+        "is_active": True,
+        "is_result_use": False,
+    }
+
+
+async def test_create_small_checkup_existing_code_returns_409(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    small = await create_small_checkup(code="CH760")
+
+    response = await client.post(
+        _SMALL_URL,
+        json={"code": "CH760", "name": "새 검사", "middleCheckupId": small.middle_checkup_id},
+        headers=headers,
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "SMALL_CHECKUP_CODE_DUPLICATED"
+
+
+async def test_create_small_checkup_unknown_middle_returns_404(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+
+    response = await client.post(
+        _SMALL_URL,
+        json={"code": "CH760", "name": "새 검사", "middleCheckupId": 999999},
+        headers=headers,
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "MIDDLE_CHECKUP_NOT_FOUND"
+    assert not await SmallCheckup.exists()
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"code": "CH0760"},
+        {"code": "CH0"},
+        {"code": "EX760"},
+        {"code": "CH100000000"},
+        {"name": "  "},
+        {"name": "가" * 51},
+        {"unit": "가" * 31},
+        {"valueType": "FLOAT"},
+        {"isEvaluationUse": True},
+    ],
+)
+async def test_create_small_checkup_invalid_body_returns_400(
+    client: AsyncClient, fields: dict[str, object]
+) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    middle = await create_middle_checkup()
+    body: dict[str, object] = {"code": "CH760", "name": "새 검사", "middleCheckupId": middle.id}
+
+    response = await client.post(_SMALL_URL, json=body | fields, headers=headers)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert not await SmallCheckup.exists()
+
+
+async def test_update_small_checkup_move_middle_changes_large(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    small = await create_small_checkup(name="HDL")
+    new_large = await create_large_checkup()
+    new_middle = await create_middle_checkup(large_checkup=new_large)
+
+    response = await client.patch(
+        f"{_SMALL_URL}/{small.id}",
+        json={"middleCheckupId": new_middle.id, "name": "HDL-C", "isActive": False},
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    saved = await SmallCheckup.get(id=small.id)
+    assert response.json()["data"] == _small_detail(saved, new_middle, new_large)
+    assert (saved.name, saved.is_active, saved.large_checkup_id) == ("HDL-C", False, new_large.id)
+    log = await AuditLog.get(action=AuditAction.SMALL_CHECKUP_UPDATED)
+    assert (log.target_type, log.target_id) == (AuditTargetType.SMALL_CHECKUP, str(small.id))
+    assert log.before_value == {
+        "name": "HDL",
+        "middle_checkup_id": small.middle_checkup_id,
+        "is_active": True,
+        "large_checkup_id": small.large_checkup_id,
+    }
+    assert log.after_value == {
+        "name": "HDL-C",
+        "middle_checkup_id": new_middle.id,
+        "is_active": False,
+        "large_checkup_id": new_large.id,
+    }
+
+
+async def test_update_small_checkup_evaluation_item_name_change_returns_422(
+    client: AsyncClient,
+) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    small = await create_small_checkup(name="HDL", is_evaluation_use=True)
+    new_middle = await create_middle_checkup()
+
+    response = await client.patch(
+        f"{_SMALL_URL}/{small.id}",
+        json={"middleCheckupId": new_middle.id, "name": "HDL-C"},
+        headers=headers,
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "SMALL_CHECKUP_EVALUATION_LOCKED"
+    saved = await SmallCheckup.get(id=small.id)
+    assert (saved.name, saved.middle_checkup_id) == ("HDL", small.middle_checkup_id)
+    assert not await AuditLog.filter(action=AuditAction.SMALL_CHECKUP_UPDATED).exists()
+
+
+async def test_update_small_checkup_evaluation_item_move_middle_returns_200(
+    client: AsyncClient,
+) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    small = await create_small_checkup(name="HDL", is_evaluation_use=True)
+    new_middle = await create_middle_checkup()
+
+    response = await client.patch(
+        f"{_SMALL_URL}/{small.id}",
+        json={"middleCheckupId": new_middle.id, "name": "HDL", "isActive": True},
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    saved = await SmallCheckup.get(id=small.id)
+    assert (saved.middle_checkup_id, saved.large_checkup_id) == (
+        new_middle.id,
+        new_middle.large_checkup_id,
+    )
+
+
+@pytest.mark.parametrize("body", [{"code": "CH13"}, {"isEvaluationUse": True}])
+async def test_update_small_checkup_locked_fields_returns_400(
+    client: AsyncClient, body: dict[str, object]
+) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    small = await create_small_checkup(code="CH12")
+
+    response = await client.patch(f"{_SMALL_URL}/{small.id}", json=body, headers=headers)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    saved = await SmallCheckup.get(id=small.id)
+    assert (saved.code, saved.is_evaluation_use) == ("CH12", False)
+
+
+@pytest.mark.parametrize(
+    ("body", "error_code"),
+    [({"name": "HDL"}, "SMALL_CHECKUP_NOT_FOUND"), ({"middleCheckupId": 999999}, None)],
+)
+async def test_update_small_checkup_unknown_target_returns_404(
+    client: AsyncClient, body: dict[str, object], error_code: str | None
+) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    small = await create_small_checkup()
+    small_id = 999999 if error_code else small.id
+
+    response = await client.patch(f"{_SMALL_URL}/{small_id}", json=body, headers=headers)
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == (error_code or "MIDDLE_CHECKUP_NOT_FOUND")

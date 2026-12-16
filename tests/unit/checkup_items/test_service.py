@@ -15,6 +15,9 @@ from app.checkup_items.exceptions import (
     LargeCheckupNotFoundError,
     MiddleCheckupCodeDuplicatedError,
     MiddleCheckupNotFoundError,
+    SmallCheckupCodeDuplicatedError,
+    SmallCheckupEvaluationLockedError,
+    SmallCheckupNotFoundError,
 )
 from app.checkup_items.repository import CheckupItemRepository
 from app.checkup_items.schemas import (
@@ -29,14 +32,18 @@ from app.checkup_items.schemas import (
     MiddleCheckupResponse,
     MiddleCheckupTreeItem,
     MiddleCheckupUpdateRequest,
+    SmallCheckupCreateData,
+    SmallCheckupCreateRequest,
     SmallCheckupListItem,
     SmallCheckupListQuery,
     SmallCheckupMiddleSummary,
+    SmallCheckupUpdateRequest,
 )
 from app.checkup_items.service import CheckupItemService
 from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditTargetType
+from app.enums.checkup_items import SmallCheckupValueType
 
 _ADMIN = CurrentAccount(
     id=1,
@@ -466,3 +473,252 @@ async def test_list_small_checkups_passes_conditions_and_maps_items(
             is_active=True,
         )
     ]
+
+
+def _small(*, is_evaluation_use: bool = False) -> SmallCheckup:
+    small = SmallCheckup(
+        id=12,
+        code="CH12",
+        name="HDL",
+        large_checkup_id=1,
+        middle_checkup_id=10,
+        unit="mg/dL",
+        value_type=SmallCheckupValueType.DECIMAL,
+        is_active=True,
+        is_result_use=True,
+        is_evaluation_use=is_evaluation_use,
+    )
+    small.large_checkup = LargeCheckup(id=1, code="CA1", name="혈액")
+    small.middle_checkup = MiddleCheckup(id=10, code="EX10", name="지질", large_checkup_id=1)
+    return small
+
+
+def _small_update_request(**fields: object) -> SmallCheckupUpdateRequest:
+    return SmallCheckupUpdateRequest.model_validate(fields, by_name=True)
+
+
+async def test_get_small_checkup_unknown_id_raises_not_found(
+    service: CheckupItemService, repository: AsyncMock
+) -> None:
+    repository.get_small_checkup.return_value = None
+
+    with pytest.raises(SmallCheckupNotFoundError):
+        await service.get_small_checkup(12)
+
+
+async def test_create_small_checkup_takes_large_from_middle_and_records(
+    service: CheckupItemService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.get_middle_checkup.return_value = MiddleCheckup(
+        id=10, code="EX10", name="지질", large_checkup_id=3
+    )
+    repository.exists_small_checkup_code.return_value = False
+    repository.create_small_checkup.return_value = SmallCheckup(id=760)
+    repository.get_small_checkup.return_value = _small()
+    request = SmallCheckupCreateRequest.model_validate(
+        {"code": "CH760", "name": "새 검사", "middle_checkup_id": 10}, by_name=True
+    )
+
+    await service.create_small_checkup(request, _ADMIN, _CLIENT)
+
+    data = SmallCheckupCreateData(
+        code="CH760",
+        name="새 검사",
+        large_checkup_id=3,
+        middle_checkup_id=10,
+        unit="",
+        value_type=SmallCheckupValueType.STRING,
+        is_active=True,
+        is_result_use=True,
+    )
+    repository.create_small_checkup.assert_awaited_once_with(data)
+    repository.get_small_checkup.assert_awaited_once_with(760)
+    audit_service.record.assert_awaited_once_with(
+        _entry(
+            AuditAction.SMALL_CHECKUP_CREATED,
+            760,
+            target_type=AuditTargetType.SMALL_CHECKUP,
+            after_value={
+                "code": "CH760",
+                "name": "새 검사",
+                "large_checkup_id": 3,
+                "middle_checkup_id": 10,
+                "unit": "",
+                "value_type": SmallCheckupValueType.STRING,
+                "is_active": True,
+                "is_result_use": True,
+            },
+        )
+    )
+
+
+async def test_create_small_checkup_unknown_middle_raises_not_found(
+    service: CheckupItemService, repository: AsyncMock
+) -> None:
+    repository.get_middle_checkup.return_value = None
+    request = SmallCheckupCreateRequest.model_validate(
+        {"code": "CH760", "name": "새 검사", "middle_checkup_id": 10}, by_name=True
+    )
+
+    with pytest.raises(MiddleCheckupNotFoundError):
+        await service.create_small_checkup(request, _ADMIN, _CLIENT)
+
+    repository.create_small_checkup.assert_not_awaited()
+
+
+@pytest.mark.parametrize("duplicated_by", ["check", "integrity"])
+async def test_create_small_checkup_existing_code_raises_conflict(
+    service: CheckupItemService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    duplicated_by: str,
+) -> None:
+    repository.get_middle_checkup.return_value = MiddleCheckup(
+        id=10, code="EX10", name="지질", large_checkup_id=3
+    )
+    repository.exists_small_checkup_code.return_value = duplicated_by == "check"
+    repository.create_small_checkup.side_effect = IntegrityError("duplicate code")
+    request = SmallCheckupCreateRequest.model_validate(
+        {"code": "CH760", "name": "새 검사", "middle_checkup_id": 10}, by_name=True
+    )
+
+    with pytest.raises(SmallCheckupCodeDuplicatedError):
+        await service.create_small_checkup(request, _ADMIN, _CLIENT)
+
+    # 미리 확인해 걸리면 저장을 시도하지 않는다.
+    assert repository.create_small_checkup.await_count == (0 if duplicated_by == "check" else 1)
+    audit_service.record.assert_not_awaited()
+
+
+async def test_update_small_checkup_move_middle_changes_large_too(
+    service: CheckupItemService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    small = _small()
+    repository.get_small_checkup.return_value = small
+    repository.get_middle_checkup.return_value = MiddleCheckup(
+        id=20, code="EX20", name="간", large_checkup_id=2
+    )
+
+    await service.update_small_checkup(
+        12, _small_update_request(middle_checkup_id=20, unit="mg/dL"), _ADMIN, _CLIENT
+    )
+
+    repository.update_small_checkup.assert_awaited_once_with(
+        small, {"middle_checkup_id": 20, "large_checkup_id": 2}
+    )
+    audit_service.record.assert_awaited_once_with(
+        _entry(
+            AuditAction.SMALL_CHECKUP_UPDATED,
+            12,
+            target_type=AuditTargetType.SMALL_CHECKUP,
+            before_value={"middle_checkup_id": 10, "large_checkup_id": 1},
+            after_value={"middle_checkup_id": 20, "large_checkup_id": 2},
+        )
+    )
+
+
+async def test_update_small_checkup_middle_in_same_large_keeps_large(
+    service: CheckupItemService, repository: AsyncMock
+) -> None:
+    small = _small()
+    repository.get_small_checkup.return_value = small
+    repository.get_middle_checkup.return_value = MiddleCheckup(
+        id=11, code="EX11", name="간", large_checkup_id=1
+    )
+
+    await service.update_small_checkup(
+        12, _small_update_request(middle_checkup_id=11), _ADMIN, _CLIENT
+    )
+
+    repository.update_small_checkup.assert_awaited_once_with(small, {"middle_checkup_id": 11})
+
+
+async def test_update_small_checkup_unknown_middle_raises_not_found(
+    service: CheckupItemService, repository: AsyncMock
+) -> None:
+    repository.get_small_checkup.return_value = _small()
+    repository.get_middle_checkup.return_value = None
+
+    with pytest.raises(MiddleCheckupNotFoundError):
+        await service.update_small_checkup(
+            12, _small_update_request(middle_checkup_id=20), _ADMIN, _CLIENT
+        )
+
+    repository.update_small_checkup.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"name": "HDL-C"},
+        {"unit": "mg"},
+        {"value_type": "INT"},
+        {"is_active": False},
+        {"is_result_use": False},
+        {"middle_checkup_id": 20, "name": "HDL-C"},
+    ],
+)
+async def test_update_small_checkup_evaluation_item_other_change_raises_locked(
+    service: CheckupItemService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    fields: dict[str, object],
+) -> None:
+    repository.get_small_checkup.return_value = _small(is_evaluation_use=True)
+    repository.get_middle_checkup.return_value = MiddleCheckup(
+        id=20, code="EX20", name="간", large_checkup_id=2
+    )
+
+    with pytest.raises(SmallCheckupEvaluationLockedError):
+        await service.update_small_checkup(12, _small_update_request(**fields), _ADMIN, _CLIENT)
+
+    repository.update_small_checkup.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+async def test_update_small_checkup_evaluation_item_move_with_same_values_saves(
+    service: CheckupItemService, repository: AsyncMock
+) -> None:
+    small = _small(is_evaluation_use=True)
+    repository.get_small_checkup.return_value = small
+    repository.get_middle_checkup.return_value = MiddleCheckup(
+        id=20, code="EX20", name="간", large_checkup_id=2
+    )
+
+    await service.update_small_checkup(
+        12,
+        _small_update_request(
+            middle_checkup_id=20,
+            name="HDL",
+            unit="mg/dL",
+            value_type="DECIMAL",
+            is_active=True,
+            is_result_use=True,
+        ),
+        _ADMIN,
+        _CLIENT,
+    )
+
+    repository.update_small_checkup.assert_awaited_once_with(
+        small, {"middle_checkup_id": 20, "large_checkup_id": 2}
+    )
+
+
+async def test_update_small_checkup_nothing_changed_skips_save_and_record(
+    service: CheckupItemService, repository: AsyncMock, audit_service: AsyncMock
+) -> None:
+    repository.get_small_checkup.return_value = _small()
+
+    await service.update_small_checkup(12, _small_update_request(name="HDL"), _ADMIN, _CLIENT)
+
+    repository.update_small_checkup.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+async def test_update_small_checkup_unknown_id_raises_not_found(
+    service: CheckupItemService, repository: AsyncMock
+) -> None:
+    repository.get_small_checkup.return_value = None
+
+    with pytest.raises(SmallCheckupNotFoundError):
+        await service.update_small_checkup(12, _small_update_request(name="HDL"), _ADMIN, _CLIENT)

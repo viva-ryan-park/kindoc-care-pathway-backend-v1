@@ -14,8 +14,11 @@ from app.checkup_items.schemas import (
     MiddleCheckupCreateRequest,
     MiddleCheckupResponse,
     MiddleCheckupUpdateRequest,
+    SmallCheckupCreateRequest,
     SmallCheckupListItem,
     SmallCheckupListQuery,
+    SmallCheckupResponse,
+    SmallCheckupUpdateRequest,
 )
 from app.checkup_items.service import CheckupItemService
 from app.core.responses import ApiResponse, ok
@@ -159,3 +162,66 @@ async def list_small_checkups(
     아래가 아니면 빈 배열). 없는 분류 번호도 빈 배열.
     """
     return ok(await service.list_small_checkups(query))
+
+
+@small_checkup_router.post(
+    "",
+    response_model=ApiResponse[SmallCheckupResponse],
+    status_code=status.HTTP_201_CREATED,
+    summary="소분류 등록",
+)
+async def create_small_checkup(
+    request: SmallCheckupCreateRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_admin)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[CheckupItemService, Depends(get_checkup_item_service)],
+) -> ApiResponse[SmallCheckupResponse]:
+    """판정 항목이 아닌 것으로 만든다. 응답은 소분류 상세와 같다.
+
+    - 404 MIDDLE_CHECKUP_NOT_FOUND: 없는 중분류
+    - 409 SMALL_CHECKUP_CODE_DUPLICATED: 이미 있는 코드
+    - 400 VALIDATION_ERROR: 코드가 CH 뒤 숫자가 아님(0 으로 시작 포함), 이름이 비었거나 50자 넘음,
+      단위가 30자 넘음, isEvaluationUse 등 모르는 칸
+    """
+    return ok(await service.create_small_checkup(request, current_account, client))
+
+
+@small_checkup_router.get(
+    "/{smallCheckupId}",
+    response_model=ApiResponse[SmallCheckupResponse],
+    status_code=status.HTTP_200_OK,
+    summary="소분류 상세",
+)
+async def get_small_checkup(
+    # 경로의 이름도 밖에 보이므로 camelCase 로 둔다 (문서, 검증 오류 위치).
+    small_checkup_id: Annotated[int, Path(alias="smallCheckupId", description="소분류 번호")],
+    service: Annotated[CheckupItemService, Depends(get_checkup_item_service)],
+) -> ApiResponse[SmallCheckupResponse]:
+    """- 404 SMALL_CHECKUP_NOT_FOUND: 없는 소분류"""
+    return ok(await service.get_small_checkup(small_checkup_id))
+
+
+@small_checkup_router.patch(
+    "/{smallCheckupId}",
+    response_model=ApiResponse[SmallCheckupResponse],
+    status_code=status.HTTP_200_OK,
+    summary="소분류 수정",
+)
+async def update_small_checkup(
+    small_checkup_id: Annotated[int, Path(alias="smallCheckupId", description="소분류 번호")],
+    request: SmallCheckupUpdateRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_admin)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[CheckupItemService, Depends(get_checkup_item_service)],
+) -> ApiResponse[SmallCheckupResponse]:
+    """보낸 칸만 바꾼다. 중분류를 옮기면 대분류도 함께 바뀐다. 코드는 바꿀 수 없다 (보내면 400).
+    응답은 소분류 상세와 같다.
+
+    - 404 SMALL_CHECKUP_NOT_FOUND: 없는 소분류
+    - 404 MIDDLE_CHECKUP_NOT_FOUND: 옮길 중분류가 없음
+    - 422 SMALL_CHECKUP_EVALUATION_LOCKED: 판정 항목의 분류 말고 다른 칸을 바꿈
+    - 400 VALIDATION_ERROR: 형식이 틀림, code·isEvaluationUse 등 모르는 칸
+    """
+    return ok(
+        await service.update_small_checkup(small_checkup_id, request, current_account, client)
+    )
