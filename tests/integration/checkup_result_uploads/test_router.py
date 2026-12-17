@@ -16,6 +16,7 @@ from app.db.models import (
     CheckupResult,
     CheckupResultDetail,
     CheckupResultDispatch,
+    CheckupResultDispatchStateLog,
     CheckupResultSummary,
 )
 from app.enums.accounts import AccountRole
@@ -41,6 +42,12 @@ async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
         "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
     )
     return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
+
+
+async def _state_logs(dispatch_id: int) -> list[tuple[str, str, int | None]]:
+    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서."""
+    logs = await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch_id).order_by("id")
+    return [(log.state_type, log.state, log.account_id) for log in logs]
 
 
 async def test_download_bulk_template_returns_xlsx_with_input_items(
@@ -186,6 +193,8 @@ async def test_upload_bulk_creates_rows_and_records_audit(client: AsyncClient) -
     assert [(item.summary, item.status) for item in summaries] == [
         ("이상 소견 없음", SummaryKind.HUMAN_PRIMARY)
     ]
+    [(state_type, state, _)] = await _state_logs(dispatch.id)
+    assert (state_type, state) == ("SUMMARY", "REGISTERED")
     logs = await AuditLog.filter(action=AuditAction.CHECKUP_RESULT_CREATED).order_by("id")
     assert [log.target_id for log in logs] == [str(result.id) for result in results]
     assert logs[0].after_value is not None
@@ -223,6 +232,10 @@ async def test_upload_bulk_existing_result_overwrites_values_and_state(
     assert dispatch.summary_edited_at > _OLD_EDITED_AT
     summaries = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
     assert [item.summary for item in summaries] == ["새 소견"]
+    assert await _state_logs(dispatch.id) == [
+        ("SUMMARY", "REGISTERED", first_admin.id),
+        ("SUMMARY", "REGISTERED", uploader.id),
+    ]
     log = await AuditLog.get(action=AuditAction.CHECKUP_RESULT_UPDATED)
     assert log.target_id == str(checkup_result_id)
 
@@ -250,6 +263,8 @@ async def test_upload_bulk_confirmed_result_fails_row_and_keeps_values(
     ]
     details = await CheckupResultDetail.filter(checkup_result_id=checkup_result_id)
     assert [detail.value for detail in details] == ["35"]
+    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
+    assert len(await _state_logs(dispatch.id)) == 1
 
 
 async def test_upload_bulk_same_person_twice_in_file_later_row_overwrites(

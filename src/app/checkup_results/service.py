@@ -158,6 +158,7 @@ class CheckupResultService:
             await self.repository.update_walk_in_dispatch(
                 dispatch.id, _dispatch_data(prepared, account)
             )
+            await self._log_registered(dispatch.id, account)
             await self._create_summaries(dispatch.id, prepared)
             # 건강정보는 남기지 않는다. 바뀐 칸 이름만 남긴다 (2026-12-17 결정).
             await self.audit_service.record(
@@ -251,6 +252,7 @@ class CheckupResultService:
         dispatch = await self.repository.create_walk_in_dispatch(
             checkup_result.id, _dispatch_data(prepared, account)
         )
+        await self._log_registered(dispatch.id, account)
         await self._create_summaries(dispatch.id, prepared)
         return checkup_result.id, dispatch
 
@@ -267,7 +269,14 @@ class CheckupResultService:
         await self.repository.delete_checkup_result_details(checkup_result_id)
         await self.repository.create_checkup_result_details(checkup_result_id, prepared.details)
         await self.repository.reset_walk_in_dispatch(dispatch.id, _dispatch_data(prepared, account))
+        await self._log_registered(dispatch.id, account)
         await self._create_summaries(dispatch.id, prepared)
+
+    async def _log_registered(self, dispatch_id: int, account: CurrentAccount) -> None:
+        # 등록·덮어쓰기·수정은 종합소견 상태를 등록완료로 정한다 (상태 이력, 2026-12-17 결정).
+        await self.repository.create_summary_state_log(
+            dispatch_id, SummaryState.REGISTERED, account.id
+        )
 
     async def _create_summaries(self, dispatch_id: int, prepared: _PreparedResult) -> None:
         # 소견은 고치지 않고 줄을 더한다. 덮어쓸 때도 새 병원 원래 소견을 한 줄 더한다.

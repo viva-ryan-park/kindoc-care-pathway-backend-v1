@@ -257,3 +257,18 @@ async def test_reset_walk_in_dispatch_changes_writer_consent_and_summary_state_o
     assert saved.resv_type == ReservationType.ADOC
     assert saved.target_phone == "01012345678"
     assert saved.send_state is None
+
+
+async def test_create_summary_state_log_saves_summary_type_state_and_account() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    account = await create_account()
+
+    await CheckupResultRepository().create_summary_state_log(
+        dispatch.id, SummaryState.REGISTERED, account.id
+    )
+
+    log = await CheckupResultDispatchStateLog.get(dispatch_id=dispatch.id)
+    assert log.state_type == DispatchStateType.SUMMARY
+    assert log.state == SummaryState.REGISTERED
+    assert log.account_id == account.id
+    assert log.send_date is None

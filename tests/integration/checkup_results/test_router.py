@@ -12,6 +12,7 @@ from app.db.models import (
     CheckupResult,
     CheckupResultDetail,
     CheckupResultDispatch,
+    CheckupResultDispatchStateLog,
     CheckupResultSummary,
 )
 from app.enums.accounts import AccountRole
@@ -71,6 +72,12 @@ async def _given_hdl() -> None:
     await create_small_checkup_criteria(small_checkup=small_checkup)
 
 
+async def _state_logs(dispatch_id: int) -> list[tuple[str, str, int | None]]:
+    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서."""
+    logs = await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch_id).order_by("id")
+    return [(log.state_type, log.state, log.account_id) for log in logs]
+
+
 async def test_create_checkup_result_saves_all_and_returns_201(client: AsyncClient) -> None:
     admin = await create_account(account_role=AccountRole.ADMIN)
     headers = await _headers(client, admin)
@@ -118,6 +125,7 @@ async def test_create_checkup_result_saves_all_and_returns_201(client: AsyncClie
     assert dispatch.evaluation_state == EvaluationState.REGISTERED
     [summary] = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
     assert summary.summary == "이상 소견 없음"
+    assert await _state_logs(dispatch.id) == [("SUMMARY", "REGISTERED", admin.id)]
     assert summary.status == SummaryKind.HUMAN_PRIMARY
     assert summary.account_id is None
     [log] = await AuditLog.filter(target_type=AuditTargetType.CHECKUP_RESULT)

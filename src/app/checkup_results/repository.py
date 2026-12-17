@@ -10,9 +10,15 @@ from app.db.models import (
     CheckupResult,
     CheckupResultDetail,
     CheckupResultDispatch,
+    CheckupResultDispatchStateLog,
     CheckupResultSummary,
 )
-from app.enums.checkup_results import CheckupType, ReservationType, SummaryState
+from app.enums.checkup_results import (
+    CheckupType,
+    DispatchStateType,
+    ReservationType,
+    SummaryState,
+)
 
 
 class CheckupResultRepository:
@@ -165,4 +171,15 @@ class CheckupResultRepository:
             is_third_party=data.is_third_party,
             summary_state=SummaryState.REGISTERED,
             summary_edited_at=data.summary_edited_at,
+        )
+
+    async def create_summary_state_log(
+        self, dispatch_id: int, state: SummaryState, account_id: int
+    ) -> None:
+        """종합소견 상태 이력 한 줄. 상태를 정하거나 바꾼 곳에서 같은 트랜잭션 안에 부른다."""
+        await CheckupResultDispatchStateLog.create(
+            dispatch_id=dispatch_id,
+            account_id=account_id,
+            state_type=DispatchStateType.SUMMARY,
+            state=state,
         )

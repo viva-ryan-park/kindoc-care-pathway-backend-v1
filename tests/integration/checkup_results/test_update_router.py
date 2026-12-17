@@ -13,6 +13,7 @@ from app.db.models import (
     CheckupResult,
     CheckupResultDetail,
     CheckupResultDispatch,
+    CheckupResultDispatchStateLog,
     CheckupResultSummary,
 )
 from app.enums.accounts import AccountRole
@@ -82,6 +83,12 @@ async def _registered(client: AsyncClient, headers: dict[str, str], **fields: An
     return checkup_result_id
 
 
+async def _state_logs(dispatch_id: int) -> list[tuple[str, str, int | None]]:
+    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서."""
+    logs = await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch_id).order_by("id")
+    return [(log.state_type, log.state, log.account_id) for log in logs]
+
+
 async def test_update_checkup_result_changes_all_and_returns_200(client: AsyncClient) -> None:
     headers = await _admin_headers(client)
     await create_checkup_center(code="H00007")
@@ -125,6 +132,10 @@ async def test_update_checkup_result_changes_all_and_returns_200(client: AsyncCl
     assert dispatch.account_id == editor.id
     assert dispatch.target_phone == "01099998888"
     assert dispatch.summary_state == SummaryState.REGISTERED
+    # 등록 한 줄, 수정 한 줄
+    state_logs = await _state_logs(dispatch.id)
+    assert len(state_logs) == 2
+    assert state_logs[-1] == ("SUMMARY", "REGISTERED", editor.id)
     summaries = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
     assert [(summary.summary, summary.status) for summary in summaries] == [
         ("재검 필요", SummaryKind.HUMAN_PRIMARY)
@@ -196,6 +207,10 @@ async def test_update_checkup_result_confirmed_returns_to_registered_and_keeps_s
     assert response.status_code == 200
     await dispatch.refresh_from_db()
     assert dispatch.summary_state == SummaryState.REGISTERED
+    assert [state for _, state, _ in await _state_logs(dispatch.id)] == [
+        "REGISTERED",
+        "REGISTERED",
+    ]
     assert await CheckupResultSummary.filter(dispatch_id=dispatch.id).count() == 1
 
 
@@ -218,6 +233,8 @@ async def test_update_checkup_result_sent_returns_409_and_saves_nothing(
     assert response.json()["error"]["code"] == "CHECKUP_RESULT_LOCKED"
     assert response.json()["error"]["details"] == [{"checkupResultId": checkup_result_id}]
     assert (await CheckupResult.get(id=checkup_result_id)).target_name == "홍길동"
+    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
+    assert len(await _state_logs(dispatch.id)) == 1
     assert not await AuditLog.filter(action=AuditAction.CHECKUP_RESULT_UPDATED).exists()
 
 
