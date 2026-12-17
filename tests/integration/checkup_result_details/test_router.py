@@ -199,6 +199,29 @@ async def test_get_checkup_result_without_summary_details_and_writer(client: Asy
     assert data["hospitalSummary"] is None
 
 
+async def test_get_checkup_result_summary_skips_hospital_summary(client: AsyncClient) -> None:
+    # 병원 소견은 종합소견의 재료라 summary 에 넣지 않는다 (2026-12-18 결정)
+    center = await create_checkup_center()
+    checkup_result, dispatch = await _given_result(center)
+    headers = await _headers(client, await create_account(account_role=AccountRole.ADMIN))
+    await CheckupResultSummary.create(
+        dispatch=dispatch, summary="병원 소견", status=SummaryKind.HUMAN_PRIMARY
+    )
+
+    only_hospital = (await _get(client, headers, checkup_result.id)).json()["data"]
+    await CheckupResultSummary.create(
+        dispatch=dispatch, summary="AI 소견", status=SummaryKind.AI_SECONDARY
+    )
+    await CheckupResultSummary.create(
+        dispatch=dispatch, summary="고친 병원 소견", status=SummaryKind.HUMAN_PRIMARY
+    )
+    after_ai = (await _get(client, headers, checkup_result.id)).json()["data"]
+
+    assert (only_hospital["summary"], only_hospital["hospitalSummary"]) == (None, "병원 소견")
+    assert after_ai["summary"] == {"summary": "AI 소견", "status": "AI_SECONDARY"}
+    assert after_ai["hospitalSummary"] == "고친 병원 소견"
+
+
 async def test_get_checkup_result_hospital_summary_is_latest_and_cleared_is_null(
     client: AsyncClient,
 ) -> None:

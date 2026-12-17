@@ -59,7 +59,7 @@ class CheckupResultGroup(Schema):
 
 
 class CheckupResultSummaryItem(Schema):
-    """가장 최근 종합소견."""
+    """가장 최근 종합소견 (AI 소견 또는 확정 소견)."""
 
     summary: str = Field(description="소견 내용")
     status: SummaryKind | None = Field(description="소견 구분")
@@ -74,7 +74,9 @@ class CheckupResultDetailResponse(Schema):
     target: CheckupResultTarget = Field(description="수검자")
     checkup: CheckupResultCheckup = Field(description="검진 정보")
     result_groups: list[CheckupResultGroup] = Field(description="중분류별 결과 값")
-    summary: CheckupResultSummaryItem | None = Field(description="가장 최근 소견. 없으면 null")
+    summary: CheckupResultSummaryItem | None = Field(
+        description="가장 최근 종합소견(AI 소견 또는 확정 소견). 병원 소견은 빼고, 없으면 null"
+    )
     hospital_summary: str | None = Field(
         description="병원 소견. 가장 최근의 병원 원래 소견, 없거나 지웠으면 null"
     )
