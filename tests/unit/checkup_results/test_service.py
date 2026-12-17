@@ -13,14 +13,14 @@ from app.audit_logs.service import AuditLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.exceptions import CenterNotOperatingError
 from app.checkup_centers.service import CheckupCenterService
+from app.checkup_result_values.exceptions import CheckupCodeUnknownError
+from app.checkup_result_values.repository import CheckupResultValueRepository
+from app.checkup_result_values.service import CheckupResultValueService
 from app.checkup_results.exceptions import (
     CenterAccessDeniedError,
-    CheckupCodeUnknownError,
     CheckupResultDuplicatedError,
     CheckupResultLockedError,
-    CheckupResultNotAllowedError,
     CheckupResultValueEmptyError,
-    CheckupResultValueInvalidError,
     ThirdPartyConsentRequiredError,
 )
 from app.checkup_results.repository import CheckupResultRepository
@@ -63,9 +63,15 @@ _CHECKUP_DATE = datetime(2026, 11, 30, 15, tzinfo=UTC)
 def repository(mocker: MockerFixture) -> AsyncMock:
     # autospec: 실제 repository 에 없는 메서드를 부르거나 인자를 틀리면 테스트가 실패한다.
     mock: AsyncMock = mocker.create_autospec(CheckupResultRepository, instance=True)
+    mock.find_duplicate_checkup_result_id.return_value = None
+    return mock
+
+
+@pytest.fixture
+def value_repository(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(CheckupResultValueRepository, instance=True)
     mock.find_small_checkups_by_codes.return_value = []
     mock.find_active_criterias.return_value = []
-    mock.find_duplicate_checkup_result_id.return_value = None
     return mock
 
 
@@ -91,9 +97,14 @@ def _no_transaction(mocker: MockerFixture) -> None:
 
 @pytest.fixture
 def service(
-    repository: AsyncMock, audit_service: AsyncMock, center_service: AsyncMock
+    repository: AsyncMock,
+    value_repository: AsyncMock,
+    audit_service: AsyncMock,
+    center_service: AsyncMock,
 ) -> CheckupResultService:
-    return CheckupResultService(repository, audit_service, center_service)
+    # 결과 값 검사는 실제 서비스로 돌려 저장할 값까지 본다. 조회만 mock 이다.
+    value_service = CheckupResultValueService(value_repository)
+    return CheckupResultService(repository, audit_service, center_service, value_service)
 
 
 def _request(**fields: Any) -> CheckupResultCreateRequest:
@@ -169,40 +180,16 @@ def _given_saved(repository: AsyncMock, mocker: MockerFixture) -> None:
     )
 
 
-async def _saved_detail(
-    service: CheckupResultService,
-    repository: AsyncMock,
-    mocker: MockerFixture,
-    *,
-    value: str,
-    gender: int = 1,
-    criteria: SmallCheckupCriteria | None = None,
-) -> CheckupResultDetailCreateData:
-    repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
-    repository.find_active_criterias.return_value = [] if criteria is None else [criteria]
-    _given_saved(repository, mocker)
-
-    await service.create_checkup_result(
-        _request(target_gender=gender, details=[{"small_checkup_code": "CH131", "value": value}]),
-        _ADMIN,
-        _CLIENT,
-    )
-
-    details: list[CheckupResultDetailCreateData] = (
-        repository.create_checkup_result_details.await_args.args[1]
-    )
-    return details[0]
-
-
 async def test_create_checkup_result_saves_result_details_dispatch_and_audit(
     service: CheckupResultService,
     repository: AsyncMock,
+    value_repository: AsyncMock,
     audit_service: AsyncMock,
     center_service: AsyncMock,
     mocker: MockerFixture,
 ) -> None:
-    repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
-    repository.find_active_criterias.return_value = [_criteria(mocker)]
+    value_repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
+    value_repository.find_active_criterias.return_value = [_criteria(mocker)]
     _given_saved(repository, mocker)
     started_at = datetime.now(UTC)
 
@@ -211,8 +198,8 @@ async def test_create_checkup_result_saves_result_details_dispatch_and_audit(
     assert response == CheckupResultCreateResponse(id=10, summary_state=SummaryState.REGISTERED)
     center_service.get_center_id_by_code.assert_awaited_once_with("H00007")
     center_service.ensure_center_operating.assert_awaited_once_with(7)
-    repository.find_small_checkups_by_codes.assert_awaited_once_with(["CH131"])
-    repository.find_active_criterias.assert_awaited_once_with([131])
+    value_repository.find_small_checkups_by_codes.assert_awaited_once_with(["CH131"])
+    value_repository.find_active_criterias.assert_awaited_once_with([131])
     repository.find_duplicate_checkup_result_id.assert_awaited_once_with(
         target_name="홍길동",
         target_gender=1,
@@ -277,10 +264,11 @@ async def test_create_checkup_result_saves_result_details_dispatch_and_audit(
 async def test_create_checkup_result_summary_code_saves_hospital_summary(
     service: CheckupResultService,
     repository: AsyncMock,
+    value_repository: AsyncMock,
     audit_service: AsyncMock,
     mocker: MockerFixture,
 ) -> None:
-    repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
+    value_repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
     _given_saved(repository, mocker)
     request = _request(
         details=[
@@ -291,7 +279,7 @@ async def test_create_checkup_result_summary_code_saves_hospital_summary(
 
     await service.create_checkup_result(request, _ADMIN, _CLIENT)
 
-    repository.find_small_checkups_by_codes.assert_awaited_once_with(["CH131"])
+    value_repository.find_small_checkups_by_codes.assert_awaited_once_with(["CH131"])
     details = repository.create_checkup_result_details.await_args.args[1]
     assert [detail.small_checkup_id for detail in details] == [131]
     repository.create_checkup_result_summary.assert_awaited_once_with(
@@ -357,11 +345,12 @@ async def test_create_checkup_result_center_outside_scope_raises_access_denied(
 async def test_create_checkup_result_center_in_scope_saves(
     service: CheckupResultService,
     repository: AsyncMock,
+    value_repository: AsyncMock,
     center_service: AsyncMock,
     mocker: MockerFixture,
 ) -> None:
     center_service.find_accessible_center_ids.return_value = [7, 8]
-    repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
+    value_repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
     _given_saved(repository, mocker)
 
     await service.create_checkup_result(_request(), _HOSPITAL_USER, _CLIENT)
@@ -370,9 +359,12 @@ async def test_create_checkup_result_center_in_scope_saves(
 
 
 async def test_create_checkup_result_unknown_codes_raises_code_unknown_with_codes(
-    service: CheckupResultService, repository: AsyncMock, mocker: MockerFixture
+    service: CheckupResultService,
+    repository: AsyncMock,
+    value_repository: AsyncMock,
+    mocker: MockerFixture,
 ) -> None:
-    repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
+    value_repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
     request = _request(
         details=[
             {"small_checkup_code": "CH131", "value": "55"},
@@ -388,101 +380,14 @@ async def test_create_checkup_result_unknown_codes_raises_code_unknown_with_code
     repository.create_checkup_result.assert_not_awaited()
 
 
-async def test_create_checkup_result_not_result_use_raises_not_allowed(
-    service: CheckupResultService, repository: AsyncMock, mocker: MockerFixture
-) -> None:
-    repository.find_small_checkups_by_codes.return_value = [
-        _small_checkup(mocker, is_result_use=False)
-    ]
-
-    with pytest.raises(CheckupResultNotAllowedError) as error:
-        await service.create_checkup_result(_request(), _ADMIN, _CLIENT)
-
-    assert error.value.details == [{"smallCheckupCodes": ["CH131"]}]
-    repository.create_checkup_result.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    ("value_type", "value"),
-    [
-        (SmallCheckupValueType.INT, "1.5"),
-        (SmallCheckupValueType.INT, "01"),
-        (SmallCheckupValueType.UINT, "-1"),
-        (SmallCheckupValueType.DECIMAL, "1.23456"),
-        (SmallCheckupValueType.DECIMAL, "abc"),
-        (SmallCheckupValueType.UDECIMAL, "-0.5"),
-    ],
-)
-async def test_create_checkup_result_wrong_format_raises_value_invalid(
-    service: CheckupResultService,
-    repository: AsyncMock,
-    mocker: MockerFixture,
-    value_type: SmallCheckupValueType,
-    value: str,
-) -> None:
-    repository.find_small_checkups_by_codes.return_value = [
-        _small_checkup(mocker, value_type=value_type)
-    ]
-    request = _request(details=[{"small_checkup_code": "CH131", "value": value}])
-
-    with pytest.raises(CheckupResultValueInvalidError) as error:
-        await service.create_checkup_result(request, _ADMIN, _CLIENT)
-
-    assert error.value.details == [{"smallCheckupCode": "CH131", "valueType": value_type}]
-    repository.create_checkup_result.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    ("value_type", "value"),
-    [
-        (SmallCheckupValueType.INT, "-12"),
-        (SmallCheckupValueType.UINT, "0"),
-        (SmallCheckupValueType.DECIMAL, "-1.2345"),
-        (SmallCheckupValueType.UDECIMAL, "10.5"),
-        (SmallCheckupValueType.STRING, "음성"),
-    ],
-)
-async def test_create_checkup_result_right_format_saves(
-    service: CheckupResultService,
-    repository: AsyncMock,
-    mocker: MockerFixture,
-    value_type: SmallCheckupValueType,
-    value: str,
-) -> None:
-    repository.find_small_checkups_by_codes.return_value = [
-        _small_checkup(mocker, value_type=value_type)
-    ]
-    _given_saved(repository, mocker)
-    request = _request(details=[{"small_checkup_code": "CH131", "value": value}])
-
-    await service.create_checkup_result(request, _ADMIN, _CLIENT)
-
-    repository.create_checkup_result.assert_awaited_once()
-
-
-async def test_create_checkup_result_text_value_for_range_criteria_raises_value_invalid(
-    service: CheckupResultService, repository: AsyncMock, mocker: MockerFixture
-) -> None:
-    repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
-    repository.find_active_criterias.return_value = [_criteria(mocker, detail_graph_type=3)]
-    request = _request(details=[{"small_checkup_code": "CH131", "value": "정상"}])
-
-    with pytest.raises(CheckupResultValueInvalidError) as error:
-        await service.create_checkup_result(request, _ADMIN, _CLIENT)
-
-    assert error.value.details == [
-        {"smallCheckupCode": "CH131", "valueType": SmallCheckupValueType.STRING}
-    ]
-    repository.create_checkup_result.assert_not_awaited()
-
-
 async def test_create_checkup_result_duplicate_raises_duplicated_with_id(
     service: CheckupResultService,
     repository: AsyncMock,
+    value_repository: AsyncMock,
     audit_service: AsyncMock,
     mocker: MockerFixture,
 ) -> None:
-    repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
+    value_repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
     repository.find_duplicate_checkup_result_id.return_value = 5
 
     with pytest.raises(CheckupResultDuplicatedError) as error:
@@ -491,96 +396,6 @@ async def test_create_checkup_result_duplicate_raises_duplicated_with_id(
     assert error.value.details == [{"checkupResultId": 5}]
     repository.create_checkup_result.assert_not_awaited()
     audit_service.record.assert_not_awaited()
-
-
-async def test_create_checkup_result_without_criteria_saves_without_warning(
-    service: CheckupResultService, repository: AsyncMock, mocker: MockerFixture
-) -> None:
-    detail = await _saved_detail(service, repository, mocker, value="양성")
-
-    assert detail.small_checkup_criteria_id is None
-    assert detail.is_positive is None
-    assert detail.is_warning is False
-
-
-@pytest.mark.parametrize(
-    ("gender", "value", "is_warning"),
-    [
-        (1, "40", False),
-        (1, "60", False),
-        (1, "39.9", True),
-        (1, "60.1", True),
-        (2, "45", True),
-        (2, "65", False),
-    ],
-)
-async def test_create_checkup_result_range_warning_uses_gender_range(
-    service: CheckupResultService,
-    repository: AsyncMock,
-    mocker: MockerFixture,
-    gender: int,
-    value: str,
-    is_warning: bool,
-) -> None:
-    detail = await _saved_detail(
-        service, repository, mocker, value=value, gender=gender, criteria=_criteria(mocker)
-    )
-
-    assert detail.is_warning is is_warning
-
-
-@pytest.mark.parametrize(
-    ("male", "value", "is_warning"),
-    [
-        # 기존과 같이 0 은 "기준 없음"이다 (2026-12-17 결정).
-        ((0, 25), "-10", False),
-        ((0, 25), "26", True),
-        ((40, None), "39", True),
-        ((40, None), "1000", False),
-        ((None, 89), "90", True),
-        ((None, 89), "-5", False),
-        ((None, None), "1000", False),
-    ],
-)
-async def test_create_checkup_result_range_warning_treats_zero_and_empty_as_no_bound(
-    service: CheckupResultService,
-    repository: AsyncMock,
-    mocker: MockerFixture,
-    male: tuple[float | None, float | None],
-    value: str,
-    is_warning: bool,
-) -> None:
-    detail = await _saved_detail(
-        service, repository, mocker, value=value, criteria=_criteria(mocker, male=male)
-    )
-
-    assert detail.is_warning is is_warning
-
-
-@pytest.mark.parametrize(
-    ("is_positive", "value", "is_warning"),
-    [
-        (False, "양성", True),
-        (False, "음성", False),
-        (True, "음성", True),
-        (True, "양성", False),
-        (None, "양성", False),
-    ],
-)
-async def test_create_checkup_result_text_criteria_warning_uses_positive(
-    service: CheckupResultService,
-    repository: AsyncMock,
-    mocker: MockerFixture,
-    is_positive: bool | None,
-    value: str,
-    is_warning: bool,
-) -> None:
-    criteria = _criteria(mocker, detail_graph_type=5, is_positive=is_positive)
-
-    detail = await _saved_detail(service, repository, mocker, value=value, criteria=criteria)
-
-    assert detail.is_warning is is_warning
-    assert detail.is_positive is is_positive
 
 
 def _bulk_data(**fields: Any) -> WalkInCheckupResultData:
@@ -636,10 +451,11 @@ def _bulk_audit(action: AuditAction) -> AuditEntry:
 async def test_save_bulk_checkup_result_new_creates_and_records_bulk_source(
     service: CheckupResultService,
     repository: AsyncMock,
+    value_repository: AsyncMock,
     audit_service: AsyncMock,
     mocker: MockerFixture,
 ) -> None:
-    repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
+    value_repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
     _given_saved(repository, mocker)
 
     result = await service.save_bulk_checkup_result(_bulk_data(), _HOSPITAL_USER, _CLIENT)
@@ -666,10 +482,11 @@ async def test_save_bulk_checkup_result_new_creates_and_records_bulk_source(
 async def test_save_bulk_checkup_result_existing_overwrites_and_resets_state(
     service: CheckupResultService,
     repository: AsyncMock,
+    value_repository: AsyncMock,
     audit_service: AsyncMock,
     mocker: MockerFixture,
 ) -> None:
-    repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
+    value_repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
     _given_existing(repository, mocker)
     started_at = datetime.now(UTC)
 
@@ -730,12 +547,13 @@ async def test_save_bulk_checkup_result_existing_overwrites_and_resets_state(
 async def test_save_bulk_checkup_result_confirmed_or_sent_raises_locked(
     service: CheckupResultService,
     repository: AsyncMock,
+    value_repository: AsyncMock,
     audit_service: AsyncMock,
     mocker: MockerFixture,
     summary_state: SummaryState,
     send_state: SendState | None,
 ) -> None:
-    repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
+    value_repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
     _given_existing(repository, mocker, summary_state=summary_state, send_state=send_state)
 
     with pytest.raises(CheckupResultLockedError) as raised:
