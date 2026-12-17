@@ -18,6 +18,15 @@ class CheckupCenterRepository:
     async def get_checkup_center_by_code(self, code: str) -> CheckupCenter | None:
         return await CheckupCenter.get_or_none(code=code)
 
+    async def find_operating_center_ids_in_group(self, group_id: int) -> list[int]:
+        """병원대분류에 속한 운영 중인 센터 번호. 번호 순서."""
+        centers = (
+            await CheckupCenter.filter(group_id=group_id, is_operation=True)
+            .order_by("id")
+            .only("id")
+        )
+        return [center.id for center in centers]
+
     async def find_checkup_centers_paged(
         self,
         page_query: PageQuery,

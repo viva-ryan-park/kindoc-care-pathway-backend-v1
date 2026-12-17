@@ -30,6 +30,7 @@ from app.checkup_centers.service import CheckupCenterService
 from app.db.models import CenterGroup, CheckupCenter, HospitalCategory
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditTargetType
+from app.enums.checkup_centers import CenterAccessScope
 
 _ADMIN = CurrentAccount(
     id=1,
@@ -39,6 +40,9 @@ _ADMIN = CurrentAccount(
     center_id=None,
     is_account_manager=False,
     is_password_change_required=False,
+)
+_HOSPITAL_USER = _ADMIN.model_copy(
+    update={"id": 2, "name": "이담당", "account_role": AccountRole.USER, "center_id": 7}
 )
 _CLIENT = ClientInfo(ip_address="203.0.113.5", user_agent="Chrome/1")
 
@@ -83,6 +87,7 @@ def _center(
     id: int = 1,
     group: CenterGroup | None = None,
     is_operation: bool = True,
+    access_scope: CenterAccessScope = CenterAccessScope.CENTER,
 ) -> CheckupCenter:
     # 관계(병원카테고리·병원대분류)가 있는 모델 객체는 Tortoise 를 띄워야 만들 수 있어 mock 을 쓴다.
     category = mocker.Mock(spec=HospitalCategory, id=11, code="HC2")
@@ -100,6 +105,7 @@ def _center(
         tel="0212345678",
         address_full="서울 강남구 테헤란로 123, 5층",
         is_operation=is_operation,
+        access_scope=access_scope,
     )
     return center
 
@@ -681,3 +687,92 @@ async def test_ensure_center_operating_not_operating_raises_not_operating(
 
     with pytest.raises(CenterNotOperatingError):
         await service.ensure_center_operating(7)
+
+
+async def test_find_accessible_center_ids_admin_returns_none(
+    service: CheckupCenterService, repository: AsyncMock
+) -> None:
+    result = await service.find_accessible_center_ids(_ADMIN)
+
+    assert result is None
+    repository.get_checkup_center.assert_not_awaited()
+
+
+async def test_find_accessible_center_ids_scope_center_returns_own_center(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.get_checkup_center.return_value = _center(mocker, id=7)
+
+    result = await service.find_accessible_center_ids(_HOSPITAL_USER)
+
+    assert result == [7]
+    repository.get_checkup_center.assert_awaited_once_with(7)
+
+
+async def test_find_accessible_center_ids_scope_center_with_group_returns_own_center(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.get_checkup_center.return_value = _center(mocker, id=7, group=_group(mocker))
+
+    result = await service.find_accessible_center_ids(_HOSPITAL_USER)
+
+    assert result == [7]
+    repository.find_operating_center_ids_in_group.assert_not_awaited()
+
+
+async def test_find_accessible_center_ids_scope_center_group_returns_group_centers(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.get_checkup_center.return_value = _center(
+        mocker, id=7, group=_group(mocker, id=3), access_scope=CenterAccessScope.CENTER_GROUP
+    )
+    repository.find_operating_center_ids_in_group.return_value = [7, 8, 9]
+
+    result = await service.find_accessible_center_ids(_HOSPITAL_USER)
+
+    assert result == [7, 8, 9]
+    repository.find_operating_center_ids_in_group.assert_awaited_once_with(3)
+
+
+async def test_find_accessible_center_ids_scope_center_group_without_group_returns_own_center(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.get_checkup_center.return_value = _center(
+        mocker, id=7, access_scope=CenterAccessScope.CENTER_GROUP
+    )
+
+    result = await service.find_accessible_center_ids(_HOSPITAL_USER)
+
+    assert result == [7]
+    repository.find_operating_center_ids_in_group.assert_not_awaited()
+
+
+async def test_find_accessible_center_ids_own_center_not_operating_returns_empty(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.get_checkup_center.return_value = _center(mocker, id=7, is_operation=False)
+
+    result = await service.find_accessible_center_ids(_HOSPITAL_USER)
+
+    assert result == []
+
+
+async def test_find_accessible_center_ids_without_center_returns_empty(
+    service: CheckupCenterService, repository: AsyncMock
+) -> None:
+    account = _HOSPITAL_USER.model_copy(update={"center_id": None})
+
+    result = await service.find_accessible_center_ids(account)
+
+    assert result == []
+    repository.get_checkup_center.assert_not_awaited()
+
+
+async def test_find_accessible_center_ids_unknown_center_returns_empty(
+    service: CheckupCenterService, repository: AsyncMock
+) -> None:
+    repository.get_checkup_center.return_value = None
+
+    result = await service.find_accessible_center_ids(_HOSPITAL_USER)
+
+    assert result == []

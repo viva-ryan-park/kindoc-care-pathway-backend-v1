@@ -289,3 +289,25 @@ async def test_delete_checkup_center_removes_row() -> None:
     await repository.delete_checkup_center(center)
 
     assert not await CheckupCenter.filter(id=center.id).exists()
+
+
+async def test_find_operating_center_ids_in_group_returns_operating_group_centers() -> None:
+    group = await create_center_group(group_name="KMI")
+    other_group = await create_center_group(group_name="하나로")
+    first = await create_checkup_center(group=group)
+    await create_checkup_center(group=group, is_operation=False)
+    third = await create_checkup_center(group=group)
+    await create_checkup_center(group=other_group)
+    await create_checkup_center()
+
+    center_ids = await CheckupCenterRepository().find_operating_center_ids_in_group(group.id)
+
+    assert center_ids == [first.id, third.id]
+
+
+async def test_find_operating_center_ids_in_group_no_center_returns_empty() -> None:
+    group = await create_center_group()
+
+    center_ids = await CheckupCenterRepository().find_operating_center_ids_in_group(group.id)
+
+    assert center_ids == []

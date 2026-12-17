@@ -27,7 +27,9 @@ from app.checkup_centers.schemas import (
 from app.core.pagination import to_page_response
 from app.core.responses import PageResponse
 from app.db.models import CheckupCenter
+from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditTargetType
+from app.enums.checkup_centers import CenterAccessScope
 
 
 class CheckupCenterService:
@@ -77,6 +79,29 @@ class CheckupCenterService:
             raise CheckupCenterNotFoundError()
         if not center.is_operation:
             raise CenterNotOperatingError()
+
+    async def find_accessible_center_ids(self, account: CurrentAccount) -> list[int] | None:
+        """계정이 데이터를 다룰 수 있는 센터 번호. 다른 도메인이 목록·상세·등록 범위를 정할 때 쓴다.
+
+        - 관리자: None (모든 센터. 운영 여부를 보지 않는다)
+        - 병원 담당자: 소속 센터의 access_scope 를 따르고, 운영하지 않는 센터는 뺀다
+          (조회·등록·수정 모두 못 한다).
+          - CENTER: 소속 센터만 (병원대분류가 있어도)
+          - CENTER_GROUP: 소속 센터와 같은 병원대분류의 센터
+        - 소속 센터가 없으면 빈 목록
+        """
+        if account.account_role == AccountRole.ADMIN:
+            return None
+        if account.center_id is None:
+            return []
+        center = await self.repository.get_checkup_center(account.center_id)
+        if center is None:
+            return []
+        # CENTER_GROUP 인데 병원대분류가 없는 센터는 저장되지 않게 한다. 있더라도 소속 센터만 준다.
+        if center.access_scope == CenterAccessScope.CENTER_GROUP and center.group_id is not None:
+            return await self.repository.find_operating_center_ids_in_group(center.group_id)
+        center_id: int = center.id
+        return [center_id] if center.is_operation else []
 
     async def get_checkup_center(self, center_id: int) -> CheckupCenterResponse:
         center = await self.repository.get_checkup_center(center_id)

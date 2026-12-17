@@ -3,6 +3,7 @@
 from itertools import count
 
 from app.db.models import CenterGroup, CheckupCenter, HospitalCategory
+from app.enums.checkup_centers import CenterAccessScope
 
 _sequence = count(1)
 
@@ -45,6 +46,7 @@ async def create_checkup_center(
     hospital_category: HospitalCategory | None = None,
     tel: str = "0212345678",
     is_operation: bool = True,
+    access_scope: CenterAccessScope = CenterAccessScope.CENTER,
 ) -> CheckupCenter:
     """DB 에 저장한다 (통합 테스트용). 코드를 주지 않으면 겹치지 않는 코드를 붙인다.
 
@@ -58,4 +60,5 @@ async def create_checkup_center(
         tel=tel,
         address_full="서울 강남구 테헤란로 123, 5층",
         is_operation=is_operation,
+        access_scope=access_scope,
     )
