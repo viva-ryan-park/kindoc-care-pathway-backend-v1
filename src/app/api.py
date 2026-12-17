@@ -12,6 +12,7 @@ from app.checkup_items.router import (
     small_checkup_router,
 )
 from app.checkup_result_details.router import router as checkup_result_details_router
+from app.checkup_result_inputs.router import router as checkup_result_inputs_router
 from app.checkup_result_lists.router import router as checkup_result_lists_router
 from app.checkup_result_uploads.router import router as checkup_result_uploads_router
 from app.checkup_results.router import router as checkup_results_router
@@ -25,6 +26,8 @@ api_router.include_router(checkup_centers_router)
 api_router.include_router(center_group_router)
 api_router.include_router(large_checkup_router)
 api_router.include_router(middle_checkup_router)
+# 고정 경로 /small-checkups/result-input 이 /{smallCheckupId} 보다 먼저 맞아야 한다.
+api_router.include_router(checkup_result_inputs_router)
 api_router.include_router(small_checkup_router)
 api_router.include_router(checkup_result_lists_router)
 # 고정 경로(/checkup-results/bulk-template)가 나중에 생길
