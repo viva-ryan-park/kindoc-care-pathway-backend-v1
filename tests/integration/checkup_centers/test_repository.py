@@ -311,3 +311,22 @@ async def test_find_operating_center_ids_in_group_no_center_returns_empty() -> N
     center_ids = await CheckupCenterRepository().find_operating_center_ids_in_group(group.id)
 
     assert center_ids == []
+
+
+async def test_find_centers_by_ids_orders_by_name_then_code() -> None:
+    second = await create_checkup_center(code="H00012", name_kor="가나센터")
+    first = await create_checkup_center(code="H00011", name_kor="가나센터")
+    last = await create_checkup_center(code="H00010", name_kor="다라센터", is_operation=False)
+
+    found = await CheckupCenterRepository().find_centers_by_ids(None)
+
+    assert [center.id for center in found] == [first.id, second.id, last.id]
+
+
+async def test_find_centers_by_ids_returns_only_given_ids() -> None:
+    picked = await create_checkup_center()
+    await create_checkup_center()
+
+    found = await CheckupCenterRepository().find_centers_by_ids([picked.id])
+
+    assert [center.id for center in found] == [picked.id]

@@ -8,6 +8,7 @@ from app.audit_logs.service import AuditLogService
 from app.db.models import AuditLog, CenterGroup, CheckupCenter
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
+from app.enums.checkup_centers import CenterAccessScope
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import (
     create_center_group,
@@ -588,3 +589,83 @@ async def test_delete_checkup_center_hospital_account_returns_403(client: AsyncC
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "ADMIN_REQUIRED"
+
+
+_ACCESSIBLE_URL = f"{_CENTERS_URL}/accessible"
+
+
+async def _hospital_headers(client: AsyncClient, center: CheckupCenter) -> dict[str, str]:
+    account = await create_account(account_role=AccountRole.USER, center_id=center.id)
+    response = await client.post(
+        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
+    )
+    return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
+
+
+async def test_list_accessible_centers_admin_returns_all_centers_by_name(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00002", name_kor="부산센터", is_operation=False)
+    await create_checkup_center(code="H00001", name_kor="강남센터")
+
+    response = await client.get(_ACCESSIBLE_URL, headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["data"] == [
+        {"code": "H00001", "name": "강남센터"},
+        {"code": "H00002", "name": "부산센터"},
+    ]
+
+
+async def test_list_accessible_centers_scope_center_returns_own_center(
+    client: AsyncClient,
+) -> None:
+    group = await create_center_group()
+    own = await create_checkup_center(code="H00001", name_kor="강남센터", group=group)
+    await create_checkup_center(group=group)
+
+    response = await client.get(_ACCESSIBLE_URL, headers=await _hospital_headers(client, own))
+
+    assert response.status_code == 200
+    assert response.json()["data"] == [{"code": "H00001", "name": "강남센터"}]
+
+
+async def test_list_accessible_centers_scope_center_group_returns_operating_group_centers(
+    client: AsyncClient,
+) -> None:
+    group = await create_center_group()
+    own = await create_checkup_center(
+        code="H00002",
+        name_kor="강남센터",
+        group=group,
+        access_scope=CenterAccessScope.CENTER_GROUP,
+    )
+    await create_checkup_center(code="H00001", name_kor="가산센터", group=group)
+    await create_checkup_center(name_kor="닫은센터", group=group, is_operation=False)
+    await create_checkup_center(name_kor="다른그룹센터")
+
+    response = await client.get(_ACCESSIBLE_URL, headers=await _hospital_headers(client, own))
+
+    assert response.status_code == 200
+    assert response.json()["data"] == [
+        {"code": "H00001", "name": "가산센터"},
+        {"code": "H00002", "name": "강남센터"},
+    ]
+
+
+async def test_list_accessible_centers_own_center_not_operating_returns_empty(
+    client: AsyncClient,
+) -> None:
+    own = await create_checkup_center(is_operation=False)
+
+    response = await client.get(_ACCESSIBLE_URL, headers=await _hospital_headers(client, own))
+
+    assert response.status_code == 200
+    assert response.json()["data"] == []
+
+
+async def test_list_accessible_centers_no_token_returns_401(client: AsyncClient) -> None:
+    response = await client.get(_ACCESSIBLE_URL)
+
+    assert response.status_code == 401

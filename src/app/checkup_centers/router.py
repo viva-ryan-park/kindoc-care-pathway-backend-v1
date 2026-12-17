@@ -2,12 +2,13 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, status
 
-from app.auth.dependencies import get_client_info, get_current_admin
+from app.auth.dependencies import get_client_info, get_current_account, get_current_admin
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.dependencies import get_checkup_center_service
 from app.checkup_centers.schemas import (
     CENTER_CODE_MAX_LENGTH,
     CENTER_CODE_PATTERN,
+    AccessibleCenterItem,
     CenterGroupResponse,
     CheckupCenterCreateRequest,
     CheckupCenterListItem,
@@ -22,6 +23,8 @@ from app.core.responses import ApiResponse, PageResponse, ok
 router = APIRouter(
     prefix="/checkup-centers", tags=["센터"], dependencies=[Depends(get_current_admin)]
 )
+# 로그인한 계정이면 누구나 부른다. /{centerId} 보다 먼저 맞도록 api.py 에서 앞에 등록한다.
+accessible_center_router = APIRouter(prefix="/checkup-centers", tags=["센터"])
 center_group_router = APIRouter(
     prefix="/center-groups", tags=["센터"], dependencies=[Depends(get_current_admin)]
 )
@@ -161,3 +164,21 @@ async def list_center_groups(
 ) -> ApiResponse[list[CenterGroupResponse]]:
     """모든 병원대분류. 번호 순서."""
     return ok(await service.list_center_groups())
+
+
+@accessible_center_router.get(
+    "/accessible",
+    response_model=ApiResponse[list[AccessibleCenterItem]],
+    status_code=status.HTTP_200_OK,
+    summary="내가 볼 수 있는 센터 목록",
+)
+async def list_accessible_centers(
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[CheckupCenterService, Depends(get_checkup_center_service)],
+) -> ApiResponse[list[AccessibleCenterItem]]:
+    """병원 필터·등록 화면의 센터 선택지. 페이지 없이 병원명 순서로 모두 준다.
+
+    - 관리자: 모든 센터 (운영하지 않는 센터도)
+    - 병원 담당자: 접근 범위 안의 운영 센터 (CENTER 자기 센터, CENTER_GROUP 같은 그룹)
+    """
+    return ok(await service.list_accessible_centers(current_account))

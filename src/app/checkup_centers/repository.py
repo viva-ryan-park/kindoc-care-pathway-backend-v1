@@ -27,6 +27,13 @@ class CheckupCenterRepository:
         )
         return [center.id for center in centers]
 
+    async def find_centers_by_ids(self, center_ids: list[int] | None) -> list[CheckupCenter]:
+        """번호가 맞는 센터. None 이면 모든 센터. 병원명 → 병원코드 순서."""
+        queryset = CheckupCenter.all()
+        if center_ids is not None:
+            queryset = queryset.filter(id__in=center_ids)
+        return await queryset.order_by("name_kor", "code").only("id", "code", "name_kor")
+
     async def find_checkup_centers_paged(
         self,
         page_query: PageQuery,

@@ -4,7 +4,7 @@ from fastapi import APIRouter
 
 from app.accounts.router import router as accounts_router
 from app.auth.router import router as auth_router
-from app.checkup_centers.router import center_group_router
+from app.checkup_centers.router import accessible_center_router, center_group_router
 from app.checkup_centers.router import router as checkup_centers_router
 from app.checkup_items.router import (
     large_checkup_router,
@@ -19,6 +19,8 @@ from app.checkup_results.router import router as checkup_results_router
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(auth_router)
 api_router.include_router(accounts_router)
+# 고정 경로 /checkup-centers/accessible 이 /{centerId} 보다 먼저 맞아야 한다.
+api_router.include_router(accessible_center_router)
 api_router.include_router(checkup_centers_router)
 api_router.include_router(center_group_router)
 api_router.include_router(large_checkup_router)

@@ -16,6 +16,7 @@ from app.checkup_centers.exceptions import (
 )
 from app.checkup_centers.repository import CheckupCenterRepository
 from app.checkup_centers.schemas import (
+    AccessibleCenterItem,
     CenterGroupResponse,
     CheckupCenterCreateData,
     CheckupCenterCreateRequest,
@@ -102,6 +103,19 @@ class CheckupCenterService:
             return await self.repository.find_operating_center_ids_in_group(center.group_id)
         center_id: int = center.id
         return [center_id] if center.is_operation else []
+
+    async def list_accessible_centers(self, account: CurrentAccount) -> list[AccessibleCenterItem]:
+        """계정이 볼 수 있는 센터 (2026-12-17 결정). 범위는 find_accessible_center_ids 와 같다.
+
+        관리자는 운영하지 않는 센터도 받는다. 목록에서 그 센터의 결과도 보기 때문이다.
+        """
+        center_ids = await self.find_accessible_center_ids(account)
+        if center_ids == []:
+            return []
+        return [
+            AccessibleCenterItem(code=center.code, name=center.name_kor)
+            for center in await self.repository.find_centers_by_ids(center_ids)
+        ]
 
     async def get_checkup_center(self, center_id: int) -> CheckupCenterResponse:
         center = await self.repository.get_checkup_center(center_id)

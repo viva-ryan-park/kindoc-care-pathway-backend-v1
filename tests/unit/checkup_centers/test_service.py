@@ -21,6 +21,7 @@ from app.checkup_centers.exceptions import (
 )
 from app.checkup_centers.repository import CheckupCenterRepository
 from app.checkup_centers.schemas import (
+    AccessibleCenterItem,
     CheckupCenterCreateData,
     CheckupCenterCreateRequest,
     CheckupCenterListQuery,
@@ -776,3 +777,37 @@ async def test_find_accessible_center_ids_unknown_center_returns_empty(
     result = await service.find_accessible_center_ids(_HOSPITAL_USER)
 
     assert result == []
+
+
+async def test_list_accessible_centers_admin_returns_all_centers(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    # _center 는 병원코드 H00001, 병원명 강남센터다.
+    repository.find_centers_by_ids.return_value = [_center(mocker, id=7)]
+
+    result = await service.list_accessible_centers(_ADMIN)
+
+    assert result == [AccessibleCenterItem(code="H00001", name="강남센터")]
+    repository.find_centers_by_ids.assert_awaited_once_with(None)
+
+
+async def test_list_accessible_centers_hospital_user_passes_accessible_ids(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.get_checkup_center.return_value = _center(mocker, id=7)
+    repository.find_centers_by_ids.return_value = []
+
+    await service.list_accessible_centers(_HOSPITAL_USER)
+
+    repository.find_centers_by_ids.assert_awaited_once_with([7])
+
+
+async def test_list_accessible_centers_no_accessible_center_returns_empty_without_query(
+    service: CheckupCenterService, repository: AsyncMock
+) -> None:
+    repository.get_checkup_center.return_value = None
+
+    result = await service.list_accessible_centers(_HOSPITAL_USER)
+
+    assert result == []
+    repository.find_centers_by_ids.assert_not_awaited()
