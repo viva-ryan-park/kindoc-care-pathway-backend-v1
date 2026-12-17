@@ -65,6 +65,8 @@ class AuditAction(StrEnum):
     # before_value·after_value 에 바뀐 칸만. 처음 넣으면 after_value 에 11칸 전부.
     # 모두 지금 기준과 같으면 새 행도 기록도 남기지 않는다.
     SMALL_CHECKUP_CRITERIA_UPDATED = "SMALL_CHECKUP_CRITERIA_UPDATED"
+    # 건강정보는 복사하지 않는다. 센터·검진 타입·검진일·결과 값 개수만 남긴다.
+    CHECKUP_RESULT_CREATED = "CHECKUP_RESULT_CREATED"
 
 
 class AuditTargetType(StrEnum):
@@ -76,6 +78,7 @@ class AuditTargetType(StrEnum):
     LARGE_CHECKUP = "LARGE_CHECKUP"
     MIDDLE_CHECKUP = "MIDDLE_CHECKUP"
     SMALL_CHECKUP = "SMALL_CHECKUP"
+    CHECKUP_RESULT = "CHECKUP_RESULT"
 
 
 class AuditReason(StrEnum):

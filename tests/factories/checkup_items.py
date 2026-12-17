@@ -3,6 +3,7 @@
 from itertools import count
 
 from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup, SmallCheckupCriteria
+from app.enums.checkup_items import SmallCheckupValueType
 
 _sequence = count(1)
 
@@ -35,6 +36,7 @@ async def create_small_checkup(
     is_active: bool = True,
     is_result_use: bool = True,
     is_evaluation_use: bool = False,
+    value_type: SmallCheckupValueType = SmallCheckupValueType.STRING,
 ) -> SmallCheckup:
     """DB 에 저장한다 (통합 테스트용). 중분류를 주지 않으면 새로 만든다.
 
@@ -53,6 +55,7 @@ async def create_small_checkup(
         is_active=is_active,
         is_result_use=is_result_use,
         is_evaluation_use=is_evaluation_use,
+        value_type=value_type,
     )
 
 
@@ -60,14 +63,20 @@ async def create_small_checkup_criteria(
     *,
     small_checkup: SmallCheckup | None = None,
     is_active: bool = True,
+    detail_graph_type: int = 1,
+    is_positive: bool | None = None,
 ) -> SmallCheckupCriteria:
-    """DB 에 저장한다 (통합 테스트용). 소분류를 주지 않으면 새로 만든다."""
+    """DB 에 저장한다 (통합 테스트용). 소분류를 주지 않으면 새로 만든다.
+
+    정상 범위는 남 40~60, 여 50~70 이다.
+    """
     return await SmallCheckupCriteria.create(
         small_checkup=small_checkup or await create_small_checkup(),
         male_min=40,
         male_max=60,
         female_min=50,
         female_max=70,
-        detail_graph_type=1,
+        detail_graph_type=detail_graph_type,
+        is_positive=is_positive,
         is_active=is_active,
     )

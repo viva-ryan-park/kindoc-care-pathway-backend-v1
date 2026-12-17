@@ -1,0 +1,107 @@
+from datetime import date, datetime
+
+from app.checkup_results.schemas import (
+    CheckupResultCreateData,
+    CheckupResultDetailCreateData,
+    CheckupResultDispatchCreateData,
+    CheckupResultSummaryCreateData,
+)
+from app.db.models import (
+    CheckupResult,
+    CheckupResultDetail,
+    CheckupResultDispatch,
+    CheckupResultSummary,
+    SmallCheckup,
+    SmallCheckupCriteria,
+)
+from app.enums.checkup_results import ReservationType
+
+
+class CheckupResultRepository:
+    async def find_small_checkups_by_codes(self, codes: list[str]) -> list[SmallCheckup]:
+        """코드가 맞는 소분류. 사용 여부는 보지 않는다 (기존과 같음)."""
+        return await SmallCheckup.filter(code__in=codes)
+
+    async def find_active_criterias(
+        self, small_checkup_ids: list[int]
+    ) -> list[SmallCheckupCriteria]:
+        """지금 쓰는 해석 기준. 번호 순서."""
+        return await SmallCheckupCriteria.filter(
+            small_checkup_id__in=small_checkup_ids, is_active=True
+        ).order_by("id")
+
+    async def find_duplicate_checkup_result_id(
+        self,
+        *,
+        target_name: str,
+        target_gender: int,
+        target_birthday: date,
+        target_phone: str,
+        center_id: int,
+        checkup_date: datetime,
+    ) -> int | None:
+        """수검자·센터·검진일이 같은 검진 결과 번호. 일괄 등록이 덮어쓰는 기준과 같다."""
+        checkup_result = (
+            await CheckupResult.filter(
+                target_name=target_name,
+                target_gender=target_gender,
+                target_birthday=target_birthday,
+                center_id=center_id,
+                checkup_date=checkup_date,
+                dispatch__target_phone=target_phone,
+            )
+            .order_by("id")
+            .first()
+            .only("id")
+        )
+        if checkup_result is None:
+            return None
+        checkup_result_id: int = checkup_result.id
+        return checkup_result_id
+
+    async def create_checkup_result(self, data: CheckupResultCreateData) -> CheckupResult:
+        return await CheckupResult.create(
+            target_name=data.target_name,
+            target_gender=data.target_gender,
+            target_birthday=data.target_birthday,
+            center_id=data.center_id,
+            checkup_type=data.checkup_type,
+            checkup_date=data.checkup_date,
+        )
+
+    async def create_checkup_result_details(
+        self, checkup_result_id: int, details: list[CheckupResultDetailCreateData]
+    ) -> None:
+        await CheckupResultDetail.bulk_create(
+            [
+                CheckupResultDetail(
+                    checkup_result_id=checkup_result_id,
+                    small_checkup_id=detail.small_checkup_id,
+                    small_checkup_criteria_id=detail.small_checkup_criteria_id,
+                    value=detail.value,
+                    unit=detail.unit,
+                    is_positive=detail.is_positive,
+                    is_warning=detail.is_warning,
+                )
+                for detail in details
+            ]
+        )
+
+    async def create_walk_in_dispatch(
+        self, checkup_result_id: int, data: CheckupResultDispatchCreateData
+    ) -> CheckupResultDispatch:
+        """현장 등록의 진행 상태 한 줄. 종합소견·유소견 상태는 칸 기본값(등록완료)이다."""
+        return await CheckupResultDispatch.create(
+            checkup_result_id=checkup_result_id,
+            account_id=data.account_id,
+            resv_type=ReservationType.WALK_IN,
+            target_phone=data.target_phone,
+            is_third_party=data.is_third_party,
+        )
+
+    async def create_checkup_result_summary(
+        self, dispatch_id: int, data: CheckupResultSummaryCreateData
+    ) -> None:
+        await CheckupResultSummary.create(
+            dispatch_id=dispatch_id, summary=data.summary, status=data.status
+        )

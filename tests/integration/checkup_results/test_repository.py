@@ -1,9 +1,13 @@
 """검진 결과·진행 상태·종합소견·상태 이력 테이블 제약 통합 테스트 (실제 MySQL)."""
 
+from datetime import UTC, date, datetime
+from typing import Any
+
 import pytest
 from tortoise import connections
 from tortoise.exceptions import IntegrityError, OperationalError
 
+from app.checkup_results.repository import CheckupResultRepository
 from app.db.models import (
     Account,
     CheckupCenter,
@@ -21,6 +25,8 @@ from app.enums.checkup_results import (
     SummaryState,
 )
 from tests.factories.accounts import create_account
+from tests.factories.checkup_centers import create_checkup_center
+from tests.factories.checkup_items import create_small_checkup, create_small_checkup_criteria
 from tests.factories.checkup_results import (
     create_checkup_result,
     create_checkup_result_detail,
@@ -133,3 +139,78 @@ async def test_delete_account_keeps_rows_without_account() -> None:
     assert (await CheckupResultDispatch.get(id=dispatch.id)).account_id is None
     assert (await CheckupResultSummary.get(id=summary.id)).account_id is None
     assert (await CheckupResultDispatchStateLog.get(id=log.id)).account_id is None
+
+
+async def test_find_duplicate_checkup_result_id_same_target_center_date_returns_id() -> None:
+    checkup_result = await create_checkup_result()
+    await create_checkup_result_dispatch(checkup_result=checkup_result)
+
+    duplicate_id = await _find_duplicate(checkup_result)
+
+    assert duplicate_id == checkup_result.id
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("target_name", "김철수"),
+        ("target_gender", 2),
+        ("target_birthday", date(1980, 1, 3)),
+        ("target_phone", "01099998888"),
+        ("checkup_date", datetime(2026, 12, 2, tzinfo=UTC)),
+    ],
+)
+async def test_find_duplicate_checkup_result_id_one_field_differs_returns_none(
+    field: str, value: object
+) -> None:
+    checkup_result = await create_checkup_result()
+    await create_checkup_result_dispatch(checkup_result=checkup_result)
+
+    duplicate_id = await _find_duplicate(checkup_result, **{field: value})
+
+    assert duplicate_id is None
+
+
+async def test_find_duplicate_checkup_result_id_other_center_returns_none() -> None:
+    checkup_result = await create_checkup_result()
+    await create_checkup_result_dispatch(checkup_result=checkup_result)
+    other_center = await create_checkup_center()
+
+    duplicate_id = await _find_duplicate(checkup_result, center_id=other_center.id)
+
+    assert duplicate_id is None
+
+
+async def test_find_active_criterias_returns_only_active() -> None:
+    small_checkup = await create_small_checkup()
+    await create_small_checkup_criteria(small_checkup=small_checkup, is_active=False)
+    active = await create_small_checkup_criteria(small_checkup=small_checkup)
+
+    found = await CheckupResultRepository().find_active_criterias([small_checkup.id])
+
+    assert [criteria.id for criteria in found] == [active.id]
+
+
+async def test_find_small_checkups_by_codes_includes_inactive() -> None:
+    active = await create_small_checkup(code="CH131")
+    inactive = await create_small_checkup(code="CH132", is_active=False)
+    await create_small_checkup(code="CH133")
+
+    small_checkups = await CheckupResultRepository().find_small_checkups_by_codes(
+        ["CH131", "CH132", "CH999"]
+    )
+
+    assert sorted(small_checkup.id for small_checkup in small_checkups) == [active.id, inactive.id]
+
+
+async def _find_duplicate(checkup_result: CheckupResult, **changes: Any) -> int | None:
+    """팩토리가 만든 결과와 같은 기준으로 찾는다. changes 로 한 칸만 바꿔 본다."""
+    key: dict[str, Any] = {
+        "target_name": checkup_result.target_name,
+        "target_gender": checkup_result.target_gender,
+        "target_birthday": checkup_result.target_birthday,
+        "target_phone": "01012345678",
+        "center_id": checkup_result.center_id,
+        "checkup_date": checkup_result.checkup_date,
+    }
+    return await CheckupResultRepository().find_duplicate_checkup_result_id(**{**key, **changes})
