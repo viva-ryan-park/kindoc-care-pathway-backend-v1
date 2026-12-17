@@ -85,6 +85,8 @@ class CheckupResultDispatchCreateData:
     account_id: int
     target_phone: str
     is_third_party: bool
+    # 소견 수정 시각. 등록·덮어쓰기마다 지금 시각 (기존 upsert 와 같음)
+    summary_edited_at: datetime
 
 
 @dataclass(frozen=True)

@@ -97,6 +97,7 @@ class CheckupResultRepository:
             resv_type=ReservationType.WALK_IN,
             target_phone=data.target_phone,
             is_third_party=data.is_third_party,
+            summary_edited_at=data.summary_edited_at,
         )
 
     async def create_checkup_result_summary(
@@ -124,7 +125,7 @@ class CheckupResultRepository:
     async def reset_walk_in_dispatch(
         self, dispatch_id: int, data: CheckupResultDispatchCreateData
     ) -> None:
-        """덮어쓸 때 등록한 사람·동의를 바꾸고 종합소견 상태를 등록완료로 되돌린다.
+        """덮어쓸 때 등록한 사람·동의·소견 수정 시각을 바꾸고 종합소견 상태를 등록완료로 되돌린다.
 
         연락처는 같은 결과를 찾는 기준이라 이미 같고, 예약 방식은 바꾸지 않는다 (기존과 같음).
         """
@@ -132,4 +133,5 @@ class CheckupResultRepository:
             account_id=data.account_id,
             is_third_party=data.is_third_party,
             summary_state=SummaryState.REGISTERED,
+            summary_edited_at=data.summary_edited_at,
         )

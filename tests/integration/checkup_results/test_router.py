@@ -111,6 +111,8 @@ async def test_create_checkup_result_saves_all_and_returns_201(client: AsyncClie
     assert dispatch.resv_type == ReservationType.WALK_IN
     assert dispatch.target_phone == "01012345678"
     assert dispatch.is_third_party is True
+    assert dispatch.summary_edited_at is not None
+    assert dispatch.summary_edited_at >= dispatch.created_at.replace(microsecond=0)
     assert dispatch.summary_state == SummaryState.REGISTERED
     assert dispatch.send_state is None
     assert dispatch.evaluation_state == EvaluationState.REGISTERED

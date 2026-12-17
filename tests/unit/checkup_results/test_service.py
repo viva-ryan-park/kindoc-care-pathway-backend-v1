@@ -3,7 +3,7 @@
 from contextlib import nullcontext
 from datetime import UTC, date, datetime
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 from pytest_mock import MockerFixture
@@ -157,6 +157,11 @@ def _criteria(
     return criteria
 
 
+def _assert_edited_now(data: CheckupResultDispatchCreateData, started_at: datetime) -> None:
+    """소견 수정 시각은 서비스가 부른 그 순간의 UTC 시각이다."""
+    assert started_at <= data.summary_edited_at <= datetime.now(UTC)
+
+
 def _given_saved(repository: AsyncMock, mocker: MockerFixture) -> None:
     repository.create_checkup_result.return_value = mocker.Mock(spec=CheckupResult, id=10)
     repository.create_walk_in_dispatch.return_value = mocker.Mock(
@@ -199,6 +204,7 @@ async def test_create_checkup_result_saves_result_details_dispatch_and_audit(
     repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
     repository.find_active_criterias.return_value = [_criteria(mocker)]
     _given_saved(repository, mocker)
+    started_at = datetime.now(UTC)
 
     response = await service.create_checkup_result(_request(), _HOSPITAL_USER, _CLIENT)
 
@@ -238,10 +244,14 @@ async def test_create_checkup_result_saves_result_details_dispatch_and_audit(
             )
         ],
     )
+    _assert_edited_now(repository.create_walk_in_dispatch.await_args.args[1], started_at)
     repository.create_walk_in_dispatch.assert_awaited_once_with(
         10,
         CheckupResultDispatchCreateData(
-            account_id=2, target_phone="01012345678", is_third_party=True
+            account_id=2,
+            target_phone="01012345678",
+            is_third_party=True,
+            summary_edited_at=ANY,
         ),
     )
     repository.create_checkup_result_summary.assert_not_awaited()
@@ -661,6 +671,7 @@ async def test_save_bulk_checkup_result_existing_overwrites_and_resets_state(
 ) -> None:
     repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
     _given_existing(repository, mocker)
+    started_at = datetime.now(UTC)
 
     result = await service.save_bulk_checkup_result(_bulk_data(), _HOSPITAL_USER, _CLIENT)
 
@@ -691,10 +702,14 @@ async def test_save_bulk_checkup_result_existing_overwrites_and_resets_state(
             )
         ],
     )
+    _assert_edited_now(repository.reset_walk_in_dispatch.await_args.args[1], started_at)
     repository.reset_walk_in_dispatch.assert_awaited_once_with(
         20,
         CheckupResultDispatchCreateData(
-            account_id=2, target_phone="01012345678", is_third_party=True
+            account_id=2,
+            target_phone="01012345678",
+            is_third_party=True,
+            summary_edited_at=ANY,
         ),
     )
     repository.create_checkup_result_summary.assert_awaited_once_with(

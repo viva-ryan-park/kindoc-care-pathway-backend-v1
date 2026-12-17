@@ -37,6 +37,8 @@ from tests.factories.checkup_results import (
     create_checkup_result_dispatch,
 )
 
+_EDITED_AT = datetime(2026, 12, 17, 3, 4, 5, tzinfo=UTC)
+
 
 async def test_create_dispatch_sets_default_states() -> None:
     dispatch = await create_checkup_result_dispatch()
@@ -262,7 +264,10 @@ async def test_reset_walk_in_dispatch_changes_writer_consent_and_summary_state_o
     await CheckupResultRepository().reset_walk_in_dispatch(
         dispatch.id,
         CheckupResultDispatchCreateData(
-            account_id=account.id, target_phone="01099998888", is_third_party=True
+            account_id=account.id,
+            target_phone="01099998888",
+            is_third_party=True,
+            summary_edited_at=_EDITED_AT,
         ),
     )
 
@@ -270,6 +275,7 @@ async def test_reset_walk_in_dispatch_changes_writer_consent_and_summary_state_o
     assert saved.account_id == account.id
     assert saved.is_third_party is True
     assert saved.summary_state == SummaryState.REGISTERED
+    assert saved.summary_edited_at == _EDITED_AT
     assert saved.evaluation_state == EvaluationState.AI_SUCCESS
     assert saved.resv_type == ReservationType.ADOC
     assert saved.target_phone == "01012345678"

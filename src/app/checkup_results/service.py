@@ -329,6 +329,7 @@ def _dispatch_data(
         account_id=account.id,
         target_phone=prepared.data.target_phone,
         is_third_party=prepared.data.is_third_party,
+        summary_edited_at=datetime.now(UTC),
     )
 
 

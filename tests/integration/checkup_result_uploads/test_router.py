@@ -33,6 +33,7 @@ _SINGLE_URL = "/api/v1/checkup-results"
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 # 2026-12-01 0시 KST
 _CHECKUP_DATE = datetime(2026, 11, 30, 15, tzinfo=UTC)
+_OLD_EDITED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
@@ -199,7 +200,7 @@ async def test_upload_bulk_existing_result_overwrites_values_and_state(
     await _given_hdl()
     checkup_result_id = await _single_create(client, await _headers(client, first_admin), center)
     await CheckupResultDispatch.filter(checkup_result_id=checkup_result_id).update(
-        summary_state=SummaryState.AI_SUMMARY_SUCCESS
+        summary_state=SummaryState.AI_SUMMARY_SUCCESS, summary_edited_at=_OLD_EDITED_AT
     )
     uploader = await create_account(account_role=AccountRole.ADMIN)
 
@@ -218,6 +219,8 @@ async def test_upload_bulk_existing_result_overwrites_values_and_state(
     dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
     assert dispatch.summary_state == SummaryState.REGISTERED
     assert dispatch.account_id == uploader.id
+    assert dispatch.summary_edited_at is not None
+    assert dispatch.summary_edited_at > _OLD_EDITED_AT
     summaries = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
     assert [item.summary for item in summaries] == ["새 소견"]
     log = await AuditLog.get(action=AuditAction.CHECKUP_RESULT_UPDATED)
