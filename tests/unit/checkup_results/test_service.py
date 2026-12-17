@@ -207,6 +207,7 @@ async def test_create_checkup_result_saves_result_details_dispatch_and_audit(
         target_phone="01012345678",
         center_id=7,
         checkup_date=_CHECKUP_DATE,
+        exclude_id=None,
     )
     repository.create_checkup_result.assert_awaited_once_with(
         CheckupResultCreateData(
@@ -500,6 +501,7 @@ async def test_save_bulk_checkup_result_existing_overwrites_and_resets_state(
         target_phone="01012345678",
         center_id=7,
         checkup_date=_CHECKUP_DATE,
+        exclude_id=None,
     )
     repository.create_checkup_result.assert_not_awaited()
     repository.create_walk_in_dispatch.assert_not_awaited()

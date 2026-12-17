@@ -12,6 +12,9 @@ from app.checkup_results.exceptions import (
     CenterAccessDeniedError,
     CheckupResultDuplicatedError,
     CheckupResultLockedError,
+    CheckupResultNotEditableError,
+    CheckupResultNotFoundError,
+    CheckupResultSentError,
     CheckupResultValueEmptyError,
     ThirdPartyConsentRequiredError,
 )
@@ -27,9 +30,9 @@ from app.checkup_results.schemas import (
     CheckupResultValueData,
     WalkInCheckupResultData,
 )
-from app.db.models import CheckupResultDispatch
+from app.db.models import CheckupResult, CheckupResultDispatch
 from app.enums.audit_logs import AuditAction, AuditTargetType
-from app.enums.checkup_results import SummaryKind, SummaryState
+from app.enums.checkup_results import ReservationType, SummaryKind, SummaryState
 from app.lib.timezones import KST
 
 # 종합소견 소분류. 결과 값으로 저장하지 않고 병원 원래 소견으로 저장한다 (2026-12-17 결정).
@@ -37,6 +40,7 @@ _SUMMARY_CHECKUP_CODE = "CH673"
 # 감사 기록에 남기는 등록 방법
 _SOURCE_SINGLE = "SINGLE"
 _SOURCE_BULK = "BULK"
+_SOURCE_EDIT = "EDIT"
 
 
 class CheckupResultService:
@@ -110,6 +114,94 @@ class CheckupResultService:
             await self._record(action, checkup_result_id, prepared, _SOURCE_BULK, account, client)
         return CheckupResultSaveResult(id=checkup_result_id, is_created=duplicate_id is None)
 
+    async def update_checkup_result(
+        self,
+        checkup_result_id: int,
+        request: CheckupResultCreateRequest,
+        account: CurrentAccount,
+        client: ClientInfo,
+    ) -> CheckupResultCreateResponse:
+        """검진 결과를 고친다. 등록할 때 넣은 모든 칸을 바꾼다 (2026-12-17 결정).
+
+        결과 값은 모두 바꾸고, 종합소견 상태는 등록완료로 되돌린다. 확정한 소견은 남긴다.
+        CH673 은 병원 원래 소견 한 줄로 더한다. 검사는 등록과 같고, 그 앞에 아래를 본다.
+
+        - 없는 결과: CheckupResultNotFoundError (404)
+        - 지금 센터를 다룰 수 없음: CenterAccessDeniedError (403)
+        - 현장 결과가 아님: CheckupResultNotEditableError (422)
+        - 발송 상태가 있음: CheckupResultSentError (409)
+        - 고친 결과가 다른 결과와 겹침: CheckupResultDuplicatedError (409)
+        """
+        async with in_transaction():
+            dispatch = await self.repository.find_dispatch_for_update(checkup_result_id)
+            if dispatch is None:
+                raise CheckupResultNotFoundError()
+            checkup_result = dispatch.checkup_result
+            accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
+            if (
+                accessible_center_ids is not None
+                and checkup_result.center_id not in accessible_center_ids
+            ):
+                raise CenterAccessDeniedError()
+            if dispatch.resv_type != ReservationType.WALK_IN:
+                raise CheckupResultNotEditableError()
+            if dispatch.send_state is not None:
+                raise CheckupResultSentError(details=[{"checkupResultId": checkup_result_id}])
+            prepared = await self._prepare(_walk_in_data(request), account)
+            duplicate_id = await self._find_duplicate_id(prepared, exclude_id=checkup_result_id)
+            if duplicate_id is not None:
+                raise CheckupResultDuplicatedError(details=[{"checkupResultId": duplicate_id}])
+            changed_fields = await self._changed_fields(checkup_result, dispatch, prepared)
+            await self.repository.update_checkup_result(checkup_result_id, _result_data(prepared))
+            await self.repository.delete_checkup_result_details(checkup_result_id)
+            await self.repository.create_checkup_result_details(checkup_result_id, prepared.details)
+            await self.repository.update_walk_in_dispatch(
+                dispatch.id, _dispatch_data(prepared, account)
+            )
+            await self._create_summaries(dispatch.id, prepared)
+            # 건강정보는 남기지 않는다. 바뀐 칸 이름만 남긴다 (2026-12-17 결정).
+            await self.audit_service.record(
+                AuditEntry(
+                    action=AuditAction.CHECKUP_RESULT_UPDATED,
+                    actor=account_actor(account),
+                    target_type=AuditTargetType.CHECKUP_RESULT,
+                    target_id=str(checkup_result_id),
+                    after_value={"changed_fields": changed_fields, "source": _SOURCE_EDIT},
+                    ip_address=client.ip_address,
+                    user_agent=client.user_agent,
+                )
+            )
+        return CheckupResultCreateResponse(
+            id=checkup_result_id, summary_state=SummaryState.REGISTERED
+        )
+
+    async def _changed_fields(
+        self,
+        checkup_result: CheckupResult,
+        dispatch: CheckupResultDispatch,
+        prepared: _PreparedResult,
+    ) -> list[str]:
+        """감사 기록에 남길 바뀐 칸 이름. 결과 값은 바뀌었는지만 본다."""
+        data = prepared.data
+        before_after = {
+            "target_name": (checkup_result.target_name, data.target_name),
+            "target_gender": (checkup_result.target_gender, data.target_gender),
+            "target_birthday": (checkup_result.target_birthday, data.target_birthday),
+            "target_phone": (dispatch.target_phone, data.target_phone),
+            "is_third_party": (dispatch.is_third_party, data.is_third_party),
+            "center_id": (checkup_result.center_id, prepared.center_id),
+            "checkup_type": (checkup_result.checkup_type, data.checkup_type),
+            "checkup_date": (checkup_result.checkup_date, prepared.checkup_date),
+        }
+        changed = [name for name, (before, after) in before_after.items() if before != after]
+        saved_values = await self.repository.find_detail_values(checkup_result.id)
+        new_values = [(detail.small_checkup_id, detail.value) for detail in prepared.details]
+        if sorted(saved_values, key=str) != sorted(new_values, key=str):
+            changed.append("details")
+        if prepared.summaries:
+            changed.append("summary")
+        return changed
+
     async def _prepare(
         self, data: WalkInCheckupResultData, account: CurrentAccount
     ) -> _PreparedResult:
@@ -138,7 +230,9 @@ class CheckupResultService:
             summaries=summaries,
         )
 
-    async def _find_duplicate_id(self, prepared: _PreparedResult) -> int | None:
+    async def _find_duplicate_id(
+        self, prepared: _PreparedResult, exclude_id: int | None = None
+    ) -> int | None:
         return await self.repository.find_duplicate_checkup_result_id(
             target_name=prepared.data.target_name,
             target_gender=prepared.data.target_gender,
@@ -146,22 +240,13 @@ class CheckupResultService:
             target_phone=prepared.data.target_phone,
             center_id=prepared.center_id,
             checkup_date=prepared.checkup_date,
+            exclude_id=exclude_id,
         )
 
     async def _create(
         self, prepared: _PreparedResult, account: CurrentAccount
     ) -> tuple[int, CheckupResultDispatch]:
-        data = prepared.data
-        checkup_result = await self.repository.create_checkup_result(
-            CheckupResultCreateData(
-                target_name=data.target_name,
-                target_gender=data.target_gender,
-                target_birthday=data.target_birthday,
-                center_id=prepared.center_id,
-                checkup_type=data.checkup_type,
-                checkup_date=prepared.checkup_date,
-            )
-        )
+        checkup_result = await self.repository.create_checkup_result(_result_data(prepared))
         await self.repository.create_checkup_result_details(checkup_result.id, prepared.details)
         dispatch = await self.repository.create_walk_in_dispatch(
             checkup_result.id, _dispatch_data(prepared, account)
@@ -255,6 +340,18 @@ def _walk_in_data(request: CheckupResultCreateRequest) -> WalkInCheckupResultDat
             CheckupResultValueData(small_checkup_code=item.small_checkup_code, value=item.value)
             for item in request.details
         ),
+    )
+
+
+def _result_data(prepared: _PreparedResult) -> CheckupResultCreateData:
+    data = prepared.data
+    return CheckupResultCreateData(
+        target_name=data.target_name,
+        target_gender=data.target_gender,
+        target_birthday=data.target_birthday,
+        center_id=prepared.center_id,
+        checkup_type=data.checkup_type,
+        checkup_date=prepared.checkup_date,
     )
 
 

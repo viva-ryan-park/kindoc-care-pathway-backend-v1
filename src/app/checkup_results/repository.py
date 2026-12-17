@@ -25,21 +25,23 @@ class CheckupResultRepository:
         target_phone: str,
         center_id: int,
         checkup_date: datetime,
+        exclude_id: int | None = None,
     ) -> int | None:
-        """수검자·센터·검진일이 같은 검진 결과 번호. 일괄 등록이 덮어쓰는 기준과 같다."""
-        checkup_result = (
-            await CheckupResult.filter(
-                target_name=target_name,
-                target_gender=target_gender,
-                target_birthday=target_birthday,
-                center_id=center_id,
-                checkup_date=checkup_date,
-                dispatch__target_phone=target_phone,
-            )
-            .order_by("id")
-            .first()
-            .only("id")
+        """수검자·센터·검진일이 같은 검진 결과 번호. 일괄 등록이 덮어쓰는 기준과 같다.
+
+        수정할 때는 고치는 결과 자신을 exclude_id 로 뺀다.
+        """
+        queryset = CheckupResult.filter(
+            target_name=target_name,
+            target_gender=target_gender,
+            target_birthday=target_birthday,
+            center_id=center_id,
+            checkup_date=checkup_date,
+            dispatch__target_phone=target_phone,
         )
+        if exclude_id is not None:
+            queryset = queryset.exclude(id=exclude_id)
+        checkup_result = await queryset.order_by("id").first().only("id")
         if checkup_result is None:
             return None
         checkup_result_id: int = checkup_result.id
@@ -102,6 +104,35 @@ class CheckupResultRepository:
             checkup_result_id=checkup_result_id
         )
 
+    async def find_dispatch_for_update(
+        self, checkup_result_id: int
+    ) -> CheckupResultDispatch | None:
+        """수정 전에 진행 상태와 검진 결과를 잠그고 읽는다. 트랜잭션 안에서 부른다."""
+        return (
+            await CheckupResultDispatch.select_for_update()
+            .select_related("checkup_result")
+            .get_or_none(checkup_result_id=checkup_result_id)
+        )
+
+    async def find_detail_values(self, checkup_result_id: int) -> list[tuple[int | None, str]]:
+        """저장된 결과 값 (소분류 번호, 값). 수정할 때 바뀌었는지 볼 때 쓴다."""
+        rows: list[tuple[int | None, str]] = await CheckupResultDetail.filter(
+            checkup_result_id=checkup_result_id
+        ).values_list("small_checkup_id", "value")
+        return rows
+
+    async def update_checkup_result(
+        self, checkup_result_id: int, data: CheckupResultCreateData
+    ) -> None:
+        await CheckupResult.filter(id=checkup_result_id).update(
+            target_name=data.target_name,
+            target_gender=data.target_gender,
+            target_birthday=data.target_birthday,
+            center_id=data.center_id,
+            checkup_type=data.checkup_type,
+            checkup_date=data.checkup_date,
+        )
+
     async def update_checkup_type(self, checkup_result_id: int, checkup_type: CheckupType) -> None:
         await CheckupResult.filter(id=checkup_result_id).update(checkup_type=checkup_type)
 
@@ -117,6 +148,20 @@ class CheckupResultRepository:
         """
         await CheckupResultDispatch.filter(id=dispatch_id).update(
             account_id=data.account_id,
+            is_third_party=data.is_third_party,
+            summary_state=SummaryState.REGISTERED,
+            summary_edited_at=data.summary_edited_at,
+        )
+
+    async def update_walk_in_dispatch(
+        self, dispatch_id: int, data: CheckupResultDispatchCreateData
+    ) -> None:
+        """수정할 때 등록한 사람·연락처·동의·소견 수정 시각을 바꾸고
+        종합소견 상태를 등록완료로 되돌린다. 예약 방식은 바꾸지 않는다.
+        """
+        await CheckupResultDispatch.filter(id=dispatch_id).update(
+            account_id=data.account_id,
+            target_phone=data.target_phone,
             is_third_party=data.is_third_party,
             summary_state=SummaryState.REGISTERED,
             summary_edited_at=data.summary_edited_at,

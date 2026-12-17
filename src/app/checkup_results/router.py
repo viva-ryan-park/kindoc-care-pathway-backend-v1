@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Path, status
 
 from app.auth.dependencies import get_client_info, get_current_account
 from app.auth.schemas import ClientInfo, CurrentAccount
@@ -41,3 +41,34 @@ async def create_checkup_result(
     - 400 VALIDATION_ERROR: 형식이 틀림, 결과 값이 하나도 없음
     """
     return ok(await service.create_checkup_result(request, current_account, client))
+
+
+@router.put(
+    "/{checkupResultId}",
+    response_model=ApiResponse[CheckupResultCreateResponse],
+    status_code=status.HTTP_200_OK,
+    summary="검진 결과 수정",
+)
+async def update_checkup_result(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId")],
+    request: CheckupResultCreateRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[CheckupResultService, Depends(get_checkup_result_service)],
+) -> ApiResponse[CheckupResultCreateResponse]:
+    """현장 검진 결과의 모든 칸과 결과 값을 바꾼다. 요청은 개별 등록과 같다.
+
+    종합소견 상태는 등록완료로 되돌린다. 확정한 소견은 남긴다.
+
+    - 403 CENTER_ACCESS_DENIED: 병원 담당자가 범위 밖 결과를 고침, 범위 밖 센터로 옮김
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 결과
+    - 404 CENTER_CODE_NOT_FOUND: 없는 병원코드
+    - 409 CHECKUP_RESULT_LOCKED: 발송 상태가 있음
+    - 409 CHECKUP_RESULT_DUPLICATED: 고친 수검자·센터·검진일이 다른 결과와 같음 (details 에 번호)
+    - 422 CHECKUP_RESULT_NOT_EDITABLE: 현장 결과가 아님
+    - 422 그 밖: 개별 등록과 같음
+    - 400 VALIDATION_ERROR: 형식이 틀림, 결과 값이 하나도 없음
+    """
+    return ok(
+        await service.update_checkup_result(checkup_result_id, request, current_account, client)
+    )
