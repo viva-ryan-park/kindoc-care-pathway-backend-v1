@@ -7,7 +7,9 @@ from unittest.mock import AsyncMock
 import pytest
 from pytest_mock import MockerFixture
 
-from app.auth.schemas import CurrentAccount
+from app.access_logs.schemas import AccessEntry
+from app.access_logs.service import AccessLogService
+from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
 from app.checkup_result_lists.repository import CheckupResultListRepository
 from app.checkup_result_lists.schemas import (
@@ -17,6 +19,7 @@ from app.checkup_result_lists.schemas import (
 )
 from app.checkup_result_lists.service import CheckupResultListService
 from app.db.models import CheckupResult, CheckupResultDispatch
+from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
 from app.enums.checkup_results import (
     CheckupResultDateType,
@@ -38,6 +41,7 @@ _ADMIN = CurrentAccount(
 _HOSPITAL_USER = _ADMIN.model_copy(
     update={"id": 2, "name": "이담당", "account_role": AccountRole.USER, "center_id": 7}
 )
+_CLIENT = ClientInfo(ip_address="203.0.113.5", user_agent="Chrome/1")
 # 2026-12-01 0시 KST
 _CHECKUP_DATE = datetime(2026, 11, 30, 15, tzinfo=UTC)
 
@@ -57,8 +61,16 @@ def center_service(mocker: MockerFixture) -> AsyncMock:
 
 
 @pytest.fixture
-def service(repository: AsyncMock, center_service: AsyncMock) -> CheckupResultListService:
-    return CheckupResultListService(repository, center_service)
+def access_log_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(AccessLogService, instance=True)
+    return mock
+
+
+@pytest.fixture
+def service(
+    repository: AsyncMock, center_service: AsyncMock, access_log_service: AsyncMock
+) -> CheckupResultListService:
+    return CheckupResultListService(repository, center_service, access_log_service)
 
 
 def _list_query(**fields: Any) -> CheckupResultListQuery:
@@ -124,7 +136,7 @@ async def test_list_checkup_results_builds_filter_from_query_and_scope(
         center_codes=["H00007"],
     )
 
-    await service.list_checkup_results(query, _HOSPITAL_USER)
+    await service.list_checkup_results(query, _HOSPITAL_USER, _CLIENT)
 
     center_service.find_accessible_center_ids.assert_awaited_once_with(_HOSPITAL_USER)
     expected = CheckupResultListFilter(
@@ -149,7 +161,7 @@ async def test_list_checkup_results_without_period_uses_last_90_days_in_kst(
     _given_page(repository, mocker)
     today = datetime.now(KST).date()
 
-    await service.list_checkup_results(_list_query(), _ADMIN)
+    await service.list_checkup_results(_list_query(), _ADMIN, _CLIENT)
 
     list_filter: CheckupResultListFilter = repository.find_dispatches_paged.await_args.args[0]
     assert list_filter.date_type == CheckupResultDateType.CREATED
@@ -167,7 +179,7 @@ async def test_list_checkup_results_only_end_date_starts_90_days_before(
 ) -> None:
     _given_page(repository, mocker)
 
-    await service.list_checkup_results(_list_query(end_date=date(2026, 12, 31)), _ADMIN)
+    await service.list_checkup_results(_list_query(end_date=date(2026, 12, 31)), _ADMIN, _CLIENT)
 
     list_filter: CheckupResultListFilter = repository.find_dispatches_paged.await_args.args[0]
     assert list_filter.start_at == datetime(2026, 10, 1, 15, tzinfo=UTC)
@@ -184,7 +196,7 @@ async def test_list_checkup_results_maps_items_and_fills_zero_counts(
         _list_dispatch(mocker, summary_edited_at=None, account_name=None),
     )
 
-    response = await service.list_checkup_results(_list_query(), _ADMIN)
+    response = await service.list_checkup_results(_list_query(), _ADMIN, _CLIENT)
 
     assert response.items[0] == CheckupResultListItem(
         id=10,
@@ -211,3 +223,36 @@ async def test_list_checkup_results_maps_items_and_fills_zero_counts(
         SummaryState.AI_SUMMARY_FAIL: 0,
     }
     assert response.page_data.total == 2
+
+
+async def test_list_checkup_results_records_search_with_used_period(
+    service: CheckupResultListService,
+    repository: AsyncMock,
+    access_log_service: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    _given_page(repository, mocker)
+    query = _list_query(end_date=date(2026, 12, 31), search="길동", center_codes=["H00007"])
+
+    await service.list_checkup_results(query, _HOSPITAL_USER, _CLIENT)
+
+    access_log_service.record.assert_awaited_once_with(
+        AccessEntry(
+            action=AccessAction.SEARCH,
+            account=_HOSPITAL_USER,
+            detail={
+                "page": 1,
+                "size": 50,
+                "dateType": "CREATED",
+                "startDate": "2026-10-02",
+                "endDate": "2026-12-31",
+                "search": "길동",
+                "summaryState": None,
+                "checkupType": None,
+                "resvType": None,
+                "centerCodes": ["H00007"],
+            },
+            ip_address="203.0.113.5",
+            user_agent="Chrome/1",
+        )
+    )

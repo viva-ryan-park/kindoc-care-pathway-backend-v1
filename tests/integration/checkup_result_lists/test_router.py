@@ -5,8 +5,10 @@ from typing import Any
 
 from httpx import AsyncClient
 
-from app.db.models import Account, CheckupCenter, CheckupResult, CheckupResultDispatch
+from app.db.models import AccessLog, Account, CheckupCenter, CheckupResult, CheckupResultDispatch
+from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
+from app.enums.audit_logs import AuditActorType
 from app.enums.checkup_centers import CenterAccessScope
 from app.enums.checkup_results import CheckupType, ReservationType, SummaryState
 from app.lib.timezones import KST, to_kst
@@ -326,3 +328,42 @@ async def test_list_checkup_results_no_token_returns_401(client: AsyncClient) ->
     response = await client.get(_URL)
 
     assert response.status_code == 401
+
+
+async def test_list_checkup_results_records_search_access_log(client: AsyncClient) -> None:
+    own = await create_checkup_center()
+    account = await create_account(account_role=AccountRole.USER, center_id=own.id)
+    headers = {
+        **await _headers(client, account),
+        "User-Agent": "Chrome/1",
+        "X-Request-ID": "req-search-1",
+    }
+
+    await _list(client, headers, search="홍길동")
+
+    saved = await AccessLog.get()
+    assert (saved.account_id, saved.actor_type, saved.center_id, saved.action) == (
+        account.id,
+        AuditActorType.USER,
+        own.id,
+        AccessAction.SEARCH,
+    )
+    assert saved.checkup_result_id is None
+    assert saved.detail is not None
+    assert (saved.detail["search"], saved.detail["startDate"], saved.detail["endDate"]) == (
+        "홍길동",
+        _DAY,
+        _DAY,
+    )
+    assert (saved.user_agent, saved.request_id) == ("Chrome/1", "req-search-1")
+    assert saved.ip_address is not None
+
+
+async def test_list_checkup_results_rejected_query_records_nothing(client: AsyncClient) -> None:
+    await client.get(
+        _URL,
+        headers=await _admin_headers(client),
+        params={"startDate": "2026-12-02", "endDate": "2026-12-01"},
+    )
+
+    assert await AccessLog.all().count() == 0

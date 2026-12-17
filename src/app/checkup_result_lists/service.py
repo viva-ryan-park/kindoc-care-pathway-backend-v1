@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 
-from app.auth.schemas import CurrentAccount
+from app.access_logs.schemas import AccessEntry
+from app.access_logs.service import AccessLogService
+from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
 from app.checkup_result_lists.repository import CheckupResultListRepository
 from app.checkup_result_lists.schemas import (
@@ -11,6 +13,7 @@ from app.checkup_result_lists.schemas import (
 )
 from app.core.responses import PageData
 from app.db.models import CheckupResultDispatch
+from app.enums.access_logs import AccessAction
 from app.enums.checkup_results import SummaryState
 from app.lib.timezones import KST, kst_day_range, to_kst
 
@@ -22,17 +25,22 @@ class CheckupResultListService:
     """종합소견 목록. 등록·수정은 checkup_results 가 한다."""
 
     def __init__(
-        self, repository: CheckupResultListRepository, center_service: CheckupCenterService
+        self,
+        repository: CheckupResultListRepository,
+        center_service: CheckupCenterService,
+        access_log_service: AccessLogService,
     ) -> None:
         self.repository = repository
         self.center_service = center_service
+        self.access_log_service = access_log_service
 
     async def list_checkup_results(
-        self, query: CheckupResultListQuery, account: CurrentAccount
+        self, query: CheckupResultListQuery, account: CurrentAccount, client: ClientInfo
     ) -> CheckupResultListResponse:
         """종합소견 목록. 병원 담당자는 접근 범위 안의 운영 센터만 본다 (2026-12-17 결정).
 
         기간을 주지 않으면 종료일은 오늘(KST), 시작일은 종료일 90일 전이다 (기존과 같음).
+        조회할 때마다 열람 기록에 SEARCH 와 검색 조건(실제로 쓴 기간)을 남긴다 (2026-12-17 결정).
         """
         end_date = query.end_date or datetime.now(KST).date()
         start_date = query.start_date or end_date - timedelta(days=_DEFAULT_LIST_DAYS)
@@ -48,6 +56,17 @@ class CheckupResultListService:
         )
         page = await self.repository.find_dispatches_paged(list_filter, query.summary_state, query)
         counts = await self.repository.count_summary_states(list_filter)
+        await self.access_log_service.record(
+            AccessEntry(
+                action=AccessAction.SEARCH,
+                account=account,
+                detail=query.model_copy(
+                    update={"start_date": start_date, "end_date": end_date}
+                ).model_dump(mode="json", by_alias=True),
+                ip_address=client.ip_address,
+                user_agent=client.user_agent,
+            )
+        )
         return CheckupResultListResponse(
             items=[_to_list_item(dispatch) for dispatch in page.items],
             page_data=PageData(
