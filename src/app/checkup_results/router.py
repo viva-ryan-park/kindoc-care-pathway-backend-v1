@@ -58,12 +58,12 @@ async def update_checkup_result(
 ) -> ApiResponse[CheckupResultCreateResponse]:
     """현장 검진 결과의 모든 칸과 결과 값을 바꾼다. 요청은 개별 등록과 같다.
 
-    종합소견 상태는 등록완료로 되돌린다. 확정한 소견은 남긴다.
+    종합소견 상태는 등록완료로 되돌린다. 소견을 확정했으면 확정을 취소한 뒤 고친다.
 
     - 403 CENTER_ACCESS_DENIED: 병원 담당자가 범위 밖 결과를 고침, 범위 밖 센터로 옮김
     - 404 CHECKUP_RESULT_NOT_FOUND: 없는 결과
     - 404 CENTER_CODE_NOT_FOUND: 없는 병원코드
-    - 409 CHECKUP_RESULT_LOCKED: 발송 상태가 있음
+    - 409 CHECKUP_RESULT_LOCKED: 소견확정, 발송 상태가 있음
     - 409 CHECKUP_RESULT_DUPLICATED: 고친 수검자·센터·검진일이 다른 결과와 같음 (details 에 번호)
     - 422 CHECKUP_RESULT_NOT_EDITABLE: 현장 결과가 아님
     - 422 그 밖: 개별 등록과 같음

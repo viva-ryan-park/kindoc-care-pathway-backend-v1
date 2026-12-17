@@ -189,7 +189,7 @@ async def test_update_checkup_result_value_only_records_details(client: AsyncCli
     assert audit_log.after_value == {"changed_fields": ["details"], "source": "EDIT"}
 
 
-async def test_update_checkup_result_confirmed_returns_to_registered_and_keeps_summary(
+async def test_update_checkup_result_ai_summary_returns_to_registered(
     client: AsyncClient,
 ) -> None:
     headers = await _admin_headers(client)
@@ -197,11 +197,8 @@ async def test_update_checkup_result_confirmed_returns_to_registered_and_keeps_s
     await _given_items()
     checkup_result_id = await _registered(client, headers)
     dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
-    dispatch.summary_state = SummaryState.SUMMARY_CONFIRM
+    dispatch.summary_state = SummaryState.AI_SUMMARY_SUCCESS
     await dispatch.save()
-    await CheckupResultSummary.create(
-        dispatch_id=dispatch.id, summary="확정 소견", status=SummaryKind.AI_PRIMARY
-    )
 
     response = await client.put(f"{_URL}/{checkup_result_id}", json=_body(), headers=headers)
 
@@ -212,7 +209,35 @@ async def test_update_checkup_result_confirmed_returns_to_registered_and_keeps_s
         "REGISTERED",
         "REGISTERED",
     ]
-    assert await CheckupResultSummary.filter(dispatch_id=dispatch.id).count() == 1
+
+
+async def test_update_checkup_result_confirmed_returns_409_and_saves_nothing(
+    client: AsyncClient,
+) -> None:
+    # 소견을 확정했으면 확정을 취소한 뒤 고친다 (2026-12-17 결정, 기존과 다름).
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    checkup_result_id = await _registered(client, headers)
+    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
+    dispatch.summary_state = SummaryState.SUMMARY_CONFIRM
+    await dispatch.save()
+
+    response = await client.put(
+        f"{_URL}/{checkup_result_id}", json=_body(targetName="김철수"), headers=headers
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"] == {
+        "code": "CHECKUP_RESULT_LOCKED",
+        "message": "소견을 확정한 검진 결과는 확정을 취소한 뒤 수정할 수 있습니다.",
+        "details": [{"checkupResultId": checkup_result_id}],
+    }
+    assert (await CheckupResult.get(id=checkup_result_id)).target_name == "홍길동"
+    await dispatch.refresh_from_db()
+    assert dispatch.summary_state == SummaryState.SUMMARY_CONFIRM
+    assert len(await _state_logs(dispatch.id)) == 1
+    assert not await AuditLog.filter(action=AuditAction.CHECKUP_RESULT_UPDATED).exists()
 
 
 async def test_update_checkup_result_sent_returns_409_and_saves_nothing(

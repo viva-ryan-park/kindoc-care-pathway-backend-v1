@@ -10,6 +10,7 @@ from app.checkup_centers.service import CheckupCenterService
 from app.checkup_result_values.service import CheckupResultValueService
 from app.checkup_results.exceptions import (
     CenterAccessDeniedError,
+    CheckupResultConfirmedError,
     CheckupResultDuplicatedError,
     CheckupResultLockedError,
     CheckupResultNotEditableError,
@@ -123,12 +124,13 @@ class CheckupResultService:
     ) -> CheckupResultCreateResponse:
         """검진 결과를 고친다. 등록할 때 넣은 모든 칸을 바꾼다 (2026-12-17 결정).
 
-        결과 값은 모두 바꾸고, 종합소견 상태는 등록완료로 되돌린다. 확정한 소견은 남긴다.
+        결과 값은 모두 바꾸고, 종합소견 상태는 등록완료로 되돌린다.
         CH673 은 병원 원래 소견 한 줄로 더한다. 검사는 등록과 같고, 그 앞에 아래를 본다.
 
         - 없는 결과: CheckupResultNotFoundError (404)
         - 지금 센터를 다룰 수 없음: CenterAccessDeniedError (403)
         - 현장 결과가 아님: CheckupResultNotEditableError (422)
+        - 소견확정: CheckupResultConfirmedError (409)
         - 발송 상태가 있음: CheckupResultSentError (409)
         - 고친 결과가 다른 결과와 겹침: CheckupResultDuplicatedError (409)
         """
@@ -145,6 +147,8 @@ class CheckupResultService:
                 raise CenterAccessDeniedError()
             if dispatch.resv_type != ReservationType.WALK_IN:
                 raise CheckupResultNotEditableError()
+            if dispatch.summary_state == SummaryState.SUMMARY_CONFIRM:
+                raise CheckupResultConfirmedError(details=[{"checkupResultId": checkup_result_id}])
             if dispatch.send_state is not None:
                 raise CheckupResultSentError(details=[{"checkupResultId": checkup_result_id}])
             prepared = await self._prepare(_walk_in_data(request), account)
