@@ -48,7 +48,10 @@ class CheckupResultItem(Schema):
 
 
 class CheckupResultGroup(Schema):
-    """중분류 하나와 그 결과 값들. 저장한 순서다 (기존과 같음)."""
+    """대분류·중분류 하나와 그 결과 값들. 저장한 순서다 (기존과 같음)."""
+
+    large_checkup_code: str = Field(description="대분류 코드. 소분류가 지워졌으면 빈 문자열")
+    large_checkup_name: str = Field(description="대분류 이름")
 
     middle_checkup_code: str = Field(description="중분류 코드. 소분류가 지워졌으면 빈 문자열")
     middle_checkup_name: str = Field(description="중분류 이름")

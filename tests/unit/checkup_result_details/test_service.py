@@ -167,6 +167,7 @@ async def test_get_checkup_result_deleted_small_checkup_goes_to_empty_group(
     response = await service.get_checkup_result(10, _ADMIN, _CLIENT)
 
     group = response.result_groups[0]
+    assert (group.large_checkup_code, group.large_checkup_name) == ("", "")
     assert (group.middle_checkup_code, group.middle_checkup_name) == ("", "")
     assert group.items == [
         CheckupResultItem(

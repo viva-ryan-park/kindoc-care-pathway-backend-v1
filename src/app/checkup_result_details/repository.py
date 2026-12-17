@@ -9,10 +9,14 @@ class CheckupResultDetailRepository:
         ).select_related("checkup_result__center", "account")
 
     async def find_details(self, checkup_result_id: int) -> list[CheckupResultDetail]:
-        """결과 값을 저장한 순서로. 소분류·중분류·해석 기준을 함께 가져온다."""
+        """결과 값을 저장한 순서로. 소분류·대분류·중분류·해석 기준을 함께 가져온다."""
         return (
             await CheckupResultDetail.filter(checkup_result_id=checkup_result_id)
-            .select_related("small_checkup__middle_checkup", "small_checkup_criteria")
+            .select_related(
+                "small_checkup__large_checkup",
+                "small_checkup__middle_checkup",
+                "small_checkup_criteria",
+            )
             .order_by("id")
         )
 

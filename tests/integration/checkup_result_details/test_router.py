@@ -13,6 +13,7 @@ from app.db.models import (
     CheckupResultDetail,
     CheckupResultDispatch,
     CheckupResultSummary,
+    SmallCheckup,
 )
 from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
@@ -22,6 +23,7 @@ from app.enums.checkup_results import CheckupType, SummaryKind, SummaryState
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.factories.checkup_items import (
+    create_large_checkup,
     create_middle_checkup,
     create_small_checkup,
     create_small_checkup_criteria,
@@ -71,8 +73,9 @@ async def test_get_checkup_result_returns_target_checkup_groups_and_latest_summa
     writer = await create_account(account_role=AccountRole.ADMIN)
     center = await create_checkup_center(code="H00007", name_kor="강남센터")
     checkup_result, dispatch = await _given_result(center, account=writer)
-    blood = await create_middle_checkup(code="EX01", name="혈액검사")
-    urine = await create_middle_checkup(code="EX02", name="소변검사")
+    specimen = await create_large_checkup(code="CA1", name="검체검사")
+    blood = await create_middle_checkup(code="EX01", name="혈액검사", large_checkup=specimen)
+    urine = await create_middle_checkup(code="EX02", name="소변검사", large_checkup=specimen)
     sugar = await create_small_checkup(code="CH131", name="공복혈당", middle_checkup=blood)
     protein = await create_small_checkup(code="CH201", name="요단백", middle_checkup=urine)
     hdl = await create_small_checkup(code="CH140", name="HDL", middle_checkup=blood)
@@ -129,6 +132,8 @@ async def test_get_checkup_result_returns_target_checkup_groups_and_latest_summa
         },
         "resultGroups": [
             {
+                "largeCheckupCode": "CA1",
+                "largeCheckupName": "검체검사",
                 "middleCheckupCode": "EX01",
                 "middleCheckupName": "혈액검사",
                 "items": [
@@ -158,6 +163,8 @@ async def test_get_checkup_result_returns_target_checkup_groups_and_latest_summa
                 ],
             },
             {
+                "largeCheckupCode": "CA1",
+                "largeCheckupName": "검체검사",
                 "middleCheckupCode": "EX02",
                 "middleCheckupName": "소변검사",
                 "items": [
@@ -293,3 +300,33 @@ async def test_get_checkup_result_no_token_returns_401(client: AsyncClient) -> N
     response = await client.get("/api/v1/checkup-results/1")
 
     assert response.status_code == 401
+
+
+async def test_get_checkup_result_groups_by_small_checkup_large_and_middle(
+    client: AsyncClient,
+) -> None:
+    # 대분류는 소분류의 대분류다 (기존 차트와 같음). 중분류가 같아도 대분류가 다르면 나눈다.
+    writer = await create_account(account_role=AccountRole.ADMIN)
+    checkup_result, _ = await _given_result(await create_checkup_center(), account=writer)
+    blood_large = await create_large_checkup(code="CA1", name="혈액")
+    other_large = await create_large_checkup(code="CA2", name="기타")
+    middle = await create_middle_checkup(code="EX01", name="지질", large_checkup=blood_large)
+    first = await create_small_checkup(code="CH131", middle_checkup=middle)
+    moved = await create_small_checkup(code="CH132", middle_checkup=middle)
+    await SmallCheckup.filter(id=moved.id).update(large_checkup_id=other_large.id)
+    for small_checkup in (first, moved):
+        await CheckupResultDetail.create(
+            checkup_result=checkup_result, small_checkup=small_checkup, value="1"
+        )
+
+    response = await _get(client, await _headers(client, writer), checkup_result.id)
+
+    groups = response.json()["data"]["resultGroups"]
+    assert [
+        (group["largeCheckupCode"], group["largeCheckupName"], group["middleCheckupCode"])
+        for group in groups
+    ] == [("CA1", "혈액", "EX01"), ("CA2", "기타", "EX01")]
+    assert [[item["smallCheckupCode"] for item in group["items"]] for group in groups] == [
+        ["CH131"],
+        ["CH132"],
+    ]

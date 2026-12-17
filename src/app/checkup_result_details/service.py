@@ -91,20 +91,26 @@ class CheckupResultDetailService:
 
 
 def _to_groups(details: list[CheckupResultDetail]) -> list[CheckupResultGroup]:
-    """중분류별로 묶는다. 중분류는 처음 나온 순서, 그 안은 저장한 순서다 (기존과 같음)."""
-    groups: dict[str, CheckupResultGroup] = {}
+    """대분류·중분류별로 묶는다. 처음 나온 순서, 그 안은 저장한 순서다 (기존과 같음).
+
+    대분류는 소분류의 대분류다 (기존 차트와 같음).
+    """
+    groups: dict[tuple[str, str], CheckupResultGroup] = {}
     for detail in details:
         small_checkup = detail.small_checkup
+        large = None if small_checkup is None else small_checkup.large_checkup
         middle = None if small_checkup is None else small_checkup.middle_checkup
-        middle_code = "" if middle is None else middle.code
-        group = groups.get(middle_code)
+        key = ("" if large is None else large.code, "" if middle is None else middle.code)
+        group = groups.get(key)
         if group is None:
             group = CheckupResultGroup(
-                middle_checkup_code=middle_code,
+                large_checkup_code=key[0],
+                large_checkup_name="" if large is None else large.name,
+                middle_checkup_code=key[1],
                 middle_checkup_name="" if middle is None else middle.name,
                 items=[],
             )
-            groups[middle_code] = group
+            groups[key] = group
         group.items.append(_to_item(detail))
     return list(groups.values())
 
