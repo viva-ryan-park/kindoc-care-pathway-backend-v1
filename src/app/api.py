@@ -16,6 +16,7 @@ from app.checkup_result_inputs.router import router as checkup_result_inputs_rou
 from app.checkup_result_lists.router import router as checkup_result_lists_router
 from app.checkup_result_uploads.router import router as checkup_result_uploads_router
 from app.checkup_results.router import router as checkup_results_router
+from app.follow_up_reports.router import router as follow_up_reports_router
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(auth_router)
@@ -36,3 +37,4 @@ api_router.include_router(checkup_result_uploads_router)
 api_router.include_router(checkup_results_router)
 # /checkup-results/{id} 는 고정 경로(bulk-template 등) 뒤에 둔다.
 api_router.include_router(checkup_result_details_router)
+api_router.include_router(follow_up_reports_router)

@@ -105,3 +105,34 @@ class CheckupResultDateType(StrEnum):
     CREATED = "CREATED"
     # 검진완료일기준: 검진일
     DONE_AT = "DONE_AT"
+
+
+class FollowUpSendState(StrEnum):
+    """추적관찰 목록의 발송 상태. 발송 상태가 없는 건을 소견확정 여부로 나눈다 (2026-12-18 결정).
+
+    기존은 발송 상태가 없으면 소견 상태와 관계없이 모두 발송가능이었다.
+    """
+
+    # 발송불가: 소견 확정 전이고 발송 상태가 없음
+    UNAVAILABLE = "UNAVAILABLE"
+    # 발송가능: 소견확정이고 발송 상태가 없음
+    AVAILABLE = "AVAILABLE"
+    # 발송예약
+    WAIT = "WAIT"
+    # 발송성공
+    SUCCESS = "SUCCESS"
+    # 발송실패
+    FAIL = "FAIL"
+    # 발송취소
+    CANCEL = "CANCEL"
+
+
+class FollowUpReportDateType(StrEnum):
+    """추적관찰 목록 기간의 기준 (기존 이름과 같음)."""
+
+    # 등록일기준: 등록(수정)일시 = 발송 쪽 수정 시각, 없으면 처음 만든 시각
+    CREATED = "CREATED"
+    # 검진완료일기준: 검진일
+    DONE_AT = "DONE_AT"
+    # 발송일기준: 발송(예정)일
+    SEND_AT = "SEND_AT"
