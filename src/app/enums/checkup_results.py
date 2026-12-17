@@ -96,3 +96,12 @@ class DispatchStateType(StrEnum):
     SUMMARY = "SUMMARY"
     # 발송 상태 (SendState)
     SEND = "SEND"
+
+
+class CheckupResultDateType(StrEnum):
+    """종합소견 목록 기간의 기준 (기존 이름과 같음)."""
+
+    # 등록일기준: 등록(수정)일시 = 소견 수정 시각, 없으면 처음 만든 시각 (2026-12-17 결정)
+    CREATED = "CREATED"
+    # 검진완료일기준: 검진일
+    DONE_AT = "DONE_AT"
