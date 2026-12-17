@@ -11,6 +11,7 @@ from app.checkup_items.router import (
     middle_checkup_router,
     small_checkup_router,
 )
+from app.checkup_result_details.router import router as checkup_result_details_router
 from app.checkup_result_lists.router import router as checkup_result_lists_router
 from app.checkup_result_uploads.router import router as checkup_result_uploads_router
 from app.checkup_results.router import router as checkup_results_router
@@ -28,3 +29,5 @@ api_router.include_router(checkup_result_lists_router)
 # /checkup-results/{id} 보다 먼저 맞도록 앞에 둔다.
 api_router.include_router(checkup_result_uploads_router)
 api_router.include_router(checkup_results_router)
+# /checkup-results/{id} 는 고정 경로(bulk-template 등) 뒤에 둔다.
+api_router.include_router(checkup_result_details_router)

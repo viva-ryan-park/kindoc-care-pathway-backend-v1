@@ -1,0 +1,295 @@
+"""검진 결과 상세 API 통합 테스트 — HTTP 요청부터 DB 까지."""
+
+from datetime import UTC, date, datetime
+from typing import Any
+
+from httpx import AsyncClient
+
+from app.db.models import (
+    AccessLog,
+    Account,
+    CheckupCenter,
+    CheckupResult,
+    CheckupResultDetail,
+    CheckupResultDispatch,
+    CheckupResultSummary,
+)
+from app.enums.access_logs import AccessAction
+from app.enums.accounts import AccountRole
+from app.enums.audit_logs import AuditActorType
+from app.enums.checkup_centers import CenterAccessScope
+from app.enums.checkup_results import CheckupType, SummaryKind, SummaryState
+from tests.factories.accounts import PASSWORD, create_account
+from tests.factories.checkup_centers import create_center_group, create_checkup_center
+from tests.factories.checkup_items import (
+    create_middle_checkup,
+    create_small_checkup,
+    create_small_checkup_criteria,
+)
+
+# KST 2026-12-01 0시
+_CHECKUP_DATE = datetime(2026, 11, 30, 15, tzinfo=UTC)
+_EDITED_AT = datetime(2026, 12, 2, 1, tzinfo=UTC)
+
+
+async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
+    response = await client.post(
+        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
+    )
+    return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
+
+
+async def _given_result(
+    center: CheckupCenter, *, account: Account | None = None
+) -> tuple[CheckupResult, CheckupResultDispatch]:
+    checkup_result = await CheckupResult.create(
+        target_name="홍길동",
+        target_gender=1,
+        target_birthday=date(1980, 1, 2),
+        center=center,
+        checkup_type=CheckupType.RECRUIT,
+        checkup_date=_CHECKUP_DATE,
+    )
+    dispatch = await CheckupResultDispatch.create(
+        checkup_result=checkup_result,
+        account=account,
+        target_phone="01012345678",
+        resv_type="WALK_IN",
+        summary_state=SummaryState.AI_SUMMARY_SUCCESS,
+        summary_edited_at=_EDITED_AT,
+    )
+    return checkup_result, dispatch
+
+
+async def _get(client: AsyncClient, headers: dict[str, str], checkup_result_id: int) -> Any:
+    return await client.get(f"/api/v1/checkup-results/{checkup_result_id}", headers=headers)
+
+
+async def test_get_checkup_result_returns_target_checkup_groups_and_latest_summary(
+    client: AsyncClient,
+) -> None:
+    writer = await create_account(account_role=AccountRole.ADMIN)
+    center = await create_checkup_center(code="H00007", name_kor="강남센터")
+    checkup_result, dispatch = await _given_result(center, account=writer)
+    blood = await create_middle_checkup(code="EX01", name="혈액검사")
+    urine = await create_middle_checkup(code="EX02", name="소변검사")
+    sugar = await create_small_checkup(code="CH131", name="공복혈당", middle_checkup=blood)
+    protein = await create_small_checkup(code="CH201", name="요단백", middle_checkup=urine)
+    hdl = await create_small_checkup(code="CH140", name="HDL", middle_checkup=blood)
+    criteria = await create_small_checkup_criteria(small_checkup=sugar)
+    # 저장한 순서: 공복혈당(혈액) → 요단백(소변) → HDL(혈액)
+    await CheckupResultDetail.create(
+        checkup_result=checkup_result,
+        small_checkup=sugar,
+        small_checkup_criteria=criteria,
+        value="105",
+        unit="mg/dL",
+        is_warning=True,
+    )
+    await CheckupResultDetail.create(
+        checkup_result=checkup_result, small_checkup=protein, value="음성", is_positive=False
+    )
+    await CheckupResultDetail.create(
+        checkup_result=checkup_result, small_checkup=hdl, value="50", unit="mg/dL"
+    )
+    await CheckupResultSummary.create(
+        dispatch=dispatch, summary="병원 소견", status=SummaryKind.HUMAN_PRIMARY
+    )
+    await CheckupResultSummary.create(
+        dispatch=dispatch, summary="AI 소견", status=SummaryKind.AI_PRIMARY
+    )
+
+    response = await _get(client, await _headers(client, writer), checkup_result.id)
+
+    assert response.status_code == 200, response.text
+    no_criteria = {
+        "maleMin": None,
+        "maleMax": None,
+        "femaleMin": None,
+        "femaleMax": None,
+        "basicGraphType": None,
+        "detailGraphType": None,
+    }
+    assert response.json()["data"] == {
+        "id": checkup_result.id,
+        "resvType": "WALK_IN",
+        "summaryState": "AI_SUMMARY_SUCCESS",
+        "target": {
+            "name": "홍길동",
+            "gender": 1,
+            "birthday": "1980-01-02",
+            "phone": "01012345678",
+            "isThirdParty": True,
+        },
+        "checkup": {
+            "centerCode": "H00007",
+            "centerName": "강남센터",
+            "checkupType": "RECRUIT",
+            "checkupDate": "2026-12-01",
+        },
+        "resultGroups": [
+            {
+                "middleCheckupCode": "EX01",
+                "middleCheckupName": "혈액검사",
+                "items": [
+                    {
+                        "smallCheckupCode": "CH131",
+                        "name": "공복혈당",
+                        "value": "105",
+                        "unit": "mg/dL",
+                        "isPositive": None,
+                        "isWarning": True,
+                        "maleMin": 40.0,
+                        "maleMax": 60.0,
+                        "femaleMin": 50.0,
+                        "femaleMax": 70.0,
+                        "basicGraphType": 0,
+                        "detailGraphType": 1,
+                    },
+                    {
+                        "smallCheckupCode": "CH140",
+                        "name": "HDL",
+                        "value": "50",
+                        "unit": "mg/dL",
+                        "isPositive": None,
+                        "isWarning": False,
+                        **no_criteria,
+                    },
+                ],
+            },
+            {
+                "middleCheckupCode": "EX02",
+                "middleCheckupName": "소변검사",
+                "items": [
+                    {
+                        "smallCheckupCode": "CH201",
+                        "name": "요단백",
+                        "value": "음성",
+                        "unit": "",
+                        "isPositive": False,
+                        "isWarning": False,
+                        **no_criteria,
+                    }
+                ],
+            },
+        ],
+        "summary": {"summary": "AI 소견", "status": "AI_PRIMARY"},
+        "editedAt": "2026-12-02T10:00:00+09:00",
+        "accountName": writer.name,
+    }
+
+
+async def test_get_checkup_result_without_summary_details_and_writer(client: AsyncClient) -> None:
+    center = await create_checkup_center()
+    checkup_result, _ = await _given_result(center)
+    admin = await create_account(account_role=AccountRole.ADMIN)
+
+    response = await _get(client, await _headers(client, admin), checkup_result.id)
+
+    data = response.json()["data"]
+    assert (data["resultGroups"], data["summary"], data["accountName"]) == ([], None, None)
+
+
+async def test_get_checkup_result_records_view_access_log(client: AsyncClient) -> None:
+    own = await create_checkup_center()
+    checkup_result, _ = await _given_result(own)
+    account = await create_account(account_role=AccountRole.USER, center_id=own.id)
+    headers = {
+        **await _headers(client, account),
+        "User-Agent": "Chrome/1",
+        "X-Request-ID": "req-view-1",
+    }
+
+    await _get(client, headers, checkup_result.id)
+
+    saved = await AccessLog.get()
+    assert (saved.account_id, saved.actor_type, saved.center_id, saved.action) == (
+        account.id,
+        AuditActorType.USER,
+        own.id,
+        AccessAction.VIEW,
+    )
+    assert (saved.checkup_result_id, saved.detail) == (checkup_result.id, None)
+    assert (saved.user_agent, saved.request_id) == ("Chrome/1", "req-view-1")
+
+
+async def test_get_checkup_result_unknown_id_returns_404_without_access_log(
+    client: AsyncClient,
+) -> None:
+    admin = await create_account(account_role=AccountRole.ADMIN)
+
+    response = await _get(client, await _headers(client, admin), 999_999)
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "CHECKUP_RESULT_NOT_FOUND"
+    assert await AccessLog.all().count() == 0
+
+
+async def test_get_checkup_result_hospital_other_center_returns_403_without_access_log(
+    client: AsyncClient,
+) -> None:
+    group = await create_center_group()
+    own = await create_checkup_center(group=group)
+    sibling = await create_checkup_center(group=group)
+    checkup_result, _ = await _given_result(sibling)
+    account = await create_account(account_role=AccountRole.USER, center_id=own.id)
+
+    response = await _get(client, await _headers(client, account), checkup_result.id)
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "CENTER_ACCESS_DENIED"
+    assert await AccessLog.all().count() == 0
+
+
+async def test_get_checkup_result_hospital_group_scope_sees_group_center(
+    client: AsyncClient,
+) -> None:
+    group = await create_center_group()
+    own = await create_checkup_center(group=group, access_scope=CenterAccessScope.CENTER_GROUP)
+    sibling = await create_checkup_center(group=group)
+    checkup_result, _ = await _given_result(sibling)
+    account = await create_account(account_role=AccountRole.USER, center_id=own.id)
+
+    response = await _get(client, await _headers(client, account), checkup_result.id)
+
+    assert response.status_code == 200
+
+
+async def test_get_checkup_result_hospital_not_operating_center_returns_403(
+    client: AsyncClient,
+) -> None:
+    own = await create_checkup_center(is_operation=False)
+    checkup_result, _ = await _given_result(own)
+    account = await create_account(account_role=AccountRole.USER, center_id=own.id)
+
+    response = await _get(client, await _headers(client, account), checkup_result.id)
+
+    assert response.status_code == 403
+
+
+async def test_get_checkup_result_admin_sees_not_operating_center(client: AsyncClient) -> None:
+    center = await create_checkup_center(is_operation=False)
+    checkup_result, _ = await _given_result(center)
+    admin = await create_account(account_role=AccountRole.ADMIN)
+
+    response = await _get(client, await _headers(client, admin), checkup_result.id)
+
+    assert response.status_code == 200
+
+
+async def test_get_checkup_result_bulk_template_path_is_not_detail(client: AsyncClient) -> None:
+    # 고정 경로가 상세보다 먼저 맞는다.
+    admin = await create_account(account_role=AccountRole.ADMIN)
+
+    response = await client.get(
+        "/api/v1/checkup-results/bulk-template", headers=await _headers(client, admin)
+    )
+
+    assert response.status_code == 200
+    assert await AccessLog.all().count() == 0
+
+
+async def test_get_checkup_result_no_token_returns_401(client: AsyncClient) -> None:
+    response = await client.get("/api/v1/checkup-results/1")
+
+    assert response.status_code == 401
