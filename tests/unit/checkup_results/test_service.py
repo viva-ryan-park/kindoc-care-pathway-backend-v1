@@ -139,6 +139,7 @@ def _small_checkup(
         code=code,
         unit=unit,
         is_result_use=is_result_use,
+        is_active=True,
         value_type=value_type,
     )
     return small_checkup

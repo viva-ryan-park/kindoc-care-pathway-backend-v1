@@ -269,6 +269,29 @@ async def test_create_checkup_result_unknown_code_returns_422_with_codes(
     assert not await CheckupResult.exists()
 
 
+async def test_create_checkup_result_inactive_code_returns_422_with_codes(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_hdl()
+    await create_small_checkup(code="CH232", is_active=False)
+    body = _body(
+        "H00007",
+        details=[
+            {"smallCheckupCode": "CH131", "value": "35"},
+            {"smallCheckupCode": "CH232", "value": "1"},
+        ],
+    )
+
+    response = await client.post(_URL, json=body, headers=headers)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "CHECKUP_RESULT_NOT_ALLOWED"
+    assert response.json()["error"]["details"] == [{"smallCheckupCodes": ["CH232"]}]
+    assert not await CheckupResult.exists()
+
+
 async def test_create_checkup_result_wrong_format_returns_422(client: AsyncClient) -> None:
     headers = await _admin_headers(client)
     center = await create_checkup_center()

@@ -36,7 +36,7 @@ async def create_checkup_result(
     - 422 CHECKUP_RESULT_VALUE_EMPTY: 빈 결과 값
     - 422 CENTER_NOT_OPERATING: 운영하지 않는 센터
     - 422 CHECKUP_CODE_UNKNOWN: 없는 검사 코드
-    - 422 CHECKUP_RESULT_NOT_ALLOWED: 결과 입력 대상이 아닌 항목
+    - 422 CHECKUP_RESULT_NOT_ALLOWED: 결과 입력 대상이 아니거나 사용 중지인 항목
     - 422 CHECKUP_RESULT_VALUE_INVALID: 값 형식이 틀림
     - 400 VALIDATION_ERROR: 형식이 틀림, 결과 값이 하나도 없음
     """

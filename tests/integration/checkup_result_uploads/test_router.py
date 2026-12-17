@@ -330,6 +330,34 @@ async def test_upload_bulk_unknown_code_with_value_fails_row(client: AsyncClient
     ]
 
 
+async def test_upload_bulk_inactive_code_with_value_fails_row(client: AsyncClient) -> None:
+    # 사용 중지 항목은 양식에 없지만 열을 직접 넣어도 막는다 (2026-12-17 결정).
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_hdl()
+    await create_small_checkup(code="CH232", is_active=False)
+
+    data = await _upload(
+        client,
+        headers,
+        _xlsx(
+            _row("H00007", 55, "1"),
+            _row("H00007", 55, None, name="김철수"),
+            codes=("CH131", "CH232"),
+        ),
+    )
+
+    assert data["rows"] == [
+        {
+            "row": 4,
+            "status": "FAILED",
+            "reason": "CHECKUP_RESULT_NOT_ALLOWED",
+            "smallCheckupCodes": ["CH232"],
+        },
+        {"row": 5, "status": "CREATED", "reason": None, "smallCheckupCodes": None},
+    ]
+
+
 async def test_upload_bulk_not_xlsx_returns_400(client: AsyncClient) -> None:
     headers = await _admin_headers(client)
 

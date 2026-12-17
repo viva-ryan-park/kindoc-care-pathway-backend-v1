@@ -43,7 +43,7 @@ class CheckupResultValueService:
         """결과 값을 검사하고 저장할 값으로 바꾼다. 검사는 기존과 같은 순서로 한다.
 
         - 없는 검사 코드: CheckupCodeUnknownError (422)
-        - 결과 입력 대상이 아닌 항목: CheckupResultNotAllowedError (422)
+        - 결과 입력 대상이 아니거나 사용 중지인 항목: CheckupResultNotAllowedError (422)
         - 값 형식이 틀림, 수치 판정 항목에 숫자가 아님: CheckupResultValueInvalidError (422)
         """
         codes = [item.small_checkup_code for item in items]
@@ -54,7 +54,12 @@ class CheckupResultValueService:
         unknown_codes = [code for code in codes if code not in small_checkups]
         if unknown_codes:
             raise CheckupCodeUnknownError(details=[{"smallCheckupCodes": unknown_codes}])
-        not_allowed_codes = [code for code in codes if not small_checkups[code].is_result_use]
+        # 사용 중지 항목도 결과를 받지 않는다 (2026-12-17 결정, 기존과 다름).
+        not_allowed_codes = [
+            code
+            for code in codes
+            if not (small_checkups[code].is_result_use and small_checkups[code].is_active)
+        ]
         if not_allowed_codes:
             raise CheckupResultNotAllowedError(details=[{"smallCheckupCodes": not_allowed_codes}])
         invalid_items = [

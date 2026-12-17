@@ -69,7 +69,7 @@ class CheckupResultService:
         - 운영하지 않는 센터: CenterNotOperatingError (422)
         - 다룰 수 없는 센터: CenterAccessDeniedError (403)
         - 없는 검사 코드: CheckupCodeUnknownError (422)
-        - 결과 입력 대상이 아닌 항목: CheckupResultNotAllowedError (422)
+        - 결과 입력 대상이 아니거나 사용 중지인 항목: CheckupResultNotAllowedError (422)
         - 값 형식이 틀림: CheckupResultValueInvalidError (422)
         - 수검자·센터·검진일이 같은 결과가 있음: CheckupResultDuplicatedError (409)
         """

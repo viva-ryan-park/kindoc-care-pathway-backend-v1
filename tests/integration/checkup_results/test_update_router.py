@@ -73,6 +73,7 @@ async def _given_items() -> None:
     await create_small_checkup_criteria(small_checkup=small_checkup)
     await create_small_checkup(code="CH132", unit="mg/dL", value_type=SmallCheckupValueType.DECIMAL)
     await create_small_checkup(code="CH673")
+    await create_small_checkup(code="CH232", is_active=False)
 
 
 async def _registered(client: AsyncClient, headers: dict[str, str], **fields: Any) -> int:
@@ -341,6 +342,7 @@ async def test_update_checkup_result_scope_center_group_moves_within_group_retur
     [
         ({"isThirdParty": False}, "THIRD_PARTY_CONSENT_REQUIRED"),
         ({"details": [{"smallCheckupCode": "CH99999", "value": "1"}]}, "CHECKUP_CODE_UNKNOWN"),
+        ({"details": [{"smallCheckupCode": "CH232", "value": "1"}]}, "CHECKUP_RESULT_NOT_ALLOWED"),
         (
             {"details": [{"smallCheckupCode": "CH131", "value": "abc"}]},
             "CHECKUP_RESULT_VALUE_INVALID",

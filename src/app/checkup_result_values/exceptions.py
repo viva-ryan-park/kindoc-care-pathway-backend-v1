@@ -9,7 +9,7 @@ class CheckupCodeUnknownError(BusinessRuleError):
 
 
 class CheckupResultNotAllowedError(BusinessRuleError):
-    """details 에 결과 입력 대상이 아닌 소분류 코드들을 담는다."""
+    """details 에 결과 입력 대상이 아니거나 사용 중지인 소분류 코드들을 담는다."""
 
     code = "CHECKUP_RESULT_NOT_ALLOWED"
     message = "결과 값을 입력받지 않는 검사 항목이 있습니다."

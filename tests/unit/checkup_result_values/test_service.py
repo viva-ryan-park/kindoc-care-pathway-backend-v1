@@ -40,6 +40,7 @@ def _small_checkup(
     code: str = "CH131",
     unit: str = "mg/dL",
     is_result_use: bool = True,
+    is_active: bool = True,
     value_type: SmallCheckupValueType = SmallCheckupValueType.STRING,
 ) -> SmallCheckup:
     small_checkup: SmallCheckup = mocker.Mock(
@@ -48,6 +49,7 @@ def _small_checkup(
         code=code,
         unit=unit,
         is_result_use=is_result_use,
+        is_active=is_active,
         value_type=value_type,
     )
     return small_checkup
@@ -142,6 +144,22 @@ async def test_build_details_not_result_use_raises_not_allowed(
         await service.build_details(_items(("CH131", "55")), 1)
 
     assert error.value.details == [{"smallCheckupCodes": ["CH131"]}]
+
+
+async def test_build_details_inactive_raises_not_allowed_with_codes(
+    service: CheckupResultValueService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    # 사용 중지 항목은 결과 입력 대상이 아닌 항목과 같게 막는다 (2026-12-17 결정).
+    repository.find_small_checkups_by_codes.return_value = [
+        _small_checkup(mocker),
+        _small_checkup(mocker, id=132, code="CH132", is_active=False),
+        _small_checkup(mocker, id=133, code="CH133", is_result_use=False),
+    ]
+
+    with pytest.raises(CheckupResultNotAllowedError) as error:
+        await service.build_details(_items(("CH131", "55"), ("CH132", "1"), ("CH133", "2")), 1)
+
+    assert error.value.details == [{"smallCheckupCodes": ["CH132", "CH133"]}]
 
 
 @pytest.mark.parametrize(
