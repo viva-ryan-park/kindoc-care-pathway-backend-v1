@@ -1,4 +1,5 @@
 from app.db.models import CheckupResultDetail, CheckupResultDispatch, CheckupResultSummary
+from app.enums.checkup_results import SummaryKind
 
 
 class CheckupResultDetailRepository:
@@ -22,3 +23,13 @@ class CheckupResultDetailRepository:
 
     async def find_latest_summary(self, dispatch_id: int) -> CheckupResultSummary | None:
         return await CheckupResultSummary.filter(dispatch_id=dispatch_id).order_by("-id").first()
+
+    async def find_latest_hospital_summary(self, dispatch_id: int) -> CheckupResultSummary | None:
+        """가장 최근의 병원 원래 소견. 지운 것도 빈 글 한 줄로 쌓여 있다."""
+        return (
+            await CheckupResultSummary.filter(
+                dispatch_id=dispatch_id, status=SummaryKind.HUMAN_PRIMARY
+            )
+            .order_by("-id")
+            .first()
+        )

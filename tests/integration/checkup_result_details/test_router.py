@@ -181,6 +181,7 @@ async def test_get_checkup_result_returns_target_checkup_groups_and_latest_summa
             },
         ],
         "summary": {"summary": "AI 소견", "status": "AI_PRIMARY"},
+        "hospitalSummary": "병원 소견",
         "editedAt": "2026-12-02T10:00:00+09:00",
         "accountName": writer.name,
     }
@@ -195,6 +196,35 @@ async def test_get_checkup_result_without_summary_details_and_writer(client: Asy
 
     data = response.json()["data"]
     assert (data["resultGroups"], data["summary"], data["accountName"]) == ([], None, None)
+    assert data["hospitalSummary"] is None
+
+
+async def test_get_checkup_result_hospital_summary_is_latest_and_cleared_is_null(
+    client: AsyncClient,
+) -> None:
+    center = await create_checkup_center()
+    checkup_result, dispatch = await _given_result(center)
+    headers = await _headers(client, await create_account(account_role=AccountRole.ADMIN))
+    await CheckupResultSummary.create(
+        dispatch=dispatch, summary="처음 소견", status=SummaryKind.HUMAN_PRIMARY
+    )
+    await CheckupResultSummary.create(
+        dispatch=dispatch, summary="고친 소견", status=SummaryKind.HUMAN_PRIMARY
+    )
+    await CheckupResultSummary.create(
+        dispatch=dispatch, summary="확정 소견", status=SummaryKind.HUMAN_CONFIRMED
+    )
+
+    latest = (await _get(client, headers, checkup_result.id)).json()["data"]
+    # 지우면 빈 글 한 줄이 쌓인다 (2026-12-18 결정)
+    await CheckupResultSummary.create(
+        dispatch=dispatch, summary="", status=SummaryKind.HUMAN_PRIMARY
+    )
+    cleared = (await _get(client, headers, checkup_result.id)).json()["data"]
+
+    assert latest["hospitalSummary"] == "고친 소견"
+    assert latest["summary"] == {"summary": "확정 소견", "status": "HUMAN_CONFIRMED"}
+    assert cleared["hospitalSummary"] is None
 
 
 async def test_get_checkup_result_records_view_access_log(client: AsyncClient) -> None:

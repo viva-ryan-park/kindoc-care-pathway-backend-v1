@@ -55,6 +55,7 @@ class CheckupResultDetailService:
             raise CheckupResultAccessDeniedError()
         details = await self.repository.find_details(checkup_result_id)
         summary = await self.repository.find_latest_summary(dispatch.id)
+        hospital_summary = await self.repository.find_latest_hospital_summary(dispatch.id)
         await self.access_log_service.record(
             AccessEntry(
                 action=AccessAction.VIEW,
@@ -84,6 +85,8 @@ class CheckupResultDetailService:
             ),
             result_groups=_to_groups(details),
             summary=_to_summary(summary),
+            # 빈 글은 병원 소견을 지운 것이다 (2026-12-18 결정)
+            hospital_summary=(hospital_summary.summary or None) if hospital_summary else None,
             # 목록의 등록(수정)일시와 같다
             edited_at=dispatch.summary_edited_at or dispatch.created_at,
             account_name=None if dispatch.account is None else dispatch.account.name,

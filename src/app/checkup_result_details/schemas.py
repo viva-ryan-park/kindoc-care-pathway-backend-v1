@@ -75,6 +75,9 @@ class CheckupResultDetailResponse(Schema):
     checkup: CheckupResultCheckup = Field(description="검진 정보")
     result_groups: list[CheckupResultGroup] = Field(description="중분류별 결과 값")
     summary: CheckupResultSummaryItem | None = Field(description="가장 최근 소견. 없으면 null")
+    hospital_summary: str | None = Field(
+        description="병원 소견. 가장 최근의 병원 원래 소견, 없거나 지웠으면 null"
+    )
     edited_at: KstDatetime = Field(
         description="등록(수정)일시. 소견 수정 시각, 없으면 처음 만든 시각"
     )

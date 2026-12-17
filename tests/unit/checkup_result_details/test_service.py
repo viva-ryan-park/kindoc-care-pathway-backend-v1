@@ -42,6 +42,7 @@ def repository(mocker: MockerFixture) -> AsyncMock:
     mock: AsyncMock = mocker.create_autospec(CheckupResultDetailRepository, instance=True)
     mock.find_details.return_value = []
     mock.find_latest_summary.return_value = None
+    mock.find_latest_hospital_summary.return_value = None
     return mock
 
 
@@ -105,6 +106,7 @@ async def test_get_checkup_result_records_view_after_reading(
 
     repository.find_details.assert_awaited_once_with(10)
     repository.find_latest_summary.assert_awaited_once_with(20)
+    repository.find_latest_hospital_summary.assert_awaited_once_with(20)
     access_log_service.record.assert_awaited_once_with(
         AccessEntry(
             action=AccessAction.VIEW,
