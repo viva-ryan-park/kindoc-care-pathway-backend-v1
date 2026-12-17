@@ -91,3 +91,32 @@ class CheckupResultDispatchCreateData:
 class CheckupResultSummaryCreateData:
     summary: str
     status: SummaryKind
+
+
+@dataclass(frozen=True)
+class CheckupResultValueData:
+    small_checkup_code: str
+    value: str
+
+
+@dataclass(frozen=True)
+class WalkInCheckupResultData:
+    """현장 검진 결과 한 건. 개별 등록과 일괄 등록 한 줄이 함께 쓴다."""
+
+    target_name: str
+    target_gender: int
+    target_birthday: date
+    target_phone: str
+    is_third_party: bool
+    center_code: str
+    checkup_type: CheckupType
+    checkup_date: date
+    values: tuple[CheckupResultValueData, ...]
+
+
+@dataclass(frozen=True)
+class CheckupResultSaveResult:
+    """일괄 등록 한 줄의 저장 결과. 새로 만들었으면 is_created 가 참, 덮어썼으면 거짓."""
+
+    id: int
+    is_created: bool

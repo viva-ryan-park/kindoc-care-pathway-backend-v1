@@ -17,6 +17,7 @@ from app.checkup_results.exceptions import (
     CenterAccessDeniedError,
     CheckupCodeUnknownError,
     CheckupResultDuplicatedError,
+    CheckupResultLockedError,
     CheckupResultNotAllowedError,
     CheckupResultValueEmptyError,
     CheckupResultValueInvalidError,
@@ -29,14 +30,17 @@ from app.checkup_results.schemas import (
     CheckupResultCreateResponse,
     CheckupResultDetailCreateData,
     CheckupResultDispatchCreateData,
+    CheckupResultSaveResult,
     CheckupResultSummaryCreateData,
+    CheckupResultValueData,
+    WalkInCheckupResultData,
 )
 from app.checkup_results.service import CheckupResultService
 from app.db.models import CheckupResult, CheckupResultDispatch, SmallCheckup, SmallCheckupCriteria
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.enums.checkup_items import SmallCheckupValueType
-from app.enums.checkup_results import CheckupType, SummaryKind, SummaryState
+from app.enums.checkup_results import CheckupType, SendState, SummaryKind, SummaryState
 
 _ADMIN = CurrentAccount(
     id=1,
@@ -252,6 +256,7 @@ async def test_create_checkup_result_saves_result_details_dispatch_and_audit(
                 "checkup_type": CheckupType.TOTAL,
                 "checkup_date": "2026-12-01",
                 "detail_count": 1,
+                "source": "SINGLE",
             },
             ip_address="203.0.113.5",
             user_agent="Chrome/1",
@@ -566,3 +571,173 @@ async def test_create_checkup_result_text_criteria_warning_uses_positive(
 
     assert detail.is_warning is is_warning
     assert detail.is_positive is is_positive
+
+
+def _bulk_data(**fields: Any) -> WalkInCheckupResultData:
+    values: dict[str, Any] = {
+        "target_name": "홍길동",
+        "target_gender": 1,
+        "target_birthday": date(1980, 1, 2),
+        "target_phone": "01012345678",
+        "is_third_party": True,
+        "center_code": "H00007",
+        "checkup_type": CheckupType.RECRUIT,
+        "checkup_date": date(2026, 12, 1),
+        "values": (
+            CheckupResultValueData(small_checkup_code="CH131", value="55"),
+            CheckupResultValueData(small_checkup_code="CH673", value="이상 소견 없음"),
+        ),
+    }
+    values.update(fields)
+    return WalkInCheckupResultData(**values)
+
+
+def _given_existing(
+    repository: AsyncMock,
+    mocker: MockerFixture,
+    *,
+    summary_state: SummaryState = SummaryState.AI_SUMMARY_SUCCESS,
+    send_state: SendState | None = None,
+) -> None:
+    repository.find_duplicate_checkup_result_id.return_value = 10
+    repository.get_dispatch_for_update.return_value = mocker.Mock(
+        spec=CheckupResultDispatch, id=20, summary_state=summary_state, send_state=send_state
+    )
+
+
+def _bulk_audit(action: AuditAction) -> AuditEntry:
+    return AuditEntry(
+        action=action,
+        actor=account_actor(_HOSPITAL_USER),
+        target_type=AuditTargetType.CHECKUP_RESULT,
+        target_id="10",
+        after_value={
+            "center_id": 7,
+            "checkup_type": CheckupType.RECRUIT,
+            "checkup_date": "2026-12-01",
+            "detail_count": 1,
+            "source": "BULK",
+        },
+        ip_address="203.0.113.5",
+        user_agent="Chrome/1",
+    )
+
+
+async def test_save_bulk_checkup_result_new_creates_and_records_bulk_source(
+    service: CheckupResultService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
+    _given_saved(repository, mocker)
+
+    result = await service.save_bulk_checkup_result(_bulk_data(), _HOSPITAL_USER, _CLIENT)
+
+    assert result == CheckupResultSaveResult(id=10, is_created=True)
+    repository.create_checkup_result.assert_awaited_once_with(
+        CheckupResultCreateData(
+            target_name="홍길동",
+            target_gender=1,
+            target_birthday=date(1980, 1, 2),
+            center_id=7,
+            checkup_type=CheckupType.RECRUIT,
+            checkup_date=_CHECKUP_DATE,
+        )
+    )
+    repository.create_checkup_result_summary.assert_awaited_once_with(
+        20,
+        CheckupResultSummaryCreateData(summary="이상 소견 없음", status=SummaryKind.HUMAN_PRIMARY),
+    )
+    repository.get_dispatch_for_update.assert_not_awaited()
+    audit_service.record.assert_awaited_once_with(_bulk_audit(AuditAction.CHECKUP_RESULT_CREATED))
+
+
+async def test_save_bulk_checkup_result_existing_overwrites_and_resets_state(
+    service: CheckupResultService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
+    _given_existing(repository, mocker)
+
+    result = await service.save_bulk_checkup_result(_bulk_data(), _HOSPITAL_USER, _CLIENT)
+
+    assert result == CheckupResultSaveResult(id=10, is_created=False)
+    repository.find_duplicate_checkup_result_id.assert_awaited_once_with(
+        target_name="홍길동",
+        target_gender=1,
+        target_birthday=date(1980, 1, 2),
+        target_phone="01012345678",
+        center_id=7,
+        checkup_date=_CHECKUP_DATE,
+    )
+    repository.create_checkup_result.assert_not_awaited()
+    repository.create_walk_in_dispatch.assert_not_awaited()
+    repository.get_dispatch_for_update.assert_awaited_once_with(10)
+    repository.update_checkup_type.assert_awaited_once_with(10, CheckupType.RECRUIT)
+    repository.delete_checkup_result_details.assert_awaited_once_with(10)
+    repository.create_checkup_result_details.assert_awaited_once_with(
+        10,
+        [
+            CheckupResultDetailCreateData(
+                small_checkup_id=131,
+                small_checkup_criteria_id=None,
+                value="55",
+                unit="mg/dL",
+                is_positive=None,
+                is_warning=False,
+            )
+        ],
+    )
+    repository.reset_walk_in_dispatch.assert_awaited_once_with(
+        20,
+        CheckupResultDispatchCreateData(
+            account_id=2, target_phone="01012345678", is_third_party=True
+        ),
+    )
+    repository.create_checkup_result_summary.assert_awaited_once_with(
+        20,
+        CheckupResultSummaryCreateData(summary="이상 소견 없음", status=SummaryKind.HUMAN_PRIMARY),
+    )
+    audit_service.record.assert_awaited_once_with(_bulk_audit(AuditAction.CHECKUP_RESULT_UPDATED))
+
+
+@pytest.mark.parametrize(
+    ("summary_state", "send_state"),
+    [
+        (SummaryState.SUMMARY_CONFIRM, None),
+        (SummaryState.AI_SUMMARY_SUCCESS, SendState.WAIT),
+        (SummaryState.REGISTERED, SendState.CANCEL),
+    ],
+)
+async def test_save_bulk_checkup_result_confirmed_or_sent_raises_locked(
+    service: CheckupResultService,
+    repository: AsyncMock,
+    audit_service: AsyncMock,
+    mocker: MockerFixture,
+    summary_state: SummaryState,
+    send_state: SendState | None,
+) -> None:
+    repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
+    _given_existing(repository, mocker, summary_state=summary_state, send_state=send_state)
+
+    with pytest.raises(CheckupResultLockedError) as raised:
+        await service.save_bulk_checkup_result(_bulk_data(), _HOSPITAL_USER, _CLIENT)
+
+    assert raised.value.details == [{"checkupResultId": 10}]
+    repository.delete_checkup_result_details.assert_not_awaited()
+    repository.reset_walk_in_dispatch.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+async def test_save_bulk_checkup_result_runs_same_checks_as_single(
+    service: CheckupResultService, repository: AsyncMock
+) -> None:
+    with pytest.raises(ThirdPartyConsentRequiredError):
+        await service.save_bulk_checkup_result(
+            _bulk_data(is_third_party=False), _HOSPITAL_USER, _CLIENT
+        )
+
+    repository.find_duplicate_checkup_result_id.assert_not_awaited()

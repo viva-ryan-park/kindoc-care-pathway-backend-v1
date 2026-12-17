@@ -1,12 +1,14 @@
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, File, Response, UploadFile
 
-from app.auth.dependencies import get_current_account
-from app.auth.schemas import CurrentAccount
+from app.auth.dependencies import get_client_info, get_current_account
+from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_result_uploads.dependencies import get_checkup_result_upload_service
-from app.checkup_result_uploads.service import CheckupResultUploadService
+from app.checkup_result_uploads.schemas import CheckupResultBulkUploadResponse
+from app.checkup_result_uploads.service import MAX_FILE_BYTES, CheckupResultUploadService
+from app.core.responses import ApiResponse, ok
 
 _XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 # 기존 양식 파일 이름과 같다. 한글이라 filename* 로 보내고,
@@ -43,3 +45,30 @@ async def download_bulk_template(
         media_type=_XLSX_MEDIA_TYPE,
         headers={"Content-Disposition": _TEMPLATE_DISPOSITION},
     )
+
+
+@router.post(
+    "/bulk",
+    response_model=ApiResponse[CheckupResultBulkUploadResponse],
+    summary="검진 결과 일괄 등록",
+)
+async def upload_bulk(
+    file: Annotated[UploadFile, File(description="일괄 등록 양식 (xlsx)")],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[CheckupResultUploadService, Depends(get_checkup_result_upload_service)],
+) -> ApiResponse[CheckupResultBulkUploadResponse]:
+    """일괄 등록 양식의 4행부터 한 줄씩 등록하고 줄별 결과를 돌려준다.
+
+    줄마다 개별 등록과 같은 검사를 하고, 수검자·센터·검진일이 같은 결과가 있으면 덮어쓴다.
+    소견확정이거나 발송 상태가 있는 결과는 덮지 않고 그 줄을 CHECKUP_RESULT_LOCKED 로 실패 처리한다.
+    결과 메일은 보내지 않는다 (기존과 다름).
+
+    - 400 BULK_UPLOAD_FILE_TYPE_INVALID: xlsx 가 아니거나 열 수 없음
+    - 400 BULK_UPLOAD_TEMPLATE_INVALID: 양식 시트가 없음
+    - 400 BULK_UPLOAD_FILE_TOO_LARGE: 5 MB 넘음
+    - 400 BULK_UPLOAD_TOO_MANY_ROWS: 데이터 1,000줄 넘음
+    """
+    # 상한보다 1바이트 더 읽어 넘었는지만 본다
+    content = await file.read(MAX_FILE_BYTES + 1)
+    return ok(await service.upload_bulk(file.filename, content, current_account, client))

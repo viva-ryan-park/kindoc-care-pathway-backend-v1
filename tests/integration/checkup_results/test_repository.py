@@ -6,8 +6,10 @@ from typing import Any
 import pytest
 from tortoise import connections
 from tortoise.exceptions import IntegrityError, OperationalError
+from tortoise.transactions import in_transaction
 
 from app.checkup_results.repository import CheckupResultRepository
+from app.checkup_results.schemas import CheckupResultDispatchCreateData
 from app.db.models import (
     Account,
     CheckupCenter,
@@ -19,8 +21,10 @@ from app.db.models import (
     SmallCheckup,
 )
 from app.enums.checkup_results import (
+    CheckupType,
     DispatchStateType,
     EvaluationState,
+    ReservationType,
     SummaryKind,
     SummaryState,
 )
@@ -214,3 +218,59 @@ async def _find_duplicate(checkup_result: CheckupResult, **changes: Any) -> int 
         "checkup_date": checkup_result.checkup_date,
     }
     return await CheckupResultRepository().find_duplicate_checkup_result_id(**{**key, **changes})
+
+
+async def test_get_dispatch_for_update_returns_dispatch_of_result() -> None:
+    dispatch = await create_checkup_result_dispatch()
+
+    async with in_transaction():
+        found = await CheckupResultRepository().get_dispatch_for_update(dispatch.checkup_result_id)
+
+    assert found.id == dispatch.id
+
+
+async def test_update_checkup_type_changes_only_that_result() -> None:
+    checkup_result = await create_checkup_result()
+    other = await create_checkup_result()
+
+    await CheckupResultRepository().update_checkup_type(checkup_result.id, CheckupType.RECRUIT)
+
+    assert (await CheckupResult.get(id=checkup_result.id)).checkup_type == CheckupType.RECRUIT
+    assert (await CheckupResult.get(id=other.id)).checkup_type == CheckupType.TOTAL
+
+
+async def test_delete_checkup_result_details_deletes_only_that_result() -> None:
+    detail = await create_checkup_result_detail()
+    other = await create_checkup_result_detail()
+
+    await CheckupResultRepository().delete_checkup_result_details(detail.checkup_result_id)
+
+    assert not await CheckupResultDetail.exists(id=detail.id)
+    assert await CheckupResultDetail.exists(id=other.id)
+
+
+async def test_reset_walk_in_dispatch_changes_writer_consent_and_summary_state_only() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    await CheckupResultDispatch.filter(id=dispatch.id).update(
+        summary_state=SummaryState.AI_SUMMARY_SUCCESS,
+        evaluation_state=EvaluationState.AI_SUCCESS,
+        is_third_party=False,
+        resv_type=ReservationType.ADOC,
+    )
+    account = await create_account()
+
+    await CheckupResultRepository().reset_walk_in_dispatch(
+        dispatch.id,
+        CheckupResultDispatchCreateData(
+            account_id=account.id, target_phone="01099998888", is_third_party=True
+        ),
+    )
+
+    saved = await CheckupResultDispatch.get(id=dispatch.id)
+    assert saved.account_id == account.id
+    assert saved.is_third_party is True
+    assert saved.summary_state == SummaryState.REGISTERED
+    assert saved.evaluation_state == EvaluationState.AI_SUCCESS
+    assert saved.resv_type == ReservationType.ADOC
+    assert saved.target_phone == "01012345678"
+    assert saved.send_state is None

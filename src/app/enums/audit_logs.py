@@ -67,6 +67,8 @@ class AuditAction(StrEnum):
     SMALL_CHECKUP_CRITERIA_UPDATED = "SMALL_CHECKUP_CRITERIA_UPDATED"
     # 건강정보는 복사하지 않는다. 센터·검진 타입·검진일·결과 값 개수만 남긴다.
     CHECKUP_RESULT_CREATED = "CHECKUP_RESULT_CREATED"
+    # 일괄 등록이 같은 결과를 덮어씀. 남기는 값은 CHECKUP_RESULT_CREATED 와 같다.
+    CHECKUP_RESULT_UPDATED = "CHECKUP_RESULT_UPDATED"
 
 
 class AuditTargetType(StrEnum):

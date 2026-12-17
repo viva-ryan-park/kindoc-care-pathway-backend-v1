@@ -46,3 +46,12 @@ class CheckupResultDuplicatedError(ConflictError):
 
     code = "CHECKUP_RESULT_DUPLICATED"
     message = "이미 등록된 검진 결과가 있습니다. 상세 화면에서 수정해 주세요."
+
+
+class CheckupResultLockedError(ConflictError):
+    """일괄 등록이 덮어쓰려는 결과가 소견확정이거나 발송 상태가 있다 (2026-12-17 결정)."""
+
+    code = "CHECKUP_RESULT_LOCKED"
+    message = (
+        "소견을 확정했거나 발송한 검진 결과는 덮어쓸 수 없습니다. 상세 화면에서 수정해 주세요."
+    )

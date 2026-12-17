@@ -14,7 +14,7 @@ from app.db.models import (
     SmallCheckup,
     SmallCheckupCriteria,
 )
-from app.enums.checkup_results import ReservationType
+from app.enums.checkup_results import CheckupType, ReservationType, SummaryState
 
 
 class CheckupResultRepository:
@@ -104,4 +104,32 @@ class CheckupResultRepository:
     ) -> None:
         await CheckupResultSummary.create(
             dispatch_id=dispatch_id, summary=data.summary, status=data.status
+        )
+
+    async def get_dispatch_for_update(self, checkup_result_id: int) -> CheckupResultDispatch:
+        """덮어쓰기 전에 진행 상태 한 줄을 잠그고 읽는다 (기존 upsert 와 같음).
+
+        트랜잭션 안에서 부른다.
+        """
+        return await CheckupResultDispatch.select_for_update().get(
+            checkup_result_id=checkup_result_id
+        )
+
+    async def update_checkup_type(self, checkup_result_id: int, checkup_type: CheckupType) -> None:
+        await CheckupResult.filter(id=checkup_result_id).update(checkup_type=checkup_type)
+
+    async def delete_checkup_result_details(self, checkup_result_id: int) -> None:
+        await CheckupResultDetail.filter(checkup_result_id=checkup_result_id).delete()
+
+    async def reset_walk_in_dispatch(
+        self, dispatch_id: int, data: CheckupResultDispatchCreateData
+    ) -> None:
+        """덮어쓸 때 등록한 사람·동의를 바꾸고 종합소견 상태를 등록완료로 되돌린다.
+
+        연락처는 같은 결과를 찾는 기준이라 이미 같고, 예약 방식은 바꾸지 않는다 (기존과 같음).
+        """
+        await CheckupResultDispatch.filter(id=dispatch_id).update(
+            account_id=data.account_id,
+            is_third_party=data.is_third_party,
+            summary_state=SummaryState.REGISTERED,
         )

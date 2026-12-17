@@ -127,6 +127,7 @@ async def test_create_checkup_result_saves_all_and_returns_201(client: AsyncClie
         "checkup_type": "TOTAL",
         "checkup_date": "2026-12-01",
         "detail_count": 1,
+        "source": "SINGLE",
     }
 
 

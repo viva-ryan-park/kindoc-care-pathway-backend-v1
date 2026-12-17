@@ -1,19 +1,38 @@
 """검진 결과 일괄 등록 API 통합 테스트 — HTTP 요청부터 DB 까지."""
 
+from datetime import UTC, datetime
 from io import BytesIO
+from typing import Any
 from urllib.parse import quote
 
 from httpx import AsyncClient
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 
 from app.checkup_result_uploads.service import SHEET_TITLE
-from app.db.models import Account
+from app.db.models import (
+    Account,
+    AuditLog,
+    CheckupCenter,
+    CheckupResult,
+    CheckupResultDetail,
+    CheckupResultDispatch,
+    CheckupResultSummary,
+)
 from app.enums.accounts import AccountRole
+from app.enums.audit_logs import AuditAction
+from app.enums.checkup_centers import CenterAccessScope
+from app.enums.checkup_items import SmallCheckupValueType
+from app.enums.checkup_results import CheckupType, SummaryKind, SummaryState
 from tests.factories.accounts import PASSWORD, create_account
-from tests.factories.checkup_centers import create_checkup_center
+from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.factories.checkup_items import create_small_checkup
 
 _TEMPLATE_URL = "/api/v1/checkup-results/bulk-template"
+_UPLOAD_URL = "/api/v1/checkup-results/bulk"
+_SINGLE_URL = "/api/v1/checkup-results"
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+# 2026-12-01 0시 KST
+_CHECKUP_DATE = datetime(2026, 11, 30, 15, tzinfo=UTC)
 
 
 async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
@@ -58,5 +77,262 @@ async def test_download_bulk_template_hospital_user_returns_200(client: AsyncCli
 
 async def test_download_bulk_template_no_token_returns_401(client: AsyncClient) -> None:
     response = await client.get(_TEMPLATE_URL)
+
+    assert response.status_code == 401
+
+
+def _xlsx(*rows: list[Any], codes: tuple[str, ...] = ("CH131", "CH673")) -> bytes:
+    workbook = Workbook()
+    sheet = workbook.worksheets[0]
+    sheet.title = SHEET_TITLE
+    for column, code in enumerate(codes, start=10):
+        sheet.cell(row=3, column=column, value=code)
+    for row_number, row in enumerate(rows, start=4):
+        for column, value in enumerate(row, start=1):
+            sheet.cell(row=row_number, column=column, value=value)
+    buffer = BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def _row(
+    center_code: str, *results: Any, name: str = "홍길동", type_label: str = "종합"
+) -> list[Any]:
+    return [
+        None,
+        center_code,
+        name,
+        "1980-01-02",
+        "M",
+        "01012345678",
+        "Y",
+        type_label,
+        "2026-12-01",
+        *results,
+    ]
+
+
+async def _upload(
+    client: AsyncClient, headers: dict[str, str], content: bytes, file_name: str = "결과.xlsx"
+) -> dict[str, Any]:
+    response = await client.post(
+        _UPLOAD_URL, headers=headers, files={"file": (file_name, content, _XLSX)}
+    )
+    assert response.status_code == 200, response.text
+    data: dict[str, Any] = response.json()["data"]
+    return data
+
+
+async def _given_hdl() -> None:
+    await create_small_checkup(code="CH131", unit="mg/dL", value_type=SmallCheckupValueType.DECIMAL)
+
+
+async def _admin_headers(client: AsyncClient) -> dict[str, str]:
+    return await _headers(client, await create_account(account_role=AccountRole.ADMIN))
+
+
+async def _single_create(
+    client: AsyncClient, headers: dict[str, str], center: CheckupCenter
+) -> int:
+    response = await client.post(
+        _SINGLE_URL,
+        headers=headers,
+        json={
+            "targetName": "홍길동",
+            "targetGender": 1,
+            "targetBirthday": "1980-01-02",
+            "targetPhone": "01012345678",
+            "isThirdParty": True,
+            "centerCode": center.code,
+            "checkupType": "TOTAL",
+            "checkupDate": "2026-12-01",
+            "details": [{"smallCheckupCode": "CH131", "value": "35"}],
+        },
+    )
+    assert response.status_code == 201, response.text
+    checkup_result_id: int = response.json()["data"]["id"]
+    return checkup_result_id
+
+
+async def test_upload_bulk_creates_rows_and_records_audit(client: AsyncClient) -> None:
+    headers = await _admin_headers(client)
+    center = await create_checkup_center(code="H00007")
+    await _given_hdl()
+
+    data = await _upload(
+        client,
+        headers,
+        _xlsx(_row("H00007", 55, "이상 소견 없음"), _row("H00007", 60, name="김철수")),
+    )
+
+    assert data == {
+        "successCount": 2,
+        "failedCount": 0,
+        "rows": [
+            {"row": 4, "status": "CREATED", "reason": None, "smallCheckupCodes": None},
+            {"row": 5, "status": "CREATED", "reason": None, "smallCheckupCodes": None},
+        ],
+    }
+    results = await CheckupResult.filter(center_id=center.id).order_by("id")
+    assert [(result.target_name, result.checkup_date) for result in results] == [
+        ("홍길동", _CHECKUP_DATE),
+        ("김철수", _CHECKUP_DATE),
+    ]
+    details = await CheckupResultDetail.filter(checkup_result_id=results[0].id)
+    assert [detail.value for detail in details] == ["55"]
+    dispatch = await CheckupResultDispatch.get(checkup_result_id=results[0].id)
+    summaries = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
+    assert [(item.summary, item.status) for item in summaries] == [
+        ("이상 소견 없음", SummaryKind.HUMAN_PRIMARY)
+    ]
+    logs = await AuditLog.filter(action=AuditAction.CHECKUP_RESULT_CREATED).order_by("id")
+    assert [log.target_id for log in logs] == [str(result.id) for result in results]
+    assert logs[0].after_value is not None
+    assert logs[0].after_value["source"] == "BULK"
+
+
+async def test_upload_bulk_existing_result_overwrites_values_and_state(
+    client: AsyncClient,
+) -> None:
+    first_admin = await create_account(account_role=AccountRole.ADMIN)
+    center = await create_checkup_center(code="H00007")
+    await _given_hdl()
+    checkup_result_id = await _single_create(client, await _headers(client, first_admin), center)
+    await CheckupResultDispatch.filter(checkup_result_id=checkup_result_id).update(
+        summary_state=SummaryState.AI_SUMMARY_SUCCESS
+    )
+    uploader = await create_account(account_role=AccountRole.ADMIN)
+
+    data = await _upload(
+        client,
+        await _headers(client, uploader),
+        _xlsx(_row("H00007", 70, "새 소견", type_label="채용")),
+    )
+
+    assert data["rows"][0]["status"] == "UPDATED"
+    assert await CheckupResult.filter(center_id=center.id).count() == 1
+    result = await CheckupResult.get(id=checkup_result_id)
+    assert result.checkup_type == CheckupType.RECRUIT
+    details = await CheckupResultDetail.filter(checkup_result_id=checkup_result_id)
+    assert [detail.value for detail in details] == ["70"]
+    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
+    assert dispatch.summary_state == SummaryState.REGISTERED
+    assert dispatch.account_id == uploader.id
+    summaries = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
+    assert [item.summary for item in summaries] == ["새 소견"]
+    log = await AuditLog.get(action=AuditAction.CHECKUP_RESULT_UPDATED)
+    assert log.target_id == str(checkup_result_id)
+
+
+async def test_upload_bulk_confirmed_result_fails_row_and_keeps_values(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    center = await create_checkup_center(code="H00007")
+    await _given_hdl()
+    checkup_result_id = await _single_create(client, headers, center)
+    await CheckupResultDispatch.filter(checkup_result_id=checkup_result_id).update(
+        summary_state=SummaryState.SUMMARY_CONFIRM
+    )
+
+    data = await _upload(client, headers, _xlsx(_row("H00007", 70)))
+
+    assert data["rows"] == [
+        {
+            "row": 4,
+            "status": "FAILED",
+            "reason": "CHECKUP_RESULT_LOCKED",
+            "smallCheckupCodes": None,
+        }
+    ]
+    details = await CheckupResultDetail.filter(checkup_result_id=checkup_result_id)
+    assert [detail.value for detail in details] == ["35"]
+
+
+async def test_upload_bulk_same_person_twice_in_file_later_row_overwrites(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_hdl()
+
+    data = await _upload(client, headers, _xlsx(_row("H00007", 55), _row("H00007", 60)))
+
+    assert [row["status"] for row in data["rows"]] == ["CREATED", "UPDATED"]
+    details = await CheckupResultDetail.all()
+    assert [detail.value for detail in details] == ["60"]
+
+
+async def test_upload_bulk_hospital_user_fails_only_rows_out_of_scope(
+    client: AsyncClient,
+) -> None:
+    group = await create_center_group()
+    own = await create_checkup_center(code="H00007", group=group)
+    await create_checkup_center(code="H00008", group=group)
+    account = await create_account(account_role=AccountRole.USER, center_id=own.id)
+    assert own.access_scope == CenterAccessScope.CENTER
+    await _given_hdl()
+
+    data = await _upload(
+        client,
+        await _headers(client, account),
+        _xlsx(_row("H00008", 55), _row("H00007", 55), _row("H99998", 55)),
+    )
+
+    assert [(row["status"], row["reason"]) for row in data["rows"]] == [
+        ("FAILED", "CENTER_ACCESS_DENIED"),
+        ("CREATED", None),
+        ("FAILED", "CENTER_CODE_NOT_FOUND"),
+    ]
+
+
+async def test_upload_bulk_unknown_code_with_value_fails_row(client: AsyncClient) -> None:
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_hdl()
+
+    data = await _upload(
+        client,
+        headers,
+        _xlsx(
+            _row("H00007", 55, None, "1"),
+            _row("H00007", 55, name="김철수"),
+            codes=("CH131", "CH503", "CH 520"),
+        ),
+    )
+
+    assert data["rows"] == [
+        {
+            "row": 4,
+            "status": "FAILED",
+            "reason": "CHECKUP_CODE_UNKNOWN",
+            "smallCheckupCodes": ["CH 520"],
+        },
+        {"row": 5, "status": "CREATED", "reason": None, "smallCheckupCodes": None},
+    ]
+
+
+async def test_upload_bulk_not_xlsx_returns_400(client: AsyncClient) -> None:
+    headers = await _admin_headers(client)
+
+    response = await client.post(
+        _UPLOAD_URL, headers=headers, files={"file": ("결과.xls", b"old excel", _XLSX)}
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "BULK_UPLOAD_FILE_TYPE_INVALID"
+
+
+async def test_upload_bulk_without_file_returns_400(client: AsyncClient) -> None:
+    headers = await _admin_headers(client)
+
+    response = await client.post(_UPLOAD_URL, headers=headers)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_upload_bulk_no_token_returns_401(client: AsyncClient) -> None:
+    response = await client.post(_UPLOAD_URL, files={"file": ("결과.xlsx", _xlsx(), _XLSX)})
 
     assert response.status_code == 401
