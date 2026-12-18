@@ -13,7 +13,10 @@ from app.audit_logs.service import AuditLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.exceptions import CenterNotOperatingError
 from app.checkup_centers.service import CheckupCenterService
-from app.checkup_result_values.exceptions import CheckupCodeUnknownError
+from app.checkup_result_values.exceptions import (
+    CheckupCodeUnknownError,
+    CheckupResultNotAllowedError,
+)
 from app.checkup_result_values.repository import CheckupResultValueRepository
 from app.checkup_result_values.service import CheckupResultValueService
 from app.checkup_results.exceptions import (
@@ -272,12 +275,7 @@ async def test_create_checkup_result_summary_code_saves_hospital_summary(
 ) -> None:
     value_repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
     _given_saved(repository, mocker)
-    request = _request(
-        details=[
-            {"small_checkup_code": "CH131", "value": "55"},
-            {"small_checkup_code": "CH673", "value": "이상 소견 없음"},
-        ]
-    )
+    request = _request(hospital_summary="  이상 소견 없음 ")
 
     await service.create_checkup_result(request, _ADMIN, _CLIENT)
 
@@ -286,11 +284,50 @@ async def test_create_checkup_result_summary_code_saves_hospital_summary(
     assert [detail.small_checkup_id for detail in details] == [131]
     repository.create_checkup_result_summary.assert_awaited_once_with(
         20,
-        CheckupResultSummaryCreateData(summary="이상 소견 없음", status=SummaryKind.HUMAN_PRIMARY),
+        CheckupResultSummaryCreateData(
+            summary="이상 소견 없음", status=SummaryKind.HUMAN_PRIMARY, account_id=_ADMIN.id
+        ),
     )
     entry: AuditEntry = audit_service.record.await_args.args[0]
     assert entry.after_value is not None
     assert entry.after_value["detail_count"] == 1
+
+
+@pytest.mark.parametrize("hospital_summary", [None, "", "   "])
+async def test_create_checkup_result_blank_hospital_summary_saves_no_summary(
+    service: CheckupResultService,
+    repository: AsyncMock,
+    value_repository: AsyncMock,
+    mocker: MockerFixture,
+    hospital_summary: str | None,
+) -> None:
+    value_repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
+    _given_saved(repository, mocker)
+
+    await service.create_checkup_result(
+        _request(hospital_summary=hospital_summary), _ADMIN, _CLIENT
+    )
+
+    repository.create_checkup_result_summary.assert_not_awaited()
+
+
+async def test_create_checkup_result_summary_code_in_details_raises_not_allowed(
+    service: CheckupResultService, repository: AsyncMock, value_repository: AsyncMock
+) -> None:
+    # 병원 소견은 hospitalSummary 로만 받는다 (2026-12-18 결정)
+    request = _request(
+        details=[
+            {"small_checkup_code": "CH131", "value": "55"},
+            {"small_checkup_code": "CH673", "value": "이상 소견 없음"},
+        ]
+    )
+
+    with pytest.raises(CheckupResultNotAllowedError) as error:
+        await service.create_checkup_result(request, _ADMIN, _CLIENT)
+
+    assert error.value.details == [{"smallCheckupCodes": ["CH673"]}]
+    value_repository.find_small_checkups_by_codes.assert_not_awaited()
+    repository.create_checkup_result.assert_not_awaited()
 
 
 async def test_create_checkup_result_without_consent_raises_consent_required(
@@ -410,10 +447,8 @@ def _bulk_data(**fields: Any) -> WalkInCheckupResultData:
         "center_code": "H00007",
         "checkup_type": CheckupType.RECRUIT,
         "checkup_date": date(2026, 12, 1),
-        "values": (
-            CheckupResultValueData(small_checkup_code="CH131", value="55"),
-            CheckupResultValueData(small_checkup_code="CH673", value="이상 소견 없음"),
-        ),
+        "values": (CheckupResultValueData(small_checkup_code="CH131", value="55"),),
+        "hospital_summary": "이상 소견 없음",
     }
     values.update(fields)
     return WalkInCheckupResultData(**values)
@@ -475,7 +510,9 @@ async def test_save_bulk_checkup_result_new_creates_and_records_bulk_source(
     )
     repository.create_checkup_result_summary.assert_awaited_once_with(
         20,
-        CheckupResultSummaryCreateData(summary="이상 소견 없음", status=SummaryKind.HUMAN_PRIMARY),
+        CheckupResultSummaryCreateData(
+            summary="이상 소견 없음", status=SummaryKind.HUMAN_PRIMARY, account_id=_HOSPITAL_USER.id
+        ),
     )
     repository.get_dispatch_for_update.assert_not_awaited()
     audit_service.record.assert_awaited_once_with(_bulk_audit(AuditAction.CHECKUP_RESULT_CREATED))
@@ -534,7 +571,9 @@ async def test_save_bulk_checkup_result_existing_overwrites_and_resets_state(
     )
     repository.create_checkup_result_summary.assert_awaited_once_with(
         20,
-        CheckupResultSummaryCreateData(summary="이상 소견 없음", status=SummaryKind.HUMAN_PRIMARY),
+        CheckupResultSummaryCreateData(
+            summary="이상 소견 없음", status=SummaryKind.HUMAN_PRIMARY, account_id=_HOSPITAL_USER.id
+        ),
     )
     audit_service.record.assert_awaited_once_with(_bulk_audit(AuditAction.CHECKUP_RESULT_UPDATED))
 

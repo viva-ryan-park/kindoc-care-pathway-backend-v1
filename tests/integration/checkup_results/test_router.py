@@ -89,10 +89,8 @@ async def test_create_checkup_result_saves_all_and_returns_201(client: AsyncClie
     await create_small_checkup(code="CH673")
     body = _body(
         "h00007",
-        details=[
-            {"smallCheckupCode": "CH131", "value": "35"},
-            {"smallCheckupCode": "CH673", "value": "이상 소견 없음"},
-        ],
+        details=[{"smallCheckupCode": "CH131", "value": "35"}],
+        hospitalSummary="  이상 소견 없음 ",
     )
 
     response = await client.post(_URL, json=body, headers=headers)
@@ -127,7 +125,7 @@ async def test_create_checkup_result_saves_all_and_returns_201(client: AsyncClie
     assert summary.summary == "이상 소견 없음"
     assert await _state_logs(dispatch.id) == [("SUMMARY", "REGISTERED", admin.id)]
     assert summary.status == SummaryKind.HUMAN_PRIMARY
-    assert summary.account_id is None
+    assert summary.account_id == admin.id
     [log] = await AuditLog.filter(target_type=AuditTargetType.CHECKUP_RESULT)
     assert log.action == AuditAction.CHECKUP_RESULT_CREATED
     assert log.actor_account_id == admin.id

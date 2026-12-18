@@ -163,7 +163,8 @@ async def _single_create(
 
 
 async def test_upload_bulk_creates_rows_and_records_audit(client: AsyncClient) -> None:
-    headers = await _admin_headers(client)
+    admin = await create_account(account_role=AccountRole.ADMIN)
+    headers = await _headers(client, admin)
     center = await create_checkup_center(code="H00007")
     await _given_hdl()
 
@@ -190,8 +191,8 @@ async def test_upload_bulk_creates_rows_and_records_audit(client: AsyncClient) -
     assert [detail.value for detail in details] == ["55"]
     dispatch = await CheckupResultDispatch.get(checkup_result_id=results[0].id)
     summaries = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
-    assert [(item.summary, item.status) for item in summaries] == [
-        ("이상 소견 없음", SummaryKind.HUMAN_PRIMARY)
+    assert [(item.summary, item.status, item.account_id) for item in summaries] == [
+        ("이상 소견 없음", SummaryKind.HUMAN_PRIMARY, admin.id)
     ]
     [(state_type, state, _)] = await _state_logs(dispatch.id)
     assert (state_type, state) == ("SUMMARY", "REGISTERED")

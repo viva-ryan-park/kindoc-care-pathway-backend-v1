@@ -5,7 +5,11 @@ from fastapi import APIRouter, Depends, Path, status
 from app.auth.dependencies import get_client_info, get_current_account
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_results.dependencies import get_checkup_result_service
-from app.checkup_results.schemas import CheckupResultCreateRequest, CheckupResultCreateResponse
+from app.checkup_results.schemas import (
+    CheckupResultCreateRequest,
+    CheckupResultCreateResponse,
+    CheckupResultUpdateRequest,
+)
 from app.checkup_results.service import CheckupResultService
 from app.core.responses import ApiResponse, ok
 
@@ -27,7 +31,7 @@ async def create_checkup_result(
 ) -> ApiResponse[CheckupResultCreateResponse]:
     """현장 검진 결과를 하나 등록한다. 검진일은 날짜로 받아 그날 0시(KST)로 저장한다.
 
-    CH673(종합소견)은 결과 값이 아니라 병원 원래 소견으로 저장한다.
+    병원 소견은 hospitalSummary 로 받는다. 결과 값에 CH673(종합소견)을 넣으면 거절한다.
 
     - 403 CENTER_ACCESS_DENIED: 병원 담당자가 범위 밖 센터로 등록
     - 404 CENTER_CODE_NOT_FOUND: 없는 병원코드
@@ -36,7 +40,7 @@ async def create_checkup_result(
     - 422 CHECKUP_RESULT_VALUE_EMPTY: 빈 결과 값
     - 422 CENTER_NOT_OPERATING: 운영하지 않는 센터
     - 422 CHECKUP_CODE_UNKNOWN: 없는 검사 코드
-    - 422 CHECKUP_RESULT_NOT_ALLOWED: 결과 입력 대상이 아니거나 사용 중지인 항목
+    - 422 CHECKUP_RESULT_NOT_ALLOWED: 결과 값에 CH673, 결과 입력 대상이 아니거나 사용 중지인 항목
     - 422 CHECKUP_RESULT_VALUE_INVALID: 값 형식이 틀림
     - 400 VALIDATION_ERROR: 형식이 틀림, 결과 값이 하나도 없음
     """
@@ -51,13 +55,15 @@ async def create_checkup_result(
 )
 async def update_checkup_result(
     checkup_result_id: Annotated[int, Path(alias="checkupResultId")],
-    request: CheckupResultCreateRequest,
+    request: CheckupResultUpdateRequest,
     current_account: Annotated[CurrentAccount, Depends(get_current_account)],
     client: Annotated[ClientInfo, Depends(get_client_info)],
     service: Annotated[CheckupResultService, Depends(get_checkup_result_service)],
 ) -> ApiResponse[CheckupResultCreateResponse]:
     """현장 검진 결과의 모든 칸과 결과 값을 바꾼다. 요청은 개별 등록과 같다.
 
+    hospitalSummary 는 꼭 보낸다. 지금 병원 소견과 같으면 그대로, 다르면 새 글로,
+    빈 글이나 null 이면 지운다 (앞의 글은 기록으로 남는다).
     종합소견 상태는 등록완료로 되돌린다. 소견을 확정했으면 확정을 취소한 뒤 고친다.
 
     - 403 CENTER_ACCESS_DENIED: 병원 담당자가 범위 밖 결과를 고침, 범위 밖 센터로 옮김

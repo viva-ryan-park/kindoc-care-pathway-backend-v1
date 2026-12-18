@@ -17,6 +17,7 @@ from app.enums.checkup_results import (
     CheckupType,
     DispatchStateType,
     ReservationType,
+    SummaryKind,
     SummaryState,
 )
 
@@ -98,8 +99,22 @@ class CheckupResultRepository:
         self, dispatch_id: int, data: CheckupResultSummaryCreateData
     ) -> None:
         await CheckupResultSummary.create(
-            dispatch_id=dispatch_id, summary=data.summary, status=data.status
+            dispatch_id=dispatch_id,
+            summary=data.summary,
+            status=data.status,
+            account_id=data.account_id,
         )
+
+    async def find_latest_hospital_summary(self, dispatch_id: int) -> str | None:
+        """지금 병원 소견 글. 없거나 지웠으면(빈 글) None."""
+        summary = (
+            await CheckupResultSummary.filter(
+                dispatch_id=dispatch_id, status=SummaryKind.HUMAN_PRIMARY
+            )
+            .order_by("-id")
+            .first()
+        )
+        return (summary.summary or None) if summary else None
 
     async def get_dispatch_for_update(self, checkup_result_id: int) -> CheckupResultDispatch:
         """덮어쓰기 전에 진행 상태 한 줄을 잠그고 읽는다 (기존 upsert 와 같음).

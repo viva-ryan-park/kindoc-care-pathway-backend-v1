@@ -49,7 +49,19 @@ class CheckupResultCreateRequest(RequestSchema):
     checkup_type: CheckupType = Field(description="검진 타입")
     checkup_date: date = Field(description="검진일. 그날 0시(KST)로 저장한다")
     details: list[CheckupResultDetailItem] = Field(
-        min_length=1, description="소분류별 결과 값. 하나 이상"
+        min_length=1, description="소분류별 결과 값. 하나 이상. CH673(종합소견)은 받지 않는다"
+    )
+    hospital_summary: str | None = Field(
+        default=None,
+        description="병원 소견. 앞뒤 공백은 지우고, 없거나 빈 글이면 병원 소견이 없다",
+    )
+
+
+class CheckupResultUpdateRequest(CheckupResultCreateRequest):
+    """수정 요청. 병원 소견을 꼭 보낸다 (2026-12-18 결정)."""
+
+    hospital_summary: str | None = Field(
+        description="병원 소견. 꼭 보낸다. 지금과 같으면 그대로, 빈 글이나 null 이면 지운다"
     )
 
 
@@ -93,6 +105,8 @@ class CheckupResultDispatchCreateData:
 class CheckupResultSummaryCreateData:
     summary: str
     status: SummaryKind
+    # 소견을 쓴 계정
+    account_id: int
 
 
 @dataclass(frozen=True)
@@ -114,6 +128,8 @@ class WalkInCheckupResultData:
     checkup_type: CheckupType
     checkup_date: date
     values: tuple[CheckupResultValueData, ...]
+    # 병원 원래 소견. 없으면 None (개별 등록·수정은 hospitalSummary, 일괄 등록은 J열 CH673)
+    hospital_summary: str | None = None
 
 
 @dataclass(frozen=True)

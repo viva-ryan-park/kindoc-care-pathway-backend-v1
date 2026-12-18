@@ -278,6 +278,10 @@ def _walk_in_data(sheet_row: _SheetRow) -> WalkInCheckupResultData:
     values = tuple(_value(cell) for cell in sheet_row.results)
     if not values:
         raise _RowError(CHECKUP_RESULT_VALUE_EMPTY)
+    # J열 CH673 은 결과 값이 아니라 병원 소견이다 (기존 양식과 같음)
+    hospital_summary = next(
+        (item.value for item in values if item.small_checkup_code == _SUMMARY_CHECKUP_CODE), None
+    )
     return WalkInCheckupResultData(
         target_name=target_name,
         target_gender=GENDER_LABELS[gender],
@@ -287,7 +291,8 @@ def _walk_in_data(sheet_row: _SheetRow) -> WalkInCheckupResultData:
         center_code=center_code,
         checkup_type=CHECKUP_TYPE_LABELS[checkup_type],
         checkup_date=checkup_date,
-        values=values,
+        values=tuple(item for item in values if item.small_checkup_code != _SUMMARY_CHECKUP_CODE),
+        hospital_summary=hospital_summary,
     )
 
 

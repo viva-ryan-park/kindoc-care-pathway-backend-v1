@@ -61,6 +61,7 @@ def _body(center_code: str = "H00007", **fields: Any) -> dict[str, Any]:
         "checkupType": "TOTAL",
         "checkupDate": "2026-12-01",
         "details": [{"smallCheckupCode": "CH131", "value": "35"}],
+        "hospitalSummary": None,
     }
     body.update(fields)
     return body
@@ -105,10 +106,8 @@ async def test_update_checkup_result_changes_all_and_returns_200(client: AsyncCl
         targetPhone="01099998888",
         checkupType="NATIONAL",
         checkupDate="2026-12-05",
-        details=[
-            {"smallCheckupCode": "CH132", "value": "10.5"},
-            {"smallCheckupCode": "CH673", "value": "재검 필요"},
-        ],
+        details=[{"smallCheckupCode": "CH132", "value": "10.5"}],
+        hospitalSummary="재검 필요",
     )
 
     response = await client.put(
@@ -138,8 +137,8 @@ async def test_update_checkup_result_changes_all_and_returns_200(client: AsyncCl
     assert len(state_logs) == 2
     assert state_logs[-1] == ("SUMMARY", "REGISTERED", editor.id)
     summaries = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
-    assert [(summary.summary, summary.status) for summary in summaries] == [
-        ("재검 필요", SummaryKind.HUMAN_PRIMARY)
+    assert [(summary.summary, summary.status, summary.account_id) for summary in summaries] == [
+        ("재검 필요", SummaryKind.HUMAN_PRIMARY, editor.id)
     ]
     audit_log = await AuditLog.get(action=AuditAction.CHECKUP_RESULT_UPDATED)
     assert audit_log.actor_account_id == editor.id
@@ -155,7 +154,7 @@ async def test_update_checkup_result_changes_all_and_returns_200(client: AsyncCl
             "checkup_type",
             "checkup_date",
             "details",
-            "summary",
+            "hospital_summary",
         ],
         "source": "EDIT",
     }
@@ -187,6 +186,128 @@ async def test_update_checkup_result_value_only_records_details(client: AsyncCli
 
     audit_log = await AuditLog.get(action=AuditAction.CHECKUP_RESULT_UPDATED)
     assert audit_log.after_value == {"changed_fields": ["details"], "source": "EDIT"}
+
+
+async def _hospital_summaries(checkup_result_id: int) -> list[tuple[str, int | None]]:
+    """쌓인 병원 소견 (글, 쓴 계정). 쌓인 순서."""
+    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
+    summaries = await CheckupResultSummary.filter(
+        dispatch_id=dispatch.id, status=SummaryKind.HUMAN_PRIMARY
+    ).order_by("id")
+    return [(summary.summary, summary.account_id) for summary in summaries]
+
+
+async def _changed_fields() -> list[str]:
+    audit_log = await AuditLog.filter(action=AuditAction.CHECKUP_RESULT_UPDATED).first()
+    assert audit_log is not None
+    assert audit_log.after_value is not None
+    changed_fields: list[str] = audit_log.after_value["changed_fields"]
+    return changed_fields
+
+
+async def test_update_checkup_result_same_hospital_summary_adds_nothing(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    checkup_result_id = await _registered(client, headers, hospitalSummary="위염 의심")
+
+    response = await client.put(
+        f"{_URL}/{checkup_result_id}",
+        json=_body(hospitalSummary=" 위염 의심  "),
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert [text for text, _ in await _hospital_summaries(checkup_result_id)] == ["위염 의심"]
+    assert await _changed_fields() == []
+
+
+async def test_update_checkup_result_changed_hospital_summary_adds_row_with_editor(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    checkup_result_id = await _registered(client, headers, hospitalSummary="위염 의심")
+    editor = await create_account(account_role=AccountRole.ADMIN)
+
+    response = await client.put(
+        f"{_URL}/{checkup_result_id}",
+        json=_body(hospitalSummary="위염 의심, 3개월 뒤 재검"),
+        headers=await _headers(client, editor),
+    )
+
+    assert response.status_code == 200
+    saved = await _hospital_summaries(checkup_result_id)
+    assert saved[1:] == [("위염 의심, 3개월 뒤 재검", editor.id)]
+    assert saved[0][0] == "위염 의심"
+    assert await _changed_fields() == ["hospital_summary"]
+
+
+@pytest.mark.parametrize("cleared", [None, "", "  "])
+async def test_update_checkup_result_cleared_hospital_summary_adds_empty_row(
+    client: AsyncClient, cleared: str | None
+) -> None:
+    # 지우면 빈 글 한 줄을 쌓고 앞의 글은 남긴다 (2026-12-18 결정)
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    checkup_result_id = await _registered(client, headers, hospitalSummary="위염 의심")
+
+    response = await client.put(
+        f"{_URL}/{checkup_result_id}", json=_body(hospitalSummary=cleared), headers=headers
+    )
+    detail = await client.get(f"{_URL}/{checkup_result_id}", headers=headers)
+
+    assert response.status_code == 200
+    assert [text for text, _ in await _hospital_summaries(checkup_result_id)] == [
+        "위염 의심",
+        "",
+    ]
+    assert await _changed_fields() == ["hospital_summary"]
+    assert detail.json()["data"]["hospitalSummary"] is None
+
+
+async def test_update_checkup_result_without_hospital_summary_field_returns_400(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    checkup_result_id = await _registered(client, headers)
+    body = _body()
+    del body["hospitalSummary"]
+
+    response = await client.put(f"{_URL}/{checkup_result_id}", json=body, headers=headers)
+
+    assert response.status_code == 400
+    assert not await AuditLog.filter(action=AuditAction.CHECKUP_RESULT_UPDATED).exists()
+
+
+async def test_update_checkup_result_summary_code_in_details_returns_422(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    checkup_result_id = await _registered(client, headers)
+    body = _body(
+        targetName="김철수",
+        details=[
+            {"smallCheckupCode": "CH131", "value": "35"},
+            {"smallCheckupCode": "CH673", "value": "위염 의심"},
+        ],
+    )
+
+    response = await client.put(f"{_URL}/{checkup_result_id}", json=body, headers=headers)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "CHECKUP_RESULT_NOT_ALLOWED"
+    assert response.json()["error"]["details"] == [{"smallCheckupCodes": ["CH673"]}]
+    assert (await CheckupResult.get(id=checkup_result_id)).target_name == "홍길동"
+    assert await _hospital_summaries(checkup_result_id) == []
 
 
 async def test_update_checkup_result_ai_summary_returns_to_registered(
