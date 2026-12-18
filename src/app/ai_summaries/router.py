@@ -13,21 +13,23 @@ from app.auth.dependencies import get_current_account
 from app.auth.schemas import CurrentAccount
 from app.core.responses import ApiResponse, ok
 from app.enums.checkup_results import SummaryKind
+from app.integrations.innerpink.callbacks import InnerpinkCallbackRoute
 
-# AI 서버(이너핑크)가 부르는 콜백. 주소는 AI 서버와 맞춘 기존 주소 그대로다 (2026-12-18 결정).
-# 콜백 키로만 부를 수 있다.
+# AI 서버(이너핑크)가 부르는 콜백. 주소·본문·응답·오류는 기존과 같다 (ADR 0022, 2026-12-18 결정).
+# envelope 로 감싸지 않고 기존 응답 모양을 그대로 준다. 콜백 키로만 부를 수 있다.
 router = APIRouter(
     prefix="/result/dispatch",
     tags=["AI 콜백"],
     dependencies=[Depends(verify_ai_callback_key)],
+    route_class=InnerpinkCallbackRoute,
 )
 
-_ResultKey = Annotated[str, Path(alias="resultKey", max_length=36, description="검진 결과 키")]
+_ResultKey = Annotated[str, Path(max_length=36, description="검진결과 KEY")]
 
 
 @router.put(
-    "/{resultKey}/callback/primary",
-    response_model=ApiResponse[AiSummaryCallbackResponse],
+    "/{result_key}/callback/primary",
+    response_model=AiSummaryCallbackResponse,
     status_code=status.HTTP_200_OK,
     summary="AI 처음 소견 콜백",
 )
@@ -35,21 +37,23 @@ async def receive_primary_summary(
     result_key: _ResultKey,
     request: AiSummaryCallbackRequest,
     service: Annotated[AiSummaryService, Depends(get_ai_summary_service)],
-) -> ApiResponse[AiSummaryCallbackResponse]:
+) -> AiSummaryCallbackResponse:
     """AI 가 처음 만든 소견을 받는다. 소견을 한 줄 더하고 소견생성완료로 바꾼다.
 
-    소견이 비어 있으면 소견생성실패로 바꾼다.
+    소견이 비어 있으면 소견생성실패로 바꾼다. 소견생성중·소견생성실패가 아니면 바꾸지 않고
+    지금 상태를 돌려준다. 오류 본문은 기존과 같은 {"status", "msg", "detail", "code"} 다.
 
-    - 401 AI_CALLBACK_UNAUTHORIZED: x-adoc-api-key 가 없거나 틀림
-    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과 키
-    - 409 AI_SUMMARY_NOT_REQUESTED: 소견생성중·소견생성실패가 아님 (details 에 summaryState)
+    - 401 4010001: x-adoc-api-key 가 없거나 틀림
+    - 404 4040047: 없는 검진 결과 키
+    - 400 4000206: 처음 소견이 이미 있음
+    - 422: 본문에 summary 가 없음 (기존 FastAPI 기본 모양)
     """
-    return ok(await service.receive_summary(result_key, SummaryKind.AI_PRIMARY, request.summary))
+    return await service.receive_summary(result_key, SummaryKind.AI_PRIMARY, request.summary)
 
 
 @router.put(
-    "/{resultKey}/callback/secondary",
-    response_model=ApiResponse[AiSummaryCallbackResponse],
+    "/{result_key}/callback/secondary",
+    response_model=AiSummaryCallbackResponse,
     status_code=status.HTTP_200_OK,
     summary="AI 다시 만든 소견 콜백",
 )
@@ -57,26 +61,26 @@ async def receive_secondary_summary(
     result_key: _ResultKey,
     request: AiSummaryCallbackRequest,
     service: Annotated[AiSummaryService, Depends(get_ai_summary_service)],
-) -> ApiResponse[AiSummaryCallbackResponse]:
-    """AI 가 다시 만든 소견을 받는다. 처리와 오류는 처음 소견 콜백과 같다."""
-    return ok(await service.receive_summary(result_key, SummaryKind.AI_SECONDARY, request.summary))
+) -> AiSummaryCallbackResponse:
+    """AI 가 다시 만든 소견을 받는다. 처리와 오류는 처음 소견 콜백과 같다 (400 4000206 은 없음)."""
+    return await service.receive_summary(result_key, SummaryKind.AI_SECONDARY, request.summary)
 
 
 @router.put(
-    "/{resultKey}/callback/failure",
-    response_model=ApiResponse[AiSummaryCallbackResponse],
+    "/{result_key}/callback/failure",
+    response_model=AiSummaryCallbackResponse,
     status_code=status.HTTP_200_OK,
     summary="AI 소견 생성 실패 콜백",
 )
 async def receive_summary_failure(
     result_key: _ResultKey,
     service: Annotated[AiSummaryService, Depends(get_ai_summary_service)],
-) -> ApiResponse[AiSummaryCallbackResponse]:
+) -> AiSummaryCallbackResponse:
     """AI 가 소견을 만들지 못했다. 소견생성실패로 바꾼다. 본문은 읽지 않는다.
 
-    오류는 처음 소견 콜백과 같다.
+    오류는 처음 소견 콜백과 같다 (400·422 는 없음).
     """
-    return ok(await service.receive_failure(result_key))
+    return await service.receive_failure(result_key)
 
 
 # 관리 화면이 부르는 종합소견 재생성. 로그인한 계정으로 부른다.

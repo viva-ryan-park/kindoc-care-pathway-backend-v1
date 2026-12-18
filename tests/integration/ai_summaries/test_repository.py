@@ -117,3 +117,14 @@ async def test_update_summary_state_keeps_edited_time() -> None:
     saved = await CheckupResultDispatch.get(id=dispatch.id)
     assert saved.summary_state == SummaryState.AI_SUMMARY_SUCCESS
     assert saved.summary_edited_at == dispatch.summary_edited_at
+
+
+async def test_has_summary_checks_only_given_kind_of_dispatch() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    other = await create_checkup_result_dispatch()
+    repository = AiSummaryRepository()
+    await repository.create_ai_summary(dispatch.id, "다시", SummaryKind.AI_SECONDARY)
+    await repository.create_ai_summary(other.id, "처음", SummaryKind.AI_PRIMARY)
+
+    assert await repository.has_summary(dispatch.id, SummaryKind.AI_SECONDARY) is True
+    assert await repository.has_summary(dispatch.id, SummaryKind.AI_PRIMARY) is False

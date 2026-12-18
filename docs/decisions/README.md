@@ -31,3 +31,4 @@
 | [0019](0019-서버-실행-gunicorn.md) | 서버 실행 | gunicorn + Uvicorn worker 유지 (`uvicorn-worker` 패키지) | 채택 |
 | [0020](0020-Python-버전.md) | Python 버전 | 3.14 (지원 기간이 가장 길고 핵심 의존성이 모두 지원) | 채택 |
 | [0021](0021-JSON-키-camelCase.md) | JSON 키 camelCase | 밖은 camelCase, 안은 snake_case. 스키마 베이스의 별칭 자동 생성, snake_case 요청은 400 | 채택 |
+| [0022](0022-AI-서버-콜백은-기존-모양.md) | AI 서버 콜백 | AI 서버와 주고받는 것은 기존 모양 그대로 (envelope·camelCase 예외) | 채택 |

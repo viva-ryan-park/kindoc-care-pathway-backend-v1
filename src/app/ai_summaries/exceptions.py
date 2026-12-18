@@ -3,29 +3,41 @@ from app.core.exceptions import (
     ConflictError,
     ForbiddenError,
     NotFoundError,
-    UnauthorizedError,
 )
+from app.integrations.innerpink.callbacks import InnerpinkCallbackError
+
+# AI 콜백 오류는 기존과 같은 코드·본문이다 (ADR 0022). msg 문구는 기존 DB 에만 있어 확인 필요.
 
 
-class AiCallbackUnauthorizedError(UnauthorizedError):
+class AiCallbackUnauthorizedError(InnerpinkCallbackError):
     """콜백 키가 없거나 틀림. 관리자 토큰으로는 부를 수 없다 (2026-12-18 결정)."""
 
-    code = "AI_CALLBACK_UNAUTHORIZED"
-    message = "AI 서버 인증에 실패했습니다."
+    status_code = 401
+    code = "4010001"
+    msg = "API Agent 인증에 실패했습니다."
+
+
+class AiCallbackResultNotFoundError(InnerpinkCallbackError):
+    """검진 결과 키에 맞는 검진 결과가 없음. detail 은 기존과 같이 "검진결과 KEY: {키}"."""
+
+    status_code = 404
+    code = "4040047"
+    msg = "검진결과를 찾을 수 없습니다."
+
+
+class AiPrimarySummaryExistsError(InnerpinkCallbackError):
+    """AI 처음 소견이 이미 있는데 처음 소견 콜백이 또 옴. 저장하지 않는다 (기존과 같음)."""
+
+    status_code = 400
+    code = "4000206"
+    msg = "AI 최초 소견이 이미 존재합니다."
 
 
 class AiSummaryResultNotFoundError(NotFoundError):
-    """검진 결과 키에 맞는 검진 결과가 없음. 검진 결과 상세와 같은 코드다."""
+    """재생성할 검진 결과가 없음. 검진 결과 상세와 같은 코드다."""
 
     code = "CHECKUP_RESULT_NOT_FOUND"
     message = "검진 결과를 찾을 수 없습니다."
-
-
-class AiSummaryNotRequestedError(ConflictError):
-    """소견생성중·소견생성실패가 아닌 결과에 콜백이 옴. 상태를 바꾸지 않는다 (2026-12-18 결정)."""
-
-    code = "AI_SUMMARY_NOT_REQUESTED"
-    message = "AI 소견을 요청한 상태가 아닙니다."
 
 
 class AiSummaryAccessDeniedError(ForbiddenError):

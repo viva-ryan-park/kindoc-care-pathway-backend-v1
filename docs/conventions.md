@@ -386,6 +386,8 @@ class OrderResponse(Schema):
     코드 안에서 만들 때는 `XxxRequest.model_validate({...}, by_name=True)` 로 snake_case 이름을 넘긴다.
   - 스키마가 아닌 dict(에러 `details` 등)는 자동으로 바뀌지 않는다. 키를 camelCase 로 적는다.
   - 경로 파라미터는 스키마가 아니라서 `Path(alias="centerId")` 로 이름을 정하고 경로에도 같은 이름을 쓴다.
+- 예외: AI 서버(이너핑크)와 주고받는 요청·콜백은 이 형식을 쓰지 않고 기존 서비스 모양 그대로다 (ADR 0022).
+  이유: AI 서버는 기존과 맞춘 외부 계약이라 Pathway 가 바꿀 수 없다.
 - `version` 은 `<서비스 이름>Api/<메이저 버전>` 이다. 서비스마다 `Settings.api_version` 으로 정한다.
 - router 는 `ApiResponse[ItemResponse]` 를 `response_model` 로 쓰고 `ok(data)` 헬퍼로 감싼다.
   `meta.requestId` 는 헬퍼가 채운다 — 라우터가 직접 넣지 않는다.
