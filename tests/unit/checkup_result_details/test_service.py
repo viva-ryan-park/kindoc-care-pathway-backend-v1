@@ -20,7 +20,12 @@ from app.checkup_result_details.service import CheckupResultDetailService
 from app.db.models import CheckupResultDetail, CheckupResultDispatch
 from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
-from app.enums.checkup_results import CheckupType, ReservationType, SummaryState
+from app.enums.checkup_results import (
+    CheckupType,
+    FollowUpSendState,
+    ReservationType,
+    SummaryState,
+)
 
 _ADMIN = CurrentAccount(
     id=1,
@@ -84,6 +89,7 @@ def _dispatch(mocker: MockerFixture, *, center_id: int = 7) -> CheckupResultDisp
         account=None,
         resv_type=ReservationType.WALK_IN,
         summary_state=SummaryState.REGISTERED,
+        send_state=None,
         target_phone="01012345678",
         is_third_party=True,
         summary_edited_at=None,
@@ -118,6 +124,8 @@ async def test_get_checkup_result_records_view_after_reading(
     )
     assert response.checkup.checkup_date == date(2026, 12, 1)
     assert response.edited_at == datetime(2026, 12, 1, tzinfo=UTC)
+    assert response.created_at == datetime(2026, 12, 1, tzinfo=UTC)
+    assert response.send_state == FollowUpSendState.UNAVAILABLE
 
 
 async def test_get_checkup_result_unknown_raises_not_found_without_record(

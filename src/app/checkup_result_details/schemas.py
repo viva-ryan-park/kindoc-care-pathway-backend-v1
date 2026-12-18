@@ -5,6 +5,7 @@ from pydantic import Field
 from app.core.schemas import KstDatetime, Schema
 from app.enums.checkup_results import (
     CheckupType,
+    FollowUpSendState,
     ReservationType,
     SummaryKind,
     SummaryState,
@@ -71,6 +72,9 @@ class CheckupResultDetailResponse(Schema):
     id: int = Field(description="검진 결과 번호")
     resv_type: ReservationType = Field(description="예약 방식")
     summary_state: SummaryState = Field(description="종합소견 상태")
+    send_state: FollowUpSendState = Field(
+        description="추적관찰 발송 상태. 추적관찰 목록과 같은 규칙"
+    )
     target: CheckupResultTarget = Field(description="수검자")
     checkup: CheckupResultCheckup = Field(description="검진 정보")
     result_groups: list[CheckupResultGroup] = Field(description="중분류별 결과 값")
@@ -83,4 +87,5 @@ class CheckupResultDetailResponse(Schema):
     edited_at: KstDatetime = Field(
         description="등록(수정)일시. 소견 수정 시각, 없으면 처음 만든 시각"
     )
+    created_at: KstDatetime = Field(description="결과 등록일. 진행 상태를 처음 만든 시각")
     account_name: str | None = Field(description="최근 작성자 이름. 계정이 지워졌으면 null")

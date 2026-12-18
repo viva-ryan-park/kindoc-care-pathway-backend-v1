@@ -3,6 +3,7 @@
 from datetime import UTC, date, datetime
 from typing import Any
 
+import pytest
 from httpx import AsyncClient
 
 from app.db.models import (
@@ -19,7 +20,8 @@ from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditActorType
 from app.enums.checkup_centers import CenterAccessScope
-from app.enums.checkup_results import CheckupType, SummaryKind, SummaryState
+from app.enums.checkup_results import CheckupType, SendState, SummaryKind, SummaryState
+from app.lib.timezones import to_kst
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.factories.checkup_items import (
@@ -117,6 +119,7 @@ async def test_get_checkup_result_returns_target_checkup_groups_and_latest_summa
         "id": checkup_result.id,
         "resvType": "WALK_IN",
         "summaryState": "AI_SUMMARY_SUCCESS",
+        "sendState": "UNAVAILABLE",
         "target": {
             "name": "홍길동",
             "gender": 1,
@@ -183,6 +186,7 @@ async def test_get_checkup_result_returns_target_checkup_groups_and_latest_summa
         "summary": {"summary": "AI 소견", "status": "AI_PRIMARY"},
         "hospitalSummary": "병원 소견",
         "editedAt": "2026-12-02T10:00:00+09:00",
+        "createdAt": to_kst(dispatch.created_at).isoformat(timespec="seconds"),
         "accountName": writer.name,
     }
 
@@ -197,6 +201,33 @@ async def test_get_checkup_result_without_summary_details_and_writer(client: Asy
     data = response.json()["data"]
     assert (data["resultGroups"], data["summary"], data["accountName"]) == ([], None, None)
     assert data["hospitalSummary"] is None
+
+
+@pytest.mark.parametrize(
+    ("summary_state", "send_state", "expected"),
+    [
+        (SummaryState.AI_SUMMARY_SUCCESS, None, "UNAVAILABLE"),
+        (SummaryState.SUMMARY_CONFIRM, None, "AVAILABLE"),
+        (SummaryState.SUMMARY_CONFIRM, SendState.WAIT, "WAIT"),
+        (SummaryState.SUMMARY_CONFIRM, SendState.CANCEL, "CANCEL"),
+    ],
+)
+async def test_get_checkup_result_send_state_follows_follow_up_list_rule(
+    client: AsyncClient,
+    summary_state: SummaryState,
+    send_state: SendState | None,
+    expected: str,
+) -> None:
+    center = await create_checkup_center()
+    checkup_result, dispatch = await _given_result(center)
+    await CheckupResultDispatch.filter(id=dispatch.id).update(
+        summary_state=summary_state, send_state=send_state
+    )
+    admin = await create_account(account_role=AccountRole.ADMIN)
+
+    response = await _get(client, await _headers(client, admin), checkup_result.id)
+
+    assert response.json()["data"]["sendState"] == expected
 
 
 async def test_get_checkup_result_summary_skips_hospital_summary(client: AsyncClient) -> None:

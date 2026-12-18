@@ -17,6 +17,7 @@ from app.checkup_result_details.schemas import (
 )
 from app.db.models import CheckupResultDetail, CheckupResultSummary
 from app.enums.access_logs import AccessAction
+from app.follow_up_reports.service import follow_up_send_state
 from app.lib.timezones import to_kst
 
 
@@ -70,6 +71,7 @@ class CheckupResultDetailService:
             id=checkup_result.id,
             resv_type=dispatch.resv_type,
             summary_state=dispatch.summary_state,
+            send_state=follow_up_send_state(dispatch),
             target=CheckupResultTarget(
                 name=checkup_result.target_name,
                 gender=checkup_result.target_gender,
@@ -89,6 +91,7 @@ class CheckupResultDetailService:
             hospital_summary=(hospital_summary.summary or None) if hospital_summary else None,
             # 목록의 등록(수정)일시와 같다
             edited_at=dispatch.summary_edited_at or dispatch.created_at,
+            created_at=dispatch.created_at,
             account_name=None if dispatch.account is None else dispatch.account.name,
         )
 
