@@ -1,12 +1,16 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Path, Query, status
 
 from app.auth.dependencies import get_client_info, get_current_account
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.core.responses import ApiResponse, ok
 from app.follow_up_reports.dependencies import get_follow_up_report_service
-from app.follow_up_reports.schemas import FollowUpReportListQuery, FollowUpReportListResponse
+from app.follow_up_reports.schemas import (
+    FollowUpReportListQuery,
+    FollowUpReportListResponse,
+    FollowUpStateLogItem,
+)
 from app.follow_up_reports.service import FollowUpReportService
 
 router = APIRouter(prefix="/follow-up-reports", tags=["추적관찰 보고서"])
@@ -36,3 +40,27 @@ async def list_follow_up_reports(
     - 400 VALIDATION_ERROR: 시작일이 종료일보다 늦음, 모르는 값
     """
     return ok(await service.list_follow_up_reports(query, current_account, client))
+
+
+@router.get(
+    "/{checkupResultId}/state-logs",
+    response_model=ApiResponse[list[FollowUpStateLogItem]],
+    status_code=status.HTTP_200_OK,
+    summary="추적관찰 보고서 상태 이력",
+)
+async def list_follow_up_state_logs(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId", description="검진 결과 번호")],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[FollowUpReportService, Depends(get_follow_up_report_service)],
+) -> ApiResponse[list[FollowUpStateLogItem]]:
+    """종합소견 상태와 발송 상태가 바뀐 이력. 최신순이고 이력이 없으면 빈 목록이다.
+
+    변경 내용은 추적관찰 목록과 같은 발송 상태다. 종합소견 상태 줄은 확정이면 발송가능,
+    아니면 발송불가다. 숨기는 줄은 없다.
+    병원 담당자가 보면 같은 그룹 병원 담당자가 아닌 변경자(관리자 등)는 null 이다.
+    수검자 개인정보가 없어 열람 기록은 남기지 않는다.
+
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
+    """
+    return ok(await service.list_state_logs(checkup_result_id, current_account))

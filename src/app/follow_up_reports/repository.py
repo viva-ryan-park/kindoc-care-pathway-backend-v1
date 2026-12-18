@@ -3,7 +3,7 @@ from tortoise.expressions import Case, Q, RawSQL, When
 from tortoise.queryset import QuerySet
 
 from app.core.pagination import PageQuery, paginate
-from app.db.models import CheckupResultDispatch
+from app.db.models import CheckupResultDispatch, CheckupResultDispatchStateLog
 from app.enums.checkup_results import (
     FollowUpReportDateType,
     FollowUpSendState,
@@ -69,6 +69,20 @@ class FollowUpReportRepository:
             if count:
                 counts[state] = count
         return counts
+
+    async def find_dispatch(self, checkup_result_id: int) -> CheckupResultDispatch | None:
+        """검진 결과의 진행 상태. 센터 범위를 볼 수 있게 검진 결과를 함께 읽는다."""
+        return await CheckupResultDispatch.get_or_none(
+            checkup_result_id=checkup_result_id
+        ).select_related("checkup_result")
+
+    async def find_state_logs(self, dispatch_id: int) -> list[CheckupResultDispatchStateLog]:
+        """진행 상태의 상태 이력 전부. 최신순이다. 바꾼 사람을 함께 읽는다."""
+        return (
+            await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch_id)
+            .select_related("account")
+            .order_by("-id")
+        )
 
 
 def _filtered_dispatches(list_filter: FollowUpReportListFilter) -> QuerySet[CheckupResultDispatch]:

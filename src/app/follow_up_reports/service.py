@@ -5,15 +5,27 @@ from app.access_logs.service import AccessLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
 from app.core.responses import PageData
-from app.db.models import CheckupResultDispatch
+from app.db.models import Account, CheckupResultDispatch, CheckupResultDispatchStateLog
 from app.enums.access_logs import AccessAction
-from app.enums.checkup_results import FollowUpSendState, SummaryState
+from app.enums.accounts import AccountRole
+from app.enums.checkup_results import (
+    DispatchStateType,
+    FollowUpSendState,
+    SendState,
+    SummaryState,
+)
+from app.follow_up_reports.exceptions import (
+    CheckupResultAccessDeniedError,
+    CheckupResultNotFoundError,
+)
 from app.follow_up_reports.repository import FollowUpReportRepository
 from app.follow_up_reports.schemas import (
     FollowUpReportListFilter,
     FollowUpReportListItem,
     FollowUpReportListQuery,
     FollowUpReportListResponse,
+    FollowUpStateLogChanger,
+    FollowUpStateLogItem,
 )
 from app.lib.timezones import KST, kst_day_range, to_kst
 
@@ -22,7 +34,7 @@ _DEFAULT_LIST_DAYS = 90
 
 
 class FollowUpReportService:
-    """추적관찰 보고서. 지금은 목록만 있다."""
+    """추적관찰 보고서. 목록과 상태 이력이 있다."""
 
     def __init__(
         self,
@@ -78,6 +90,29 @@ class FollowUpReportService:
             send_state_counts={state: counts.get(state, 0) for state in FollowUpSendState},
         )
 
+    async def list_state_logs(
+        self, checkup_result_id: int, account: CurrentAccount
+    ) -> list[FollowUpStateLogItem]:
+        """추적관찰 보고서 상태 이력. 최신순이고 숨기는 줄은 없다 (2026-12-18 결정).
+
+        병원 담당자가 보면 같은 그룹 병원 담당자가 아닌 변경자는 가린다 (기존은 자기 병원만).
+        수검자 개인정보가 없어 열람 기록은 남기지 않는다.
+
+        - 없는 결과: CheckupResultNotFoundError (404)
+        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
+        """
+        dispatch = await self.repository.find_dispatch(checkup_result_id)
+        if dispatch is None:
+            raise CheckupResultNotFoundError()
+        accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
+        if (
+            accessible_center_ids is not None
+            and dispatch.checkup_result.center_id not in accessible_center_ids
+        ):
+            raise CheckupResultAccessDeniedError()
+        logs = await self.repository.find_state_logs(dispatch.id)
+        return [_to_state_log_item(log, accessible_center_ids) for log in logs]
+
 
 def follow_up_send_state(dispatch: CheckupResultDispatch) -> FollowUpSendState:
     """진행 상태 한 줄의 추적관찰 발송 상태. 저장소의 send_state_condition 과 같은 규칙이다."""
@@ -108,3 +143,36 @@ def _to_list_item(dispatch: CheckupResultDispatch) -> FollowUpReportListItem:
         send_date=dispatch.send_date,
         account_name=None if dispatch.account is None else dispatch.account.name,
     )
+
+
+def _to_state_log_item(
+    log: CheckupResultDispatchStateLog, accessible_center_ids: list[int] | None
+) -> FollowUpStateLogItem:
+    changer = _visible_changer(log.account, accessible_center_ids)
+    return FollowUpStateLogItem(
+        id=log.id,
+        send_state=_log_send_state(log),
+        send_date=log.send_date,
+        changed_at=log.created_at,
+        changer=FollowUpStateLogChanger(id=changer.id, name=changer.name) if changer else None,
+    )
+
+
+def _log_send_state(log: CheckupResultDispatchStateLog) -> FollowUpSendState:
+    """이력 한 줄의 추적관찰 발송 상태. 목록과 같은 값이다 (2026-12-18 결정)."""
+    if log.state_type == DispatchStateType.SEND:
+        return FollowUpSendState(SendState(log.state).value)
+    if log.state == SummaryState.SUMMARY_CONFIRM:
+        return FollowUpSendState.AVAILABLE
+    return FollowUpSendState.UNAVAILABLE
+
+
+def _visible_changer(
+    account: Account | None, accessible_center_ids: list[int] | None
+) -> Account | None:
+    """관리자가 보면 모두, 병원 담당자가 보면 다룰 수 있는 센터의 병원 담당자만 보인다."""
+    if account is None or accessible_center_ids is None:
+        return account
+    if account.account_role == AccountRole.USER and account.center_id in accessible_center_ids:
+        return account
+    return None

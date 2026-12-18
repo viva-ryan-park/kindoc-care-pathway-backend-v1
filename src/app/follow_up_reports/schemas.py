@@ -106,3 +106,21 @@ class FollowUpReportListFilter:
     center_codes: list[str] | None
     # None 이면 모든 센터 (관리자)
     center_ids: list[int] | None
+
+
+class FollowUpStateLogChanger(Schema):
+    id: int = Field(description="계정 번호")
+    name: str = Field(description="이름")
+
+
+class FollowUpStateLogItem(Schema):
+    id: int = Field(description="상태 이력 번호")
+    send_state: FollowUpSendState = Field(
+        description="바뀐 뒤 추적관찰 발송 상태. 종합소견 상태 줄은 확정이면 AVAILABLE, "
+        "아니면 UNAVAILABLE"
+    )
+    send_date: date | None = Field(description="발송 예약할 때 고른 날짜")
+    changed_at: KstDatetime = Field(description="바꾼 시각")
+    changer: FollowUpStateLogChanger | None = Field(
+        description="바꾼 사람. 시스템 처리이거나 병원 담당자에게 가린 사람이면 null"
+    )
