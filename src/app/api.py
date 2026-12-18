@@ -6,11 +6,7 @@ from app.accounts.router import router as accounts_router
 from app.auth.router import router as auth_router
 from app.checkup_centers.router import accessible_center_router, center_group_router
 from app.checkup_centers.router import router as checkup_centers_router
-from app.checkup_items.router import (
-    large_checkup_router,
-    middle_checkup_router,
-    small_checkup_router,
-)
+from app.checkup_items.router import large_checkup_router, middle_checkup_router
 from app.checkup_result_details.router import router as checkup_result_details_router
 from app.checkup_result_inputs.router import router as checkup_result_inputs_router
 from app.checkup_result_lists.router import router as checkup_result_lists_router
@@ -18,6 +14,7 @@ from app.checkup_result_summaries.router import router as checkup_result_summari
 from app.checkup_result_uploads.router import router as checkup_result_uploads_router
 from app.checkup_results.router import router as checkup_results_router
 from app.follow_up_reports.router import router as follow_up_reports_router
+from app.small_checkups.router import small_checkup_router
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(auth_router)
