@@ -12,6 +12,7 @@ from app.follow_up_reports.schemas import (
     FollowUpStateLogItem,
     SendReservationRequest,
     SendReservationResponse,
+    SendStateResponse,
 )
 from app.follow_up_reports.service import FollowUpReportService
 
@@ -91,3 +92,25 @@ async def reserve_follow_up_send(
     - 409 FOLLOW_UP_SEND_NOT_AVAILABLE: 종합소견 확정 전 (details 에 summaryNotConfirmed)
     """
     return ok(await service.reserve_send(request, current_account))
+
+
+@router.post(
+    "/{checkupResultId}/send-reservation/cancel",
+    response_model=ApiResponse[SendStateResponse],
+    status_code=status.HTTP_200_OK,
+    summary="추적관찰 보고서 발송 예약 취소",
+)
+async def cancel_follow_up_send(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId", description="검진 결과 번호")],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[FollowUpReportService, Depends(get_follow_up_report_service)],
+) -> ApiResponse[SendStateResponse]:
+    """발송예약인 추적관찰 보고서를 발송취소로 바꾸고 발송일을 비운다. 본문은 없다.
+
+    발송 수정 시각·작성자를 바꾸고 상태 이력에 발송취소 줄을 남긴다.
+
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
+    - 409 FOLLOW_UP_SEND_NOT_RESERVED: 발송예약이 아님
+    """
+    return ok(await service.cancel_send(checkup_result_id, current_account))

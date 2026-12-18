@@ -118,6 +118,21 @@ class FollowUpReportRepository:
             ]
         )
 
+    async def cancel_send(self, dispatch_id: int, account_id: int) -> None:
+        """발송취소로 바꾸고 발송일을 비운 뒤 상태 이력을 남긴다. 바꾼 계정이 작성자가 된다."""
+        await CheckupResultDispatch.filter(id=dispatch_id).update(
+            send_state=SendState.CANCEL,
+            send_date=None,
+            send_edited_at=datetime.now(UTC),
+            account_id=account_id,
+        )
+        await CheckupResultDispatchStateLog.create(
+            dispatch_id=dispatch_id,
+            account_id=account_id,
+            state_type=DispatchStateType.SEND,
+            state=SendState.CANCEL,
+        )
+
 
 def _filtered_dispatches(list_filter: FollowUpReportListFilter) -> QuerySet[CheckupResultDispatch]:
     """목록과 건수가 함께 쓰는 조건. 발송 상태는 넣지 않는다."""

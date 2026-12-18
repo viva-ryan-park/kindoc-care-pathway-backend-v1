@@ -23,3 +23,10 @@ class FollowUpSendNotAvailableError(ConflictError):
 
     code = "FOLLOW_UP_SEND_NOT_AVAILABLE"
     message = "종합소견을 확정한 검진 결과만 발송 예약할 수 있습니다."
+
+
+class FollowUpSendNotReservedError(ConflictError):
+    """발송예약인 건만 발송 예약 취소한다 (2026-12-18 결정, 기존은 서버가 보지 않음)."""
+
+    code = "FOLLOW_UP_SEND_NOT_RESERVED"
+    message = "발송예약인 검진 결과만 발송 예약을 취소할 수 있습니다."

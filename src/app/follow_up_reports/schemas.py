@@ -144,3 +144,8 @@ class SendReservationRequest(RequestSchema):
 class SendReservationResponse(Schema):
     checkup_result_ids: list[int] = Field(description="발송 예약한 검진 결과 번호")
     send_date: date = Field(description="발송일")
+
+
+class SendStateResponse(Schema):
+    id: int = Field(description="검진 결과 번호")
+    send_state: FollowUpSendState = Field(description="바뀐 발송 상태")

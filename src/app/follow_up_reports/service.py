@@ -21,6 +21,7 @@ from app.follow_up_reports.exceptions import (
     CheckupResultAccessDeniedError,
     CheckupResultNotFoundError,
     FollowUpSendNotAvailableError,
+    FollowUpSendNotReservedError,
 )
 from app.follow_up_reports.repository import FollowUpReportRepository
 from app.follow_up_reports.schemas import (
@@ -32,6 +33,7 @@ from app.follow_up_reports.schemas import (
     FollowUpStateLogItem,
     SendReservationRequest,
     SendReservationResponse,
+    SendStateResponse,
 )
 from app.lib.timezones import KST, kst_day_range, to_kst
 
@@ -40,7 +42,7 @@ _DEFAULT_LIST_DAYS = 90
 
 
 class FollowUpReportService:
-    """추적관찰 보고서. 목록, 상태 이력, 발송 예약이 있다."""
+    """추적관찰 보고서. 목록, 상태 이력, 발송 예약과 취소가 있다."""
 
     def __init__(
         self,
@@ -107,15 +109,9 @@ class FollowUpReportService:
         - 없는 결과: CheckupResultNotFoundError (404)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
         """
-        dispatch = await self.repository.find_dispatch(checkup_result_id)
-        if dispatch is None:
-            raise CheckupResultNotFoundError()
-        accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
-        if (
-            accessible_center_ids is not None
-            and dispatch.checkup_result.center_id not in accessible_center_ids
-        ):
-            raise CheckupResultAccessDeniedError()
+        dispatch, accessible_center_ids = await self._check_access(
+            await self.repository.find_dispatch(checkup_result_id), account
+        )
         logs = await self.repository.find_state_logs(dispatch.id)
         return [_to_state_log_item(log, accessible_center_ids) for log in logs]
 
@@ -158,6 +154,40 @@ class FollowUpReportService:
         return SendReservationResponse(
             checkup_result_ids=checkup_result_ids, send_date=request.send_date
         )
+
+    async def cancel_send(
+        self, checkup_result_id: int, account: CurrentAccount
+    ) -> SendStateResponse:
+        """추적관찰 보고서 발송 예약을 취소한다. 발송예약인 건만 받는다 (2026-12-18 결정).
+
+        - 없는 결과: CheckupResultNotFoundError (404)
+        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
+        - 발송예약이 아님: FollowUpSendNotReservedError (409)
+        """
+        async with in_transaction():
+            dispatches = await self.repository.find_dispatches_for_update([checkup_result_id])
+            dispatch, _ = await self._check_access(dispatches[0] if dispatches else None, account)
+            if dispatch.send_state != SendState.WAIT:
+                raise FollowUpSendNotReservedError()
+            await self.repository.cancel_send(dispatch.id, account.id)
+        return SendStateResponse(id=checkup_result_id, send_state=FollowUpSendState.CANCEL)
+
+    async def _check_access(
+        self, dispatch: CheckupResultDispatch | None, account: CurrentAccount
+    ) -> tuple[CheckupResultDispatch, list[int] | None]:
+        """없으면 404, 다룰 수 없는 센터면 403.
+
+        진행 상태와 다룰 수 있는 센터 번호(관리자는 None)를 돌려준다.
+        """
+        if dispatch is None:
+            raise CheckupResultNotFoundError()
+        accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
+        if (
+            accessible_center_ids is not None
+            and dispatch.checkup_result.center_id not in accessible_center_ids
+        ):
+            raise CheckupResultAccessDeniedError()
+        return dispatch, accessible_center_ids
 
 
 def follow_up_send_state(dispatch: CheckupResultDispatch) -> FollowUpSendState:
