@@ -3,8 +3,14 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, status
 
 from app.ai_summaries.dependencies import get_ai_summary_service, verify_ai_callback_key
-from app.ai_summaries.schemas import AiSummaryCallbackRequest, AiSummaryCallbackResponse
+from app.ai_summaries.schemas import (
+    AiSummaryCallbackRequest,
+    AiSummaryCallbackResponse,
+    AiSummaryRegenerateResponse,
+)
 from app.ai_summaries.service import AiSummaryService
+from app.auth.dependencies import get_current_account
+from app.auth.schemas import CurrentAccount
 from app.core.responses import ApiResponse, ok
 from app.enums.checkup_results import SummaryKind
 
@@ -71,3 +77,32 @@ async def receive_summary_failure(
     오류는 처음 소견 콜백과 같다.
     """
     return ok(await service.receive_failure(result_key))
+
+
+# 관리 화면이 부르는 종합소견 재생성. 로그인한 계정으로 부른다.
+regeneration_router = APIRouter(prefix="/checkup-results", tags=["검진 결과"])
+
+
+@regeneration_router.post(
+    "/{checkupResultId}/summary/regeneration",
+    response_model=ApiResponse[AiSummaryRegenerateResponse],
+    status_code=status.HTTP_200_OK,
+    summary="종합소견 재생성",
+)
+async def regenerate_summary(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId")],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[AiSummaryService, Depends(get_ai_summary_service)],
+) -> ApiResponse[AiSummaryRegenerateResponse]:
+    """AI 서버에 종합소견을 다시 만들어 달라고 보내고 소견생성중으로 바꾼다.
+
+    소견생성완료·소견생성실패는 바로, 소견생성중은 마지막으로 보낸 지 10분, 등록완료는 진행 상태를
+    만든 지 10분이 지나야 한다. 누른 계정을 상태 이력의 변경자로 남긴다.
+
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 결과
+    - 409 AI_SUMMARY_REGENERATE_NOT_ALLOWED: 종합소견 확정이거나 10분이 지나지 않음
+      (details 에 summaryState, 10분 안이면 retryAvailableAt)
+    - 502 AI_SUMMARY_REQUEST_FAILED: AI 서버에 보내지 못함. 상태는 그대로다
+    """
+    return ok(await service.regenerate_summary(checkup_result_id, current_account))

@@ -1,4 +1,5 @@
 import hmac
+from datetime import timedelta
 from typing import Annotated
 
 from fastapi import Depends, Security
@@ -8,6 +9,8 @@ from loguru import logger
 from app.ai_summaries.exceptions import AiCallbackUnauthorizedError
 from app.ai_summaries.repository import AiSummaryRepository
 from app.ai_summaries.service import AiSummaryService
+from app.checkup_centers.dependencies import get_checkup_center_service
+from app.checkup_centers.service import CheckupCenterService
 from app.core.config import Settings, get_settings
 from app.core.context import get_client_ip
 from app.integrations.innerpink.client import InnerpinkClient
@@ -21,10 +24,15 @@ def get_ai_summary_repository() -> AiSummaryRepository:
 def get_ai_summary_service(
     repository: Annotated[AiSummaryRepository, Depends(get_ai_summary_repository)],
     innerpink_client: Annotated[InnerpinkClient, Depends(get_innerpink_client)],
+    center_service: Annotated[CheckupCenterService, Depends(get_checkup_center_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AiSummaryService:
     return AiSummaryService(
-        repository, innerpink_client, settings.ai_user_key_secret.get_secret_value()
+        repository,
+        innerpink_client,
+        center_service,
+        settings.ai_user_key_secret.get_secret_value(),
+        timedelta(seconds=settings.ai_regenerate_wait_seconds),
     )
 
 

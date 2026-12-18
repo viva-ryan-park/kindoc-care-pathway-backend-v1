@@ -2,17 +2,29 @@ import hashlib
 import hmac
 import re
 from contextlib import nullcontext
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pytest_mock import MockerFixture
 
-from app.ai_summaries.exceptions import AiSummaryNotRequestedError, AiSummaryResultNotFoundError
+from app.ai_summaries.exceptions import (
+    AiSummaryAccessDeniedError,
+    AiSummaryNotRequestedError,
+    AiSummaryRegenerateNotAllowedError,
+    AiSummaryRequestFailedError,
+    AiSummaryResultNotFoundError,
+)
 from app.ai_summaries.repository import AiSummaryRepository
-from app.ai_summaries.schemas import AiSummaryCallbackResponse, AiSummaryRequestData
+from app.ai_summaries.schemas import (
+    AiSummaryCallbackResponse,
+    AiSummaryRegenerateResponse,
+    AiSummaryRequestData,
+)
 from app.ai_summaries.service import AiSummaryService
+from app.auth.schemas import CurrentAccount
+from app.checkup_centers.service import CheckupCenterService
 from app.db.models import (
     CheckupCenter,
     CheckupResult,
@@ -23,10 +35,12 @@ from app.db.models import (
     SmallCheckup,
     SmallCheckupCriteria,
 )
+from app.enums.accounts import AccountRole
 from app.enums.checkup_results import CheckupType, SummaryKind, SummaryState
 from app.integrations.innerpink.client import InnerpinkClient
 from app.integrations.innerpink.exceptions import InnerpinkNotFoundError, InnerpinkRequestError
 from app.integrations.innerpink.schemas import QueueCheckupDetail, QueueRequest
+from app.lib.timezones import to_kst
 
 _SECRET = "unit-test-only-ai-user-key-secret-" + "0" * 40  # pragma: allowlist secret
 _RESULT_KEY = "6f1c7f0e-2b7a-4d4e-9a51-0d2b6f3c8e11"
@@ -53,8 +67,19 @@ def _no_transaction(mocker: MockerFixture) -> None:
 
 
 @pytest.fixture
-def service(repository: AsyncMock, innerpink_client: AsyncMock) -> AiSummaryService:
-    return AiSummaryService(repository, innerpink_client, _SECRET)
+def center_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(CheckupCenterService, instance=True)
+    mock.find_accessible_center_ids.return_value = None
+    return mock
+
+
+@pytest.fixture
+def service(
+    repository: AsyncMock, innerpink_client: AsyncMock, center_service: AsyncMock
+) -> AiSummaryService:
+    return AiSummaryService(
+        repository, innerpink_client, center_service, _SECRET, timedelta(minutes=10)
+    )
 
 
 def _dispatch(
@@ -514,3 +539,236 @@ async def test_receive_failure_unknown_key_returns_404(
         await service.receive_failure(_RESULT_KEY)
 
     repository.update_summary_state.assert_not_awaited()
+
+
+_ADMIN = CurrentAccount(
+    id=1,
+    user_key="0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f",
+    name="김관리",
+    account_role=AccountRole.ADMIN,
+    center_id=None,
+    is_account_manager=False,
+    is_password_change_required=False,
+)
+
+
+def _regenerable(
+    mocker: MockerFixture,
+    summary_state: SummaryState,
+    *,
+    ai_requested_at: datetime | None = None,
+    created_at: datetime | None = None,
+) -> Mock:
+    dispatch = _dispatch(mocker, center_id=7)
+    dispatch.summary_state = summary_state
+    dispatch.ai_requested_at = ai_requested_at
+    dispatch.created_at = created_at or datetime(2026, 1, 1, tzinfo=UTC)
+    return dispatch
+
+
+def _given_regenerable(repository: AsyncMock, dispatch: Mock) -> None:
+    repository.find_dispatch.return_value = dispatch
+    repository.find_details.return_value = []
+    repository.get_dispatch_for_update.return_value = dispatch
+
+
+_LONG_AGO = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("summary_state", "ai_requested_at"),
+    [
+        (SummaryState.AI_SUMMARY_SUCCESS, None),
+        (SummaryState.AI_SUMMARY_FAIL, None),
+        # 마지막으로 보낸 지 10분이 지난 소견생성중
+        (SummaryState.AI_SUMMARY_PROCESSING, _LONG_AGO),
+    ],
+)
+async def test_regenerate_summary_changes_state_and_sets_processing(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    mocker: MockerFixture,
+    summary_state: SummaryState,
+    ai_requested_at: datetime | None,
+) -> None:
+    _given_regenerable(
+        repository, _regenerable(mocker, summary_state, ai_requested_at=ai_requested_at)
+    )
+    started_at = datetime.now(UTC)
+
+    response = await service.regenerate_summary(10, _ADMIN)
+
+    assert response == AiSummaryRegenerateResponse(
+        id=10, summary_state=SummaryState.AI_SUMMARY_PROCESSING
+    )
+    examinee_id, transaction_id = innerpink_client.change_state.await_args.args
+    assert examinee_id == _RESULT_KEY
+    assert re.match(r"^chg_\d{8}_[0-9a-f]{32}$", transaction_id)
+    innerpink_client.enqueue.assert_not_awaited()
+    kwargs = repository.update_ai_requested.await_args.kwargs
+    assert kwargs["summary_state"] == SummaryState.AI_SUMMARY_PROCESSING
+    assert kwargs["transaction_id"] == transaction_id
+    assert started_at <= kwargs["requested_at"] <= datetime.now(UTC)
+    # 누른 계정이 변경자다
+    repository.create_summary_state_log.assert_awaited_once_with(
+        20, SummaryState.AI_SUMMARY_PROCESSING, 1
+    )
+
+
+async def test_regenerate_summary_not_in_ai_server_enqueues(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    _given_regenerable(repository, _regenerable(mocker, SummaryState.AI_SUMMARY_FAIL))
+    innerpink_client.change_state.side_effect = InnerpinkNotFoundError("change_state", 404)
+
+    await service.regenerate_summary(10, _ADMIN)
+
+    _, transaction_id = innerpink_client.change_state.await_args.args
+    sent = _sent(innerpink_client.enqueue)
+    assert sent.transaction_id == transaction_id
+    assert sent.examinee_id == _RESULT_KEY
+    assert repository.update_ai_requested.await_args.kwargs["transaction_id"] == transaction_id
+
+
+async def test_regenerate_summary_registered_after_wait_enqueues(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    # 진행 상태를 만든 지 10분이 지났는데 등록완료 = AI 서버가 받은 적이 없다
+    _given_regenerable(
+        repository, _regenerable(mocker, SummaryState.REGISTERED, created_at=_LONG_AGO)
+    )
+
+    response = await service.regenerate_summary(10, _ADMIN)
+
+    assert response.summary_state == SummaryState.AI_SUMMARY_PROCESSING
+    innerpink_client.change_state.assert_not_awaited()
+    assert _sent(innerpink_client.enqueue).transaction_id.startswith("enq_")
+
+
+@pytest.mark.parametrize(
+    ("summary_state", "field"),
+    [
+        (SummaryState.AI_SUMMARY_PROCESSING, "ai_requested_at"),
+        (SummaryState.REGISTERED, "created_at"),
+    ],
+)
+async def test_regenerate_summary_within_wait_returns_409_with_retry_time(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    mocker: MockerFixture,
+    summary_state: SummaryState,
+    field: str,
+) -> None:
+    since = datetime.now(UTC) - timedelta(minutes=3)
+    _given_regenerable(repository, _regenerable(mocker, summary_state, **{field: since}))
+
+    with pytest.raises(AiSummaryRegenerateNotAllowedError) as error:
+        await service.regenerate_summary(10, _ADMIN)
+
+    assert error.value.details == [
+        {
+            "summaryState": summary_state,
+            "retryAvailableAt": to_kst(since + timedelta(minutes=10)).isoformat(),
+        }
+    ]
+    innerpink_client.change_state.assert_not_awaited()
+    innerpink_client.enqueue.assert_not_awaited()
+    repository.update_ai_requested.assert_not_awaited()
+
+
+async def test_regenerate_summary_confirmed_returns_409(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    _given_regenerable(repository, _regenerable(mocker, SummaryState.SUMMARY_CONFIRM))
+
+    with pytest.raises(AiSummaryRegenerateNotAllowedError) as error:
+        await service.regenerate_summary(10, _ADMIN)
+
+    assert error.value.details == [{"summaryState": SummaryState.SUMMARY_CONFIRM}]
+    innerpink_client.change_state.assert_not_awaited()
+
+
+async def test_regenerate_summary_confirmed_while_sending_keeps_confirm(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    _given_regenerable(repository, _regenerable(mocker, SummaryState.AI_SUMMARY_SUCCESS))
+    repository.get_dispatch_for_update.return_value = _regenerable(
+        mocker, SummaryState.SUMMARY_CONFIRM
+    )
+
+    with pytest.raises(AiSummaryRegenerateNotAllowedError):
+        await service.regenerate_summary(10, _ADMIN)
+
+    repository.update_ai_requested.assert_not_awaited()
+    repository.create_summary_state_log.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("change_state_error", "enqueue_error"),
+    [
+        (InnerpinkRequestError("change_state", 503), None),
+        (InnerpinkNotFoundError("change_state", 404), InnerpinkRequestError("enqueue", 500)),
+    ],
+)
+async def test_regenerate_summary_send_failure_returns_502_and_keeps_state(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    mocker: MockerFixture,
+    change_state_error: InnerpinkRequestError,
+    enqueue_error: InnerpinkRequestError | None,
+) -> None:
+    _given_regenerable(repository, _regenerable(mocker, SummaryState.AI_SUMMARY_SUCCESS))
+    innerpink_client.change_state.side_effect = change_state_error
+    innerpink_client.enqueue.side_effect = enqueue_error
+
+    with pytest.raises(AiSummaryRequestFailedError) as error:
+        await service.regenerate_summary(10, _ADMIN)
+
+    assert error.value.details == [{"checkupResultId": 10}]
+    repository.update_ai_requested.assert_not_awaited()
+    repository.create_summary_state_log.assert_not_awaited()
+
+
+async def test_regenerate_summary_unknown_result_returns_404(
+    service: AiSummaryService, repository: AsyncMock, innerpink_client: AsyncMock
+) -> None:
+    repository.find_dispatch.return_value = None
+
+    with pytest.raises(AiSummaryResultNotFoundError):
+        await service.regenerate_summary(10, _ADMIN)
+
+    innerpink_client.change_state.assert_not_awaited()
+
+
+async def test_regenerate_summary_out_of_scope_returns_403(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    center_service: AsyncMock,
+    innerpink_client: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    _given_regenerable(repository, _regenerable(mocker, SummaryState.AI_SUMMARY_SUCCESS))
+    center_service.find_accessible_center_ids.return_value = [8]
+    hospital_user = _ADMIN.model_copy(
+        update={"id": 2, "account_role": AccountRole.USER, "center_id": 8}
+    )
+
+    with pytest.raises(AiSummaryAccessDeniedError):
+        await service.regenerate_summary(10, hospital_user)
+
+    center_service.find_accessible_center_ids.assert_awaited_once_with(hospital_user)
+    innerpink_client.change_state.assert_not_awaited()

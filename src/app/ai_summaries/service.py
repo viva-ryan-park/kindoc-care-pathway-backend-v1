@@ -7,14 +7,26 @@
 import hashlib
 import hmac
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from loguru import logger
 from tortoise.transactions import in_transaction
 
-from app.ai_summaries.exceptions import AiSummaryNotRequestedError, AiSummaryResultNotFoundError
+from app.ai_summaries.exceptions import (
+    AiSummaryAccessDeniedError,
+    AiSummaryNotRequestedError,
+    AiSummaryRegenerateNotAllowedError,
+    AiSummaryRequestFailedError,
+    AiSummaryResultNotFoundError,
+)
 from app.ai_summaries.repository import AiSummaryRepository
-from app.ai_summaries.schemas import AiSummaryCallbackResponse, AiSummaryRequestData
+from app.ai_summaries.schemas import (
+    AiSummaryCallbackResponse,
+    AiSummaryRegenerateResponse,
+    AiSummaryRequestData,
+)
+from app.auth.schemas import CurrentAccount
+from app.checkup_centers.service import CheckupCenterService
 from app.db.models import CheckupResultDetail, CheckupResultDispatch
 from app.enums.checkup_results import CheckupType, SummaryKind, SummaryState
 from app.integrations.innerpink.client import InnerpinkClient
@@ -25,6 +37,7 @@ from app.lib.timezones import to_kst
 # 기존 요청 번호 형식 {종류}_{KST 날짜}_{uuid4 hex} 의 종류
 _ENQUEUE_PREFIX = "enq"
 _RE_ENQUEUE_PREFIX = "renq"
+_CHANGE_STATE_PREFIX = "chg"
 # 기존은 검진 문서 종류마다 정해진 이름을 보냈다. 국가·특수는 기존 값이 없어 엑셀 양식 이름을 쓴다
 # (2026-12-18 결정, 이너핑크 확인 필요).
 _CHECKUP_TYPE_NAMES = {
@@ -48,11 +61,106 @@ class AiSummaryService:
         self,
         repository: AiSummaryRepository,
         innerpink_client: InnerpinkClient,
+        center_service: CheckupCenterService,
         user_key_secret: str,
+        regenerate_wait: timedelta,
     ) -> None:
         self.repository = repository
         self.innerpink_client = innerpink_client
+        self.center_service = center_service
         self.user_key_secret = user_key_secret
+        self.regenerate_wait = regenerate_wait
+
+    async def regenerate_summary(
+        self, checkup_result_id: int, account: CurrentAccount
+    ) -> AiSummaryRegenerateResponse:
+        """종합소견 재생성. AI 서버에 다시 요청하고 소견생성중으로 바꾼다 (2026-12-18 결정).
+
+        - 소견생성완료·소견생성실패, 요청한 지 기다리는 시간(10분)이 지난 소견생성중:
+          상태 변경(change-state)을 보낸다. AI 서버에 없으면(404) 큐 등록으로 다시 보낸다.
+        - 진행 상태를 만든 지 기다리는 시간이 지난 등록완료: AI 서버가 받은 적이 없어 큐 등록.
+        - 누른 계정을 상태 이력의 변경자로 남긴다. 요청 번호는 새로 만든다.
+        - 없는 결과: AiSummaryResultNotFoundError (404)
+        - 다룰 수 없는 센터의 결과: AiSummaryAccessDeniedError (403)
+        - 종합소견 확정, 기다리는 시간 안의 소견생성중·등록완료:
+          AiSummaryRegenerateNotAllowedError (409, 기다리는 중이면 다시 요청할 수 있는 시각)
+        - AI 서버에 보내지 못함: AiSummaryRequestFailedError (502). 상태는 그대로다.
+        """
+        dispatch = await self.repository.find_dispatch(checkup_result_id)
+        if dispatch is None:
+            raise AiSummaryResultNotFoundError()
+        accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
+        if (
+            accessible_center_ids is not None
+            and dispatch.checkup_result.center_id not in accessible_center_ids
+        ):
+            raise AiSummaryAccessDeniedError()
+        self._ensure_regenerable(dispatch)
+        details = await self.repository.find_details(checkup_result_id)
+        is_registered = dispatch.summary_state == SummaryState.REGISTERED
+        prefix = _ENQUEUE_PREFIX if is_registered else _CHANGE_STATE_PREFIX
+        queue_request = self._queue_request(dispatch, details, new_transaction_id(prefix))
+        try:
+            if is_registered:
+                await self.innerpink_client.enqueue(queue_request)
+            else:
+                await self._change_state(queue_request)
+        except InnerpinkRequestError as error:
+            raise AiSummaryRequestFailedError(
+                details=[{"checkupResultId": checkup_result_id}]
+            ) from error
+        async with in_transaction():
+            locked = await self.repository.get_dispatch_for_update(dispatch.id)
+            if locked.summary_state == SummaryState.SUMMARY_CONFIRM:
+                # 보내는 사이에 종합소견을 확정했다. 확정을 덮지 않는다.
+                raise AiSummaryRegenerateNotAllowedError(
+                    details=[{"summaryState": locked.summary_state}]
+                )
+            await self.repository.update_ai_requested(
+                dispatch.id,
+                summary_state=SummaryState.AI_SUMMARY_PROCESSING,
+                transaction_id=queue_request.transaction_id,
+                requested_at=datetime.now(UTC),
+            )
+            await self.repository.create_summary_state_log(
+                dispatch.id, SummaryState.AI_SUMMARY_PROCESSING, account.id
+            )
+        return AiSummaryRegenerateResponse(
+            id=checkup_result_id, summary_state=SummaryState.AI_SUMMARY_PROCESSING
+        )
+
+    def _ensure_regenerable(self, dispatch: CheckupResultDispatch) -> None:
+        state = dispatch.summary_state
+        if state == SummaryState.SUMMARY_CONFIRM:
+            raise AiSummaryRegenerateNotAllowedError(details=[{"summaryState": state}])
+        # 기다리는 기준: 소견생성중은 마지막으로 보낸 시각, 등록완료는 진행 상태를 만든 시각
+        if state == SummaryState.AI_SUMMARY_PROCESSING:
+            since = dispatch.ai_requested_at
+        elif state == SummaryState.REGISTERED:
+            since = dispatch.created_at
+        else:
+            return
+        if since is None:
+            return
+        available_at = since + self.regenerate_wait
+        if datetime.now(UTC) < available_at:
+            raise AiSummaryRegenerateNotAllowedError(
+                details=[
+                    {
+                        "summaryState": state,
+                        "retryAvailableAt": to_kst(available_at).isoformat(),
+                    }
+                ]
+            )
+
+    async def _change_state(self, queue_request: QueueRequest) -> None:
+        try:
+            await self.innerpink_client.change_state(
+                queue_request.examinee_id, queue_request.transaction_id
+            )
+        except InnerpinkNotFoundError:
+            # AI 서버에 없는 결과(보내지 못했던 건)는 큐 등록으로 다시 보낸다 (2026-12-18 결정)
+            await self.innerpink_client.enqueue(queue_request)
 
     async def request_summary(self, request: AiSummaryRequestData) -> SummaryState:
         """검진 결과 하나를 AI 서버에 보내고 바뀐 종합소견 상태를 돌려준다.
@@ -68,7 +176,8 @@ class AiSummaryService:
             )
             return SummaryState.REGISTERED
         details = await self.repository.find_details(request.checkup_result_id)
-        queue_request = self._queue_request(dispatch, details, request.is_update)
+        prefix = _RE_ENQUEUE_PREFIX if request.is_update else _ENQUEUE_PREFIX
+        queue_request = self._queue_request(dispatch, details, new_transaction_id(prefix))
         is_sent = await self._send(queue_request, request.is_update)
         state = SummaryState.AI_SUMMARY_PROCESSING if is_sent else SummaryState.AI_SUMMARY_FAIL
         async with in_transaction():
@@ -161,14 +270,13 @@ class AiSummaryService:
         self,
         dispatch: CheckupResultDispatch,
         details: list[CheckupResultDetail],
-        is_update: bool,
+        transaction_id: str,
     ) -> QueueRequest:
         checkup_result = dispatch.checkup_result
         center = checkup_result.center
-        prefix = _RE_ENQUEUE_PREFIX if is_update else _ENQUEUE_PREFIX
         return QueueRequest(
             examinee_id=checkup_result.result_key,
-            transaction_id=new_transaction_id(prefix),
+            transaction_id=transaction_id,
             user_key=self._walk_in_user_key(
                 checkup_result.target_name,
                 checkup_result.target_gender,

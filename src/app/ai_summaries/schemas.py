@@ -23,3 +23,8 @@ class AiSummaryCallbackRequest(RequestSchema):
 class AiSummaryCallbackResponse(Schema):
     result_key: str = Field(description="검진 결과 키")
     summary_state: SummaryState = Field(description="바뀐 종합소견 상태")
+
+
+class AiSummaryRegenerateResponse(Schema):
+    id: int = Field(description="검진 결과 번호")
+    summary_state: SummaryState = Field(description="바뀐 종합소견 상태 (소견생성중)")
