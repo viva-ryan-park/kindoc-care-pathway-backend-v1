@@ -2,7 +2,7 @@
 
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pytest_mock import MockerFixture
@@ -22,13 +22,19 @@ from app.enums.checkup_results import (
     SendState,
     SummaryState,
 )
+from app.follow_up_reports.exceptions import (
+    CheckupResultAccessDeniedError,
+    CheckupResultNotFoundError,
+)
 from app.follow_up_reports.repository import FollowUpReportRepository
 from app.follow_up_reports.schemas import (
     FollowUpReportListFilter,
     FollowUpReportListItem,
     FollowUpReportListQuery,
+    PreviewTokenResponse,
 )
 from app.follow_up_reports.service import FollowUpReportService, follow_up_send_state
+from app.integrations.innerpink.preview_tokens import PreviewTokenIssuer
 from app.lib.timezones import KST
 
 _ADMIN = CurrentAccount(
@@ -69,10 +75,22 @@ def access_log_service(mocker: MockerFixture) -> AsyncMock:
 
 
 @pytest.fixture
+def preview_token_issuer(mocker: MockerFixture) -> Mock:
+    mock: Mock = mocker.create_autospec(PreviewTokenIssuer, instance=True)
+    mock.issue.return_value = "preview-token"
+    return mock
+
+
+@pytest.fixture
 def service(
-    repository: AsyncMock, center_service: AsyncMock, access_log_service: AsyncMock
+    repository: AsyncMock,
+    center_service: AsyncMock,
+    access_log_service: AsyncMock,
+    preview_token_issuer: Mock,
 ) -> FollowUpReportService:
-    return FollowUpReportService(repository, center_service, access_log_service)
+    return FollowUpReportService(
+        repository, center_service, access_log_service, preview_token_issuer
+    )
 
 
 def _list_query(**fields: Any) -> FollowUpReportListQuery:
@@ -290,3 +308,66 @@ def test_follow_up_send_state_splits_unsent_by_confirm(
     )
 
     assert follow_up_send_state(dispatch) == expected
+
+
+_RESULT_KEY = "3f2a9c1e-7b4d-4e21-9a0f-5c6d7e8f9a0b"
+
+
+def _preview_dispatch(mocker: MockerFixture, center_id: int = 7) -> Mock:
+    checkup_result = mocker.Mock(spec=CheckupResult, center_id=center_id, result_key=_RESULT_KEY)
+    dispatch: Mock = mocker.Mock(spec=CheckupResultDispatch, checkup_result=checkup_result)
+    return dispatch
+
+
+@pytest.mark.parametrize(
+    ("account", "user_type", "accessible_center_ids"),
+    [(_ADMIN, "ADMIN", None), (_HOSPITAL_USER, "HOSPITAL", [7])],
+    ids=["admin", "hospital"],
+)
+async def test_issue_preview_token_returns_token_and_result_key(
+    service: FollowUpReportService,
+    repository: AsyncMock,
+    center_service: AsyncMock,
+    preview_token_issuer: Mock,
+    mocker: MockerFixture,
+    account: CurrentAccount,
+    user_type: str,
+    accessible_center_ids: list[int] | None,
+) -> None:
+    repository.find_dispatch.return_value = _preview_dispatch(mocker)
+    center_service.find_accessible_center_ids.return_value = accessible_center_ids
+
+    response = await service.issue_preview_token(10, account)
+
+    assert response == PreviewTokenResponse(token="preview-token", examinee_id=_RESULT_KEY)
+    repository.find_dispatch.assert_awaited_once_with(10)
+    # 토큰은 부른 계정으로 만든다
+    preview_token_issuer.issue.assert_called_once_with(account.user_key, user_type)
+
+
+async def test_issue_preview_token_unknown_result_returns_404(
+    service: FollowUpReportService, repository: AsyncMock, preview_token_issuer: Mock
+) -> None:
+    repository.find_dispatch.return_value = None
+
+    with pytest.raises(CheckupResultNotFoundError):
+        await service.issue_preview_token(10, _ADMIN)
+
+    preview_token_issuer.issue.assert_not_called()
+
+
+async def test_issue_preview_token_other_center_returns_403(
+    service: FollowUpReportService,
+    repository: AsyncMock,
+    center_service: AsyncMock,
+    preview_token_issuer: Mock,
+    mocker: MockerFixture,
+) -> None:
+    repository.find_dispatch.return_value = _preview_dispatch(mocker, center_id=8)
+    center_service.find_accessible_center_ids.return_value = [7]
+
+    with pytest.raises(CheckupResultAccessDeniedError):
+        await service.issue_preview_token(10, _HOSPITAL_USER)
+
+    center_service.find_accessible_center_ids.assert_awaited_once_with(_HOSPITAL_USER)
+    preview_token_issuer.issue.assert_not_called()

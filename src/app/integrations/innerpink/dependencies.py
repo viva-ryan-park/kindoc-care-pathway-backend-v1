@@ -4,6 +4,7 @@ from fastapi import Depends
 
 from app.core.config import Settings, get_settings
 from app.integrations.innerpink.client import InnerpinkClient
+from app.integrations.innerpink.preview_tokens import PreviewTokenIssuer
 
 
 def get_innerpink_client(settings: Annotated[Settings, Depends(get_settings)]) -> InnerpinkClient:
@@ -13,4 +14,13 @@ def get_innerpink_client(settings: Annotated[Settings, Depends(get_settings)]) -
         connect_timeout_seconds=settings.innerpink_connect_timeout_seconds,
         read_timeout_seconds=settings.innerpink_read_timeout_seconds,
         retry_count=settings.innerpink_retry_count,
+    )
+
+
+def get_preview_token_issuer(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> PreviewTokenIssuer:
+    return PreviewTokenIssuer(
+        private_key_pem=settings.innerpink_preview_jwt_private_key.get_secret_value(),
+        expires_in_seconds=settings.innerpink_preview_token_seconds,
     )

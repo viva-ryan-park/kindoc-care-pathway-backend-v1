@@ -11,6 +11,7 @@ from pydantic import SecretStr
 
 from app.core.config import Settings
 from app.core.logging import configure_logging
+from tests.rsa_test_keys import TEST_PREVIEW_PRIVATE_KEY
 
 _DATABASE_URL = "mysql://unit:unit@127.0.0.1:1/unit"
 _JWT_SECRET = (
@@ -32,6 +33,7 @@ def _settings(*, log_json: bool) -> Settings:
         ai_user_key_secret=SecretStr(
             "unit-test-only-ai-user-key-secret-" + "0" * 40
         ),  # pragma: allowlist secret
+        innerpink_preview_jwt_private_key=SecretStr(TEST_PREVIEW_PRIVATE_KEY),
         log_json=log_json,
         log_level="INFO",
     )

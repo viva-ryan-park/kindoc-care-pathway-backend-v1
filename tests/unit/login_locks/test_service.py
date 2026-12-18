@@ -13,6 +13,7 @@ from app.enums.login_locks import LoginLockScope
 from app.login_locks.repository import LoginLockRepository
 from app.login_locks.schemas import LoginFailureCreateData, LoginLockCreateData, LoginLockState
 from app.login_locks.service import LoginLockService
+from tests.rsa_test_keys import TEST_PREVIEW_PRIVATE_KEY
 
 
 @pytest.fixture
@@ -36,6 +37,7 @@ def _settings(**overrides: int) -> Settings:
         ai_user_key_secret=SecretStr(
             "unit-test-only-ai-user-key-secret-" + "0" * 40
         ),  # pragma: allowlist secret
+        innerpink_preview_jwt_private_key=SecretStr(TEST_PREVIEW_PRIVATE_KEY),
         login_lock_ip_fail_limit=5,
         login_lock_ip_window_seconds=600,
         login_lock_ip_lock_seconds=600,

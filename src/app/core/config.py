@@ -6,12 +6,15 @@ from typing import Literal, Self
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.lib.rsa_keys import normalize_pem, validate_rsa_private_key
+
 type Environment = Literal["local", "dev", "qa", "prod", "test"]
 type LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # 설정 오류에 입력 값을 싣지 않는다. 싣으면 시작 오류 로그에 키·비밀번호가 찍힌다.
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     app_name: str = "kindoc-care-pathway-backend"
     api_version: str = "KindocCarePathwayApi/1"
@@ -71,6 +74,28 @@ class Settings(BaseSettings):
     innerpink_retry_count: int = Field(default=2, ge=0)
     # 소견생성중·등록완료가 이만큼 지나면 종합소견 재생성을 허용한다 (2026-12-18 결정, 10분).
     ai_regenerate_wait_seconds: int = Field(default=600, ge=1)
+    # 추적관찰 보고서 미리보기(이너핑크 결과 페이지) 토큰을 서명하는 RSA 개인 키 (2026-12-18 결정).
+    # 이너핑크는 짝이 되는 공개 키로 확인한다. 기본값을 두지 않는다. 값이 빠지거나 RSA 개인 키가
+    # 아니면 앱이 시작할 때 실패한다 (기존과 다름: 기존은 발급할 때 500).
+    innerpink_preview_jwt_private_key: SecretStr
+    # 미리보기 토큰 유효 시간(초). 웹이 미리보기를 열 때마다 새로 받는다 (기존과 같음, 10초).
+    innerpink_preview_token_seconds: int = Field(default=10, ge=1)
+
+    @model_validator(mode="after")
+    def _load_preview_private_key(self) -> Self:
+        """미리보기 개인 키를 PEM 으로 바꿔 두고 RSA 개인 키인지 본다.
+
+        기존과 같은 세 형식(PEM, `\\n` 으로 적은 PEM, base64)을 받는다.
+        """
+        pem = normalize_pem(self.innerpink_preview_jwt_private_key.get_secret_value())
+        try:
+            validate_rsa_private_key(pem)
+        except ValueError:
+            raise ValueError(
+                "INNERPINK_PREVIEW_JWT_PRIVATE_KEY 가 RSA 개인 키 PEM 이 아니다"
+            ) from None
+        self.innerpink_preview_jwt_private_key = SecretStr(pem)
+        return self
 
     @model_validator(mode="after")
     def _require_https_outside_local(self) -> Self:

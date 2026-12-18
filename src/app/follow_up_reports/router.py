@@ -10,6 +10,7 @@ from app.follow_up_reports.schemas import (
     FollowUpReportListQuery,
     FollowUpReportListResponse,
     FollowUpStateLogItem,
+    PreviewTokenResponse,
     SendReservationRequest,
     SendReservationResponse,
     SendStateResponse,
@@ -114,3 +115,29 @@ async def cancel_follow_up_send(
     - 409 FOLLOW_UP_SEND_NOT_RESERVED: 발송예약이 아님
     """
     return ok(await service.cancel_send(checkup_result_id, current_account))
+
+
+# 미리보기는 검진 결과 하나에 묶는다 (2026-12-18 결정). 주소는 검진 결과 아래에 둔다.
+preview_token_router = APIRouter(prefix="/checkup-results", tags=["추적관찰 보고서"])
+
+
+@preview_token_router.post(
+    "/{checkupResultId}/preview-token",
+    response_model=ApiResponse[PreviewTokenResponse],
+    status_code=status.HTTP_200_OK,
+    summary="추적관찰 보고서 미리보기 토큰 발급",
+)
+async def issue_preview_token(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId", description="검진 결과 번호")],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[FollowUpReportService, Depends(get_follow_up_report_service)],
+) -> ApiResponse[PreviewTokenResponse]:
+    """이너핑크 결과 페이지를 미리보기로 열 때 주소에 싣는 토큰과 검진 결과 키. 본문은 없다.
+
+    토큰은 부른 계정으로 만들고 10초 뒤 만료된다. 웹은 미리보기를 열 때마다 새로 받아
+    `{미리보기 주소}/{examineeId}?at={token}&au={계정 userKey}` 를 만든다.
+
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
+    """
+    return ok(await service.issue_preview_token(checkup_result_id, current_account))

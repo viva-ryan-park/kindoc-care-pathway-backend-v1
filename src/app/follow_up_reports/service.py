@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
+from loguru import logger
 from tortoise.transactions import in_transaction
 
 from app.access_logs.schemas import AccessEntry
@@ -31,10 +32,12 @@ from app.follow_up_reports.schemas import (
     FollowUpReportListResponse,
     FollowUpStateLogChanger,
     FollowUpStateLogItem,
+    PreviewTokenResponse,
     SendReservationRequest,
     SendReservationResponse,
     SendStateResponse,
 )
+from app.integrations.innerpink.preview_tokens import PreviewTokenIssuer, PreviewUserType
 from app.lib.timezones import KST, kst_day_range, to_kst
 
 # 목록 기간을 주지 않았을 때 (기존과 같음)
@@ -49,10 +52,12 @@ class FollowUpReportService:
         repository: FollowUpReportRepository,
         center_service: CheckupCenterService,
         access_log_service: AccessLogService,
+        preview_token_issuer: PreviewTokenIssuer,
     ) -> None:
         self.repository = repository
         self.center_service = center_service
         self.access_log_service = access_log_service
+        self.preview_token_issuer = preview_token_issuer
 
     async def list_follow_up_reports(
         self, query: FollowUpReportListQuery, account: CurrentAccount, client: ClientInfo
@@ -172,6 +177,25 @@ class FollowUpReportService:
             await self.repository.cancel_send(dispatch.id, account.id)
         return SendStateResponse(id=checkup_result_id, send_state=FollowUpSendState.CANCEL)
 
+    async def issue_preview_token(
+        self, checkup_result_id: int, account: CurrentAccount
+    ) -> PreviewTokenResponse:
+        """추적관찰 보고서 미리보기 토큰과 검진 결과 키 (2026-12-18 결정).
+
+        토큰은 부른 계정으로 만든다 (기존은 본문 uid 를 받아 다르면 경고만 남김).
+
+        - 없는 결과: CheckupResultNotFoundError (404)
+        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
+        """
+        dispatch = await self.repository.find_dispatch(checkup_result_id)
+        dispatch, _ = await self._check_access(dispatch, account)
+        token = self.preview_token_issuer.issue(account.user_key, _preview_user_type(account))
+        # 토큰·키 값은 남기지 않는다. 번호만
+        logger.info(
+            "preview_token_issued", checkup_result_id=checkup_result_id, account_id=account.id
+        )
+        return PreviewTokenResponse(token=token, examinee_id=dispatch.checkup_result.result_key)
+
     async def _check_access(
         self, dispatch: CheckupResultDispatch | None, account: CurrentAccount
     ) -> tuple[CheckupResultDispatch, list[int] | None]:
@@ -188,6 +212,11 @@ class FollowUpReportService:
         ):
             raise CheckupResultAccessDeniedError()
         return dispatch, accessible_center_ids
+
+
+def _preview_user_type(account: CurrentAccount) -> PreviewUserType:
+    """미리보기 토큰의 계정 유형. 관리자 ADMIN, 병원 담당자 HOSPITAL (기존과 같은 값)."""
+    return "ADMIN" if account.account_role == AccountRole.ADMIN else "HOSPITAL"
 
 
 def follow_up_send_state(dispatch: CheckupResultDispatch) -> FollowUpSendState:
