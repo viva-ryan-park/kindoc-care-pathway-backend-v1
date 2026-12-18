@@ -4,7 +4,7 @@ from typing import NoReturn
 
 from tortoise.transactions import in_transaction
 
-from app.accounts.schemas import LoginCheckOutcome, PasswordChangeOutcome
+from app.accounts.schemas import LoginCheckOutcome, PasswordChangeOutcome, SessionAccount
 from app.accounts.service import AccountService
 from app.audit_logs.schemas import ANONYMOUS_ACTOR, AuditEntry, account_actor
 from app.audit_logs.service import AuditLogService
@@ -44,6 +44,7 @@ from app.enums.audit_logs import AuditAction, AuditReason, AuditTargetType
 from app.enums.login_locks import LoginLockScope
 from app.lib.tokens import (
     InvalidTokenError,
+    RefreshTokenClaims,
     TokenExpiredError,
     decode_access_token,
     decode_refresh_token,
@@ -153,44 +154,10 @@ class AuthService:
 
         유효 시간은 갱신용 설정값(refreshed_*_seconds)을 쓴다.
 
-        리프레시 토큰을 먼저 확인하고 그다음 사용 여부를 본다.
-        맞는 토큰을 가진 사람에게만 계정 상태를 알린다.
-
-        실패는 감사 기록을 남긴 뒤 오류를 낸다. 성공은 남기지 않는다.
+        확인은 _verify_refresh_token. 실패는 감사 기록을 남긴 뒤 오류를 낸다. 성공은 남기지 않는다.
         """
-        if not refresh_token:
-            await self._fail_refresh(AuditReason.SESSION_EXPIRED, client, None)
-            raise SessionExpiredError()
+        account, _claims, current_hash = await self._verify_refresh_token(refresh_token, client)
         secret = self.settings.jwt_secret.get_secret_value()
-        try:
-            claims = decode_refresh_token(refresh_token, secret)
-        except TokenExpiredError as error:
-            await self._fail_refresh(AuditReason.SESSION_EXPIRED, client, None)
-            raise SessionExpiredError() from error
-        except InvalidTokenError as error:
-            await self._fail_refresh(AuditReason.INVALID_SESSION, client, None)
-            raise SessionTokenInvalidError() from error
-
-        account = await self.account_service.get_session_account(
-            claims.user_key, inactive_days=self.settings.account_inactive_days
-        )
-        if account is None:
-            await self._fail_refresh(AuditReason.INVALID_SESSION, client, None)
-            raise SessionTokenInvalidError()
-        if not account.refresh_token_hash:
-            # 로그아웃해서 비었다.
-            await self._fail_refresh(AuditReason.SESSION_EXPIRED, client, account.id)
-            raise SessionExpiredError()
-        current_hash = hash_token(refresh_token)
-        if account.refresh_token_hash != current_hash:
-            await self._fail_refresh(AuditReason.SESSION_REPLACED, client, account.id)
-            raise SessionReplacedError()
-        if not account.is_active:
-            await self._fail_refresh(AuditReason.ACCOUNT_STOPPED, client, account.id)
-            raise RefreshAccountStoppedError()
-        if account.is_inactive:
-            await self._fail_refresh(AuditReason.ACCOUNT_INACTIVE, client, account.id)
-            raise RefreshAccountInactiveError()
 
         # 토큰의 만료 시각(exp)은 초 단위라, 응답에 주는 시각과 맞도록 초 아래를 버린다.
         refreshed_at = datetime.now(UTC).replace(microsecond=0)
@@ -232,6 +199,70 @@ class AuthService:
             refresh_token=new_refresh_token,
             refresh_cookie_max_age=self.settings.refreshed_refresh_token_seconds,
         )
+
+    async def restore(self, refresh_token: str | None, client: ClientInfo) -> TokenRefreshResponse:
+        """새로고침한 화면에 쿠키의 리프레시 토큰으로 새 액세스 토큰을 준다 (2026-12-18 결정).
+
+        로그인을 늘리지 않는다. 새 액세스 토큰은 지금 리프레시 토큰과 같은 시각에 끝나고,
+        리프레시 토큰은 바꾸지 않는다.
+        바꾸면 다른 탭의 액세스 토큰이 거절되어 그 탭이 갱신을 부른다.
+
+        확인 순서·실패 응답·감사 기록은 refresh 와 같다. 성공은 남기지 않는다.
+        """
+        account, claims, current_hash = await self._verify_refresh_token(refresh_token, client)
+        access_token = encode_access_token(
+            user_key=account.user_key,
+            refresh_token_hash=current_hash,
+            expires_at=claims.expires_at,
+            secret=self.settings.jwt_secret.get_secret_value(),
+        )
+        return TokenRefreshResponse(
+            access_token=access_token,
+            access_token_expires_at=claims.expires_at,
+            refresh_token_expires_at=claims.expires_at,
+        )
+
+    async def _verify_refresh_token(
+        self, refresh_token: str | None, client: ClientInfo
+    ) -> tuple[SessionAccount, RefreshTokenClaims, str]:
+        """리프레시 토큰 → 계정 → 저장된 해시 → 계정 상태 순서로 본다. 실패는 감사 기록 후 오류.
+
+        맞는 토큰을 가진 사람에게만 계정 상태를 알린다. 돌려주는 값은 (계정, 토큰 내용, 토큰 해시).
+        """
+        if not refresh_token:
+            await self._fail_refresh(AuditReason.SESSION_EXPIRED, client, None)
+            raise SessionExpiredError()
+        secret = self.settings.jwt_secret.get_secret_value()
+        try:
+            claims = decode_refresh_token(refresh_token, secret)
+        except TokenExpiredError as error:
+            await self._fail_refresh(AuditReason.SESSION_EXPIRED, client, None)
+            raise SessionExpiredError() from error
+        except InvalidTokenError as error:
+            await self._fail_refresh(AuditReason.INVALID_SESSION, client, None)
+            raise SessionTokenInvalidError() from error
+
+        account = await self.account_service.get_session_account(
+            claims.user_key, inactive_days=self.settings.account_inactive_days
+        )
+        if account is None:
+            await self._fail_refresh(AuditReason.INVALID_SESSION, client, None)
+            raise SessionTokenInvalidError()
+        if not account.refresh_token_hash:
+            # 로그아웃해서 비었다.
+            await self._fail_refresh(AuditReason.SESSION_EXPIRED, client, account.id)
+            raise SessionExpiredError()
+        current_hash = hash_token(refresh_token)
+        if account.refresh_token_hash != current_hash:
+            await self._fail_refresh(AuditReason.SESSION_REPLACED, client, account.id)
+            raise SessionReplacedError()
+        if not account.is_active:
+            await self._fail_refresh(AuditReason.ACCOUNT_STOPPED, client, account.id)
+            raise RefreshAccountStoppedError()
+        if account.is_inactive:
+            await self._fail_refresh(AuditReason.ACCOUNT_INACTIVE, client, account.id)
+            raise RefreshAccountInactiveError()
+        return account, claims, current_hash
 
     async def authenticate(self, access_token: str | None, client: ClientInfo) -> CurrentAccount:
         """액세스 토큰으로 로그인한 계정을 찾고 마지막 접속 정보를 남긴다.

@@ -1219,3 +1219,96 @@ def test_ensure_account_manager_without_permission_raises_manager_required(
 
 def test_ensure_account_manager_with_permission_passes(service: AuthService) -> None:
     service.ensure_account_manager(_admin(is_account_manager=True))
+
+
+async def test_restore_valid_token_issues_access_token_ending_with_refresh_token(
+    service: AuthService, account_service: AsyncMock, audit_service: AsyncMock
+) -> None:
+    current = _refresh_token(expires_in=timedelta(minutes=10))
+    _with_session_account(account_service, hash_token(current))
+
+    response = await service.restore(current, _CLIENT)
+
+    # 로그인을 늘리지 않는다: 새 액세스 토큰도 지금 리프레시 토큰과 같은 시각에 끝난다.
+    refresh = decode_refresh_token(current, _JWT_SECRET)
+    access = decode_access_token(response.access_token, _JWT_SECRET)
+    assert access.expires_at == refresh.expires_at
+    assert response.access_token_expires_at == refresh.expires_at
+    assert response.refresh_token_expires_at == refresh.expires_at
+    # 리프레시 토큰은 바꾸지 않으므로 지금 토큰의 해시를 담는다.
+    assert access.refresh_token_hash == hash_token(current)
+    account_service.get_session_account.assert_awaited_once_with(_USER_KEY, inactive_days=90)
+    account_service.replace_refresh_token.assert_not_awaited()
+    account_service.record_login.assert_not_awaited()
+    audit_service.record.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("refresh_token", "reason", "error"),
+    [
+        (None, AuditReason.SESSION_EXPIRED, SessionExpiredError),
+        (
+            _refresh_token(expires_in=timedelta(seconds=-1)),
+            AuditReason.SESSION_EXPIRED,
+            SessionExpiredError,
+        ),
+        ("not-a-jwt", AuditReason.INVALID_SESSION, SessionTokenInvalidError),
+    ],
+)
+async def test_restore_unreadable_token_raises_and_records_without_target(
+    service: AuthService,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+    refresh_token: str | None,
+    reason: AuditReason,
+    error: type[Exception],
+) -> None:
+    with pytest.raises(error):
+        await service.restore(refresh_token, _CLIENT)
+
+    account_service.get_session_account.assert_not_awaited()
+    audit_service.record.assert_awaited_once_with(_refresh_failure_entry(reason, None))
+
+
+async def test_restore_unknown_account_raises_invalid_token(
+    service: AuthService, account_service: AsyncMock, audit_service: AsyncMock
+) -> None:
+    account_service.get_session_account.return_value = None
+
+    with pytest.raises(SessionTokenInvalidError):
+        await service.restore(_refresh_token(), _CLIENT)
+
+    audit_service.record.assert_awaited_once_with(
+        _refresh_failure_entry(AuditReason.INVALID_SESSION, None)
+    )
+
+
+@pytest.mark.parametrize(
+    ("stored", "is_active", "is_inactive", "reason", "error"),
+    [
+        ("", True, False, AuditReason.SESSION_EXPIRED, SessionExpiredError),
+        ("other", True, False, AuditReason.SESSION_REPLACED, SessionReplacedError),
+        ("current", False, False, AuditReason.ACCOUNT_STOPPED, RefreshAccountStoppedError),
+        ("current", True, True, AuditReason.ACCOUNT_INACTIVE, RefreshAccountInactiveError),
+    ],
+)
+async def test_restore_known_account_failure_raises_and_records_reason_with_target(
+    service: AuthService,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+    stored: str,
+    is_active: bool,
+    is_inactive: bool,
+    reason: AuditReason,
+    error: type[Exception],
+) -> None:
+    current = _refresh_token()
+    stored_hash = {"": "", "other": "a" * 64, "current": hash_token(current)}[stored]
+    _with_session_account(
+        account_service, stored_hash, is_active=is_active, is_inactive=is_inactive
+    )
+
+    with pytest.raises(error):
+        await service.restore(current, _CLIENT)
+
+    audit_service.record.assert_awaited_once_with(_refresh_failure_entry(reason, "5"))

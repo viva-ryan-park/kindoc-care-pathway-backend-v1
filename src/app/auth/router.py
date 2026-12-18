@@ -86,6 +86,28 @@ async def refresh(
 
 
 @router.post(
+    "/restore",
+    response_model=ApiResponse[TokenRefreshResponse],
+    status_code=status.HTTP_200_OK,
+    summary="로그인 되살리기",
+)
+async def restore(
+    service: Annotated[AuthService, Depends(get_auth_service)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    refresh_token: Annotated[str | None, Cookie(alias=REFRESH_COOKIE_NAME)] = None,
+) -> ApiResponse[TokenRefreshResponse]:
+    """새로고침한 화면이 본문 없이 부른다. 쿠키의 리프레시 토큰으로 새 액세스 토큰만 준다.
+
+    로그인을 늘리지 않는다. 새 액세스 토큰은 지금 리프레시 토큰과 같은 시각에 끝나고
+    리프레시 토큰 쿠키는 그대로다. 늘리려면 POST /auth/refresh ([로그인 연장]).
+
+    실패 응답은 POST /auth/refresh 와 같다.
+    SESSION_REPLACED 를 뺀 실패 응답은 리프레시 토큰 쿠키를 지운다.
+    """
+    return ok(await service.restore(refresh_token, client))
+
+
+@router.post(
     "/logout",
     response_model=ApiResponse[None],
     status_code=status.HTTP_200_OK,

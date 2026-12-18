@@ -388,3 +388,99 @@ async def test_delete_refresh_cookie_keeps_session_and_saves_no_log(client: Asyn
     saved = await Account.get(id=account.id)
     assert saved.refresh_token_hash == hash_token(current)
     assert await AuditLog.all().count() == log_count
+
+
+_RESTORE_URL = "/api/v1/auth/restore"
+
+
+async def _restore(client: AsyncClient, refresh_token: str | None) -> Response:
+    headers = {"Cookie": f"{REFRESH_COOKIE_NAME}={refresh_token}"} if refresh_token else {}
+    return await client.post(_RESTORE_URL, headers=headers)
+
+
+async def test_restore_valid_cookie_returns_access_token_without_extending(
+    client: AsyncClient,
+) -> None:
+    account = await create_account(email="kim@kindoc.care")
+    login = await client.post(_LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD})
+    current = SimpleCookie(login.headers["set-cookie"])[REFRESH_COOKIE_NAME].value
+    logged_in = await Account.get(id=account.id)
+
+    response = await _restore(client, current)
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert set(data) == {"accessToken", "accessTokenExpiresAt", "refreshTokenExpiresAt"}
+    # 끝나는 시각은 로그인 때 그대로다.
+    assert data["refreshTokenExpiresAt"] == login.json()["data"]["refreshTokenExpiresAt"]
+    assert data["accessTokenExpiresAt"] == data["refreshTokenExpiresAt"]
+    # 리프레시 토큰 쿠키는 그대로 둔다.
+    assert "set-cookie" not in response.headers
+    saved = await Account.get(id=account.id)
+    assert saved.refresh_token_hash == hash_token(current)
+    assert saved.refresh_token_expires_at == logged_in.refresh_token_expires_at
+    assert saved.last_visit_at == logged_in.last_visit_at
+    # 새 액세스 토큰으로 로그아웃할 수 있다 = 로그인 API 를 부를 수 있다.
+    assert (await _logout(client, data["accessToken"])).status_code == 200
+
+
+async def test_restore_then_refresh_still_works(client: AsyncClient) -> None:
+    await create_account(email="kim@kindoc.care")
+    current = await _login(client)
+    await _restore(client, current)
+
+    response = await _refresh(client, current)
+
+    assert response.status_code == 200
+
+
+async def test_restore_after_refresh_with_old_cookie_returns_401_session_replaced(
+    client: AsyncClient,
+) -> None:
+    await create_account(email="kim@kindoc.care")
+    current = await _login(client)
+    await _refresh(client, current)
+
+    response = await _restore(client, current)
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "SESSION_REPLACED"
+    assert "set-cookie" not in response.headers
+
+
+async def test_restore_no_cookie_returns_401_session_expired_and_clears_cookie(
+    client: AsyncClient,
+) -> None:
+    response = await _restore(client, None)
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "SESSION_EXPIRED"
+    _assert_refresh_cookie_cleared(response)
+
+
+async def test_restore_after_logout_returns_401_session_expired(client: AsyncClient) -> None:
+    await create_account(email="kim@kindoc.care")
+    access_token, current = await _login_with_access_token(client)
+    await _logout(client, access_token)
+
+    response = await _restore(client, current)
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "SESSION_EXPIRED"
+    _assert_refresh_cookie_cleared(response)
+
+
+async def test_restore_stopped_account_returns_403_and_records_failure(
+    client: AsyncClient,
+) -> None:
+    account = await create_account(email="kim@kindoc.care")
+    current = await _login(client)
+    await Account.filter(id=account.id).update(is_active=False)
+
+    response = await _restore(client, current)
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ACCOUNT_STOPPED"
+    _assert_refresh_cookie_cleared(response)
+    log = await AuditLog.filter(action="REFRESH_FAILED").get()
+    assert (log.reason, log.target_id) == ("ACCOUNT_STOPPED", str(account.id))
