@@ -2,6 +2,8 @@ from typing import Annotated
 
 from fastapi import Depends
 
+from app.ai_summaries.dependencies import get_ai_summary_service
+from app.ai_summaries.service import AiSummaryService
 from app.audit_logs.dependencies import get_audit_log_service
 from app.audit_logs.service import AuditLogService
 from app.checkup_centers.dependencies import get_checkup_center_service
@@ -21,5 +23,8 @@ def get_checkup_result_service(
     audit_service: Annotated[AuditLogService, Depends(get_audit_log_service)],
     center_service: Annotated[CheckupCenterService, Depends(get_checkup_center_service)],
     value_service: Annotated[CheckupResultValueService, Depends(get_checkup_result_value_service)],
+    ai_summary_service: Annotated[AiSummaryService, Depends(get_ai_summary_service)],
 ) -> CheckupResultService:
-    return CheckupResultService(repository, audit_service, center_service, value_service)
+    return CheckupResultService(
+        repository, audit_service, center_service, value_service, ai_summary_service
+    )

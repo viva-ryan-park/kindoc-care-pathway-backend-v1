@@ -9,6 +9,8 @@ from uuid import UUID
 import pytest
 from pytest_mock import MockerFixture
 
+from app.ai_summaries.schemas import AiSummaryRequestData
+from app.ai_summaries.service import AiSummaryService
 from app.audit_logs.schemas import AuditEntry, account_actor
 from app.audit_logs.service import AuditLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
@@ -99,15 +101,25 @@ def _no_transaction(mocker: MockerFixture) -> None:
 
 
 @pytest.fixture
+def ai_summary_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(AiSummaryService, instance=True)
+    mock.request_summary.return_value = SummaryState.AI_SUMMARY_PROCESSING
+    return mock
+
+
+@pytest.fixture
 def service(
     repository: AsyncMock,
     value_repository: AsyncMock,
     audit_service: AsyncMock,
     center_service: AsyncMock,
+    ai_summary_service: AsyncMock,
 ) -> CheckupResultService:
     # 결과 값 검사는 실제 서비스로 돌려 저장할 값까지 본다. 조회만 mock 이다.
     value_service = CheckupResultValueService(value_repository)
-    return CheckupResultService(repository, audit_service, center_service, value_service)
+    return CheckupResultService(
+        repository, audit_service, center_service, value_service, ai_summary_service
+    )
 
 
 def _request(**fields: Any) -> CheckupResultCreateRequest:
@@ -190,6 +202,7 @@ async def test_create_checkup_result_saves_result_details_dispatch_and_audit(
     value_repository: AsyncMock,
     audit_service: AsyncMock,
     center_service: AsyncMock,
+    ai_summary_service: AsyncMock,
     mocker: MockerFixture,
 ) -> None:
     value_repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
@@ -199,7 +212,13 @@ async def test_create_checkup_result_saves_result_details_dispatch_and_audit(
 
     response = await service.create_checkup_result(_request(), _HOSPITAL_USER, _CLIENT)
 
-    assert response == CheckupResultCreateResponse(id=10, summary_state=SummaryState.REGISTERED)
+    # 저장한 뒤 큐 등록을 보내고, 바뀐 종합소견 상태를 돌려준다
+    assert response == CheckupResultCreateResponse(
+        id=10, summary_state=SummaryState.AI_SUMMARY_PROCESSING
+    )
+    ai_summary_service.request_summary.assert_awaited_once_with(
+        AiSummaryRequestData(checkup_result_id=10, is_update=False)
+    )
     center_service.get_center_id_by_code.assert_awaited_once_with("H00007")
     center_service.ensure_center_operating.assert_awaited_once_with(7)
     value_repository.find_small_checkups_by_codes.assert_awaited_once_with(["CH131"])

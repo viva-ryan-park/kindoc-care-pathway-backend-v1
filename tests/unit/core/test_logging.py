@@ -29,6 +29,9 @@ def _settings(*, log_json: bool) -> Settings:
         ai_callback_api_key=SecretStr(
             "unit-test-only-ai-callback-key-" + "0" * 40
         ),  # pragma: allowlist secret
+        ai_user_key_secret=SecretStr(
+            "unit-test-only-ai-user-key-secret-" + "0" * 40
+        ),  # pragma: allowlist secret
         log_json=log_json,
         log_level="INFO",
     )

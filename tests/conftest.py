@@ -27,6 +27,9 @@ TEST_INNERPINK_API_KEY = "integration-test-only-innerpink-key"  # pragma: allowl
 TEST_AI_CALLBACK_API_KEY = (
     "integration-test-only-ai-callback-key-0123456789-0123456789abcdef"  # pragma: allowlist secret
 )
+TEST_AI_USER_KEY_SECRET = (
+    "integration-test-only-ai-user-key-secret-0123456789-0123456789abc"  # pragma: allowlist secret
+)
 _MYSQL_PORT = 3306
 
 
@@ -49,6 +52,7 @@ async def app(database_url: str) -> AsyncIterator[FastAPI]:
     os.environ["INNERPINK_BASE_URL"] = "http://innerpink.invalid"
     os.environ["INNERPINK_API_KEY"] = TEST_INNERPINK_API_KEY
     os.environ["AI_CALLBACK_API_KEY"] = TEST_AI_CALLBACK_API_KEY
+    os.environ["AI_USER_KEY_SECRET"] = TEST_AI_USER_KEY_SECRET
     # 로컬 .env 는 Secure 를 끄므로, 운영과 같은 값으로 고정한다.
     os.environ["REFRESH_COOKIE_SECURE"] = "true"
     get_settings.cache_clear()

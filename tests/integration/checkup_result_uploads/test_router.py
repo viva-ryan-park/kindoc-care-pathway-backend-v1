@@ -28,6 +28,7 @@ from app.enums.checkup_results import CheckupType, SummaryKind, SummaryState
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.factories.checkup_items import create_small_checkup
+from tests.integration.conftest import FakeInnerpink
 
 _TEMPLATE_URL = "/api/v1/checkup-results/bulk-template"
 _UPLOAD_URL = "/api/v1/checkup-results/bulk"
@@ -188,7 +189,9 @@ async def _single_create(
     return checkup_result_id
 
 
-async def test_upload_bulk_creates_rows_and_records_audit(client: AsyncClient) -> None:
+async def test_upload_bulk_creates_rows_and_records_audit(
+    client: AsyncClient, innerpink: FakeInnerpink
+) -> None:
     admin = await create_account(account_role=AccountRole.ADMIN)
     headers = await _headers(client, admin)
     center = await create_checkup_center(code="H00007")
@@ -220,8 +223,12 @@ async def test_upload_bulk_creates_rows_and_records_audit(client: AsyncClient) -
     assert [(item.summary, item.status, item.account_id) for item in summaries] == [
         ("이상 소견 없음", SummaryKind.HUMAN_PRIMARY, admin.id)
     ]
-    [(state_type, state, _)] = await _state_logs(dispatch.id)
-    assert (state_type, state) == ("SUMMARY", "REGISTERED")
+    # 응답한 뒤 백그라운드에서 한 건씩 큐 등록을 보낸다
+    assert [state for _, state, _ in await _state_logs(dispatch.id)] == [
+        "REGISTERED",
+        "AI_SUMMARY_PROCESSING",
+    ]
+    assert innerpink.paths() == ["/queue/enqueue", "/queue/enqueue"]
     logs = await AuditLog.filter(action=AuditAction.CHECKUP_RESULT_CREATED).order_by("id")
     assert [log.target_id for log in logs] == [str(result.id) for result in results]
     assert logs[0].after_value is not None
@@ -229,7 +236,7 @@ async def test_upload_bulk_creates_rows_and_records_audit(client: AsyncClient) -
 
 
 async def test_upload_bulk_existing_result_overwrites_values_and_state(
-    client: AsyncClient,
+    client: AsyncClient, innerpink: FakeInnerpink
 ) -> None:
     first_admin = await create_account(account_role=AccountRole.ADMIN)
     center = await create_checkup_center(code="H00007")
@@ -253,7 +260,9 @@ async def test_upload_bulk_existing_result_overwrites_values_and_state(
     details = await CheckupResultDetail.filter(checkup_result_id=checkup_result_id)
     assert [detail.value for detail in details] == ["70"]
     dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
-    assert dispatch.summary_state == SummaryState.REGISTERED
+    # 덮어쓴 결과는 큐 재등록을 보낸다
+    assert dispatch.summary_state == SummaryState.AI_SUMMARY_PROCESSING
+    assert innerpink.paths()[-1] == "/queue/re-enqueue"
     assert dispatch.account_id == uploader.id
     assert dispatch.summary_edited_at is not None
     assert dispatch.summary_edited_at > _OLD_EDITED_AT
@@ -261,7 +270,9 @@ async def test_upload_bulk_existing_result_overwrites_values_and_state(
     assert [(item.summary, item.account_id) for item in summaries] == [("새 소견", uploader.id)]
     assert await _state_logs(dispatch.id) == [
         ("SUMMARY", "REGISTERED", first_admin.id),
+        ("SUMMARY", "AI_SUMMARY_PROCESSING", None),
         ("SUMMARY", "REGISTERED", uploader.id),
+        ("SUMMARY", "AI_SUMMARY_PROCESSING", None),
     ]
     log = await AuditLog.get(action=AuditAction.CHECKUP_RESULT_UPDATED)
     assert log.target_id == str(checkup_result_id)
@@ -305,7 +316,7 @@ async def test_upload_bulk_ch673_is_saved_as_result_value(client: AsyncClient) -
 
 
 async def test_upload_bulk_confirmed_result_fails_row_and_keeps_values(
-    client: AsyncClient,
+    client: AsyncClient, innerpink: FakeInnerpink
 ) -> None:
     headers = await _admin_headers(client)
     center = await create_checkup_center(code="H00007")
@@ -328,11 +339,13 @@ async def test_upload_bulk_confirmed_result_fails_row_and_keeps_values(
     details = await CheckupResultDetail.filter(checkup_result_id=checkup_result_id)
     assert [detail.value for detail in details] == ["35"]
     dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
-    assert len(await _state_logs(dispatch.id)) == 1
+    # 등록할 때 남긴 두 줄뿐이고, 실패한 줄은 AI 서버에 보내지 않는다
+    assert len(await _state_logs(dispatch.id)) == 2
+    assert innerpink.paths() == ["/queue/enqueue"]
 
 
 async def test_upload_bulk_same_person_twice_in_file_later_row_overwrites(
-    client: AsyncClient,
+    client: AsyncClient, innerpink: FakeInnerpink
 ) -> None:
     headers = await _admin_headers(client)
     await create_checkup_center(code="H00007")
@@ -343,6 +356,30 @@ async def test_upload_bulk_same_person_twice_in_file_later_row_overwrites(
     assert [row["status"] for row in data["rows"]] == ["CREATED", "UPDATED"]
     details = await CheckupResultDetail.all()
     assert [detail.value for detail in details] == ["60"]
+    # 한 결과는 한 번만 보낸다. 처음 줄이 새 등록이라 큐 등록이고, 마지막 값이 실린다
+    assert innerpink.paths() == ["/queue/enqueue"]
+    assert innerpink.body()["checkup_details"][0]["value"] == "60"
+    dispatch = await CheckupResultDispatch.get()
+    assert dispatch.transaction_id == innerpink.body()["transaction_id"]
+
+
+async def test_upload_bulk_ai_server_failure_keeps_rows_and_sets_fail(
+    client: AsyncClient, innerpink: FakeInnerpink
+) -> None:
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_hdl()
+    innerpink.status_codes["/queue/enqueue"] = 500
+
+    data = await _upload(
+        client, headers, _xlsx(_row("H00007", 55), _row("H00007", 60, name="김철수"))
+    )
+
+    # 한 건이 실패해도 다음 건을 보낸다. 등록은 그대로 성공이다
+    assert data["successCount"] == 2
+    assert innerpink.paths() == ["/queue/enqueue", "/queue/enqueue"]
+    states = [dispatch.summary_state for dispatch in await CheckupResultDispatch.all()]
+    assert states == [SummaryState.AI_SUMMARY_FAIL, SummaryState.AI_SUMMARY_FAIL]
 
 
 async def test_upload_bulk_hospital_user_fails_only_rows_out_of_scope(

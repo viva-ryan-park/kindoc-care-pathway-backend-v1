@@ -1,8 +1,15 @@
-from collections.abc import AsyncIterator
+import json
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass, field
+from typing import Any
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from tortoise.contrib.test import truncate_all_models
+
+from app.integrations.innerpink.client import InnerpinkClient
+from app.integrations.innerpink.dependencies import get_innerpink_client
 
 
 @pytest.fixture(autouse=True)
@@ -13,3 +20,38 @@ async def _clean_database(app: FastAPI) -> AsyncIterator[None]:
     """
     yield
     await truncate_all_models()
+
+
+@dataclass
+class FakeInnerpink:
+    """AI 서버 대신 받는다. 받은 요청을 남기고, 주소별로 정한 상태 코드를 돌려준다(기본 200)."""
+
+    status_codes: dict[str, int] = field(default_factory=dict)
+    requests: list[httpx.Request] = field(default_factory=list)
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        return httpx.Response(self.status_codes.get(request.url.path, 200))
+
+    def paths(self) -> list[str]:
+        return [request.url.path for request in self.requests]
+
+    def body(self, index: int = -1) -> dict[str, Any]:
+        body: dict[str, Any] = json.loads(self.requests[index].content)
+        return body
+
+
+@pytest.fixture(autouse=True)
+def innerpink(app: FastAPI) -> Iterator[FakeInnerpink]:
+    """통합 시험은 실제 AI 서버로 보내지 않는다. 다시 보내기는 끈다(기다리지 않게)."""
+    fake = FakeInnerpink()
+    app.dependency_overrides[get_innerpink_client] = lambda: InnerpinkClient(
+        base_url="http://innerpink.invalid",
+        api_key="integration-test-only-innerpink-key",  # pragma: allowlist secret
+        connect_timeout_seconds=1,
+        read_timeout_seconds=1,
+        retry_count=0,
+        transport=httpx.MockTransport(fake.handle),
+    )
+    yield fake
+    app.dependency_overrides.pop(get_innerpink_client, None)

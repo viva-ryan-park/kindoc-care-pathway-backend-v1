@@ -35,3 +35,19 @@ class CheckupResultBulkUploadResponse(Schema):
     success_count: int = Field(description="등록하거나 덮어쓴 줄 수")
     failed_count: int = Field(description="실패한 줄 수")
     rows: list[CheckupResultBulkUploadRow] = Field(description="줄별 결과. 빈 줄은 빠진다")
+
+
+@dataclass(frozen=True)
+class BulkSavedResult:
+    """저장한 검진 결과 하나. 응답한 뒤 AI 서버에 보낼 때 쓴다."""
+
+    checkup_result_id: int
+    is_created: bool
+
+
+@dataclass(frozen=True)
+class BulkUploadResult:
+    """service → router 전달용. 응답과, 응답한 뒤 AI 서버에 보낼 검진 결과들."""
+
+    response: CheckupResultBulkUploadResponse
+    saved_results: list[BulkSavedResult]

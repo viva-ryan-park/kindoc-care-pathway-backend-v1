@@ -33,6 +33,9 @@ def _settings(**overrides: int) -> Settings:
         ai_callback_api_key=SecretStr(
             "unit-test-only-ai-callback-key-" + "0" * 40
         ),  # pragma: allowlist secret
+        ai_user_key_secret=SecretStr(
+            "unit-test-only-ai-user-key-secret-" + "0" * 40
+        ),  # pragma: allowlist secret
         login_lock_ip_fail_limit=5,
         login_lock_ip_window_seconds=600,
         login_lock_ip_lock_seconds=600,

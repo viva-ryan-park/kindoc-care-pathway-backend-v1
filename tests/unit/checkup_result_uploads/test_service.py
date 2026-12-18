@@ -10,6 +10,8 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.worksheet.worksheet import Worksheet
 from pytest_mock import MockerFixture
 
+from app.ai_summaries.schemas import AiSummaryRequestData
+from app.ai_summaries.service import AiSummaryService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_result_uploads.exceptions import (
     BulkUploadFileTooLargeError,
@@ -19,6 +21,7 @@ from app.checkup_result_uploads.exceptions import (
 )
 from app.checkup_result_uploads.repository import CheckupResultUploadRepository
 from app.checkup_result_uploads.schemas import (
+    BulkSavedResult,
     CheckupResultBulkUploadResponse,
     CheckupResultBulkUploadRow,
 )
@@ -28,6 +31,7 @@ from app.checkup_result_uploads.service import (
     SHEET_TITLE,
     CheckupResultUploadService,
 )
+from app.checkup_results.exceptions import CheckupResultLockedError
 from app.checkup_results.schemas import (
     CheckupResultSaveResult,
     CheckupResultValueData,
@@ -68,7 +72,7 @@ async def _template(*small_checkups: SmallCheckup) -> Worksheet:
     repository.find_result_input_small_checkups.return_value = list(small_checkups)
     checkup_result_service = AsyncMock(spec=CheckupResultService)
     content = await CheckupResultUploadService(
-        repository, checkup_result_service
+        repository, checkup_result_service, AsyncMock(spec=AiSummaryService)
     ).build_bulk_template()
     workbook = load_workbook(BytesIO(content))
     assert workbook.sheetnames == [SHEET_TITLE]
@@ -138,8 +142,16 @@ def checkup_result_service(mocker: MockerFixture) -> AsyncMock:
 
 
 @pytest.fixture
-def service(repository: AsyncMock, checkup_result_service: AsyncMock) -> CheckupResultUploadService:
-    return CheckupResultUploadService(repository, checkup_result_service)
+def ai_summary_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(AiSummaryService, instance=True)
+    return mock
+
+
+@pytest.fixture
+def service(
+    repository: AsyncMock, checkup_result_service: AsyncMock, ai_summary_service: AsyncMock
+) -> CheckupResultUploadService:
+    return CheckupResultUploadService(repository, checkup_result_service, ai_summary_service)
 
 
 @pytest.fixture
@@ -201,7 +213,8 @@ def _row(*results: Any, **targets: Any) -> list[Any]:
 async def _upload(
     service: CheckupResultUploadService, content: bytes, file_name: str = "결과.xlsx"
 ) -> CheckupResultBulkUploadResponse:
-    return await service.upload_bulk(file_name, content, _ACCOUNT, _CLIENT)
+    result = await service.upload_bulk(file_name, content, _ACCOUNT, _CLIENT)
+    return result.response
 
 
 def _saved_data(checkup_result_service: AsyncMock) -> WalkInCheckupResultData:
@@ -565,3 +578,54 @@ async def test_upload_bulk_too_many_rows_raises_without_saving(
 
     assert raised.value.details == [{"maxRows": MAX_DATA_ROWS}]
     checkup_result_service.save_bulk_checkup_result.assert_not_awaited()
+
+
+async def test_upload_bulk_returns_each_saved_result_once(
+    service: CheckupResultUploadService, checkup_result_service: AsyncMock
+) -> None:
+    checkup_result_service.save_bulk_checkup_result.side_effect = [
+        CheckupResultSaveResult(id=10, is_created=True),
+        CheckupResultSaveResult(id=11, is_created=False),
+        CheckupResultSaveResult(id=10, is_created=False),
+    ]
+
+    result = await service.upload_bulk(
+        "결과.xlsx",
+        _xlsx(_row("55"), _row("60", name="김철수"), _row("65")),
+        _ACCOUNT,
+        _CLIENT,
+    )
+
+    # 같은 결과는 처음 줄 기준으로 한 번만 남긴다
+    assert result.saved_results == [
+        BulkSavedResult(checkup_result_id=10, is_created=True),
+        BulkSavedResult(checkup_result_id=11, is_created=False),
+    ]
+
+
+async def test_upload_bulk_failed_row_is_not_sent(
+    service: CheckupResultUploadService, checkup_result_service: AsyncMock
+) -> None:
+    checkup_result_service.save_bulk_checkup_result.side_effect = CheckupResultLockedError()
+
+    result = await service.upload_bulk("결과.xlsx", _xlsx(_row("55")), _ACCOUNT, _CLIENT)
+
+    assert result.saved_results == []
+
+
+async def test_request_ai_summaries_new_enqueues_overwritten_re_enqueues(
+    service: CheckupResultUploadService, ai_summary_service: AsyncMock
+) -> None:
+    await service.request_ai_summaries(
+        [
+            BulkSavedResult(checkup_result_id=10, is_created=True),
+            BulkSavedResult(checkup_result_id=11, is_created=False),
+        ]
+    )
+
+    ai_summary_service.request_summaries.assert_awaited_once_with(
+        [
+            AiSummaryRequestData(checkup_result_id=10, is_update=False),
+            AiSummaryRequestData(checkup_result_id=11, is_update=True),
+        ]
+    )

@@ -62,6 +62,9 @@ class Settings(BaseSettings):
     innerpink_api_key: SecretStr = Field(min_length=1)
     # AI 서버가 콜백에 x-adoc-api-key 로 싣는 키. 콜백 주소에서만 확인한다 (64자 이상).
     ai_callback_api_key: SecretStr = Field(min_length=64)
+    # 큐 등록 본문의 현장 수검자 키(WALKIN#…)를 만드는 HMAC 키 (64자 이상, 2026-12-18 결정).
+    # 바꾸면 같은 사람의 키가 달라진다.
+    ai_user_key_secret: SecretStr = Field(min_length=64)
     # 연결 3초·응답 10초. 연결 실패와 502·503·504 에만 다시 보낸다 (응답 지연은 다시 보내지 않음).
     innerpink_connect_timeout_seconds: float = Field(default=3, gt=0)
     innerpink_read_timeout_seconds: float = Field(default=10, gt=0)

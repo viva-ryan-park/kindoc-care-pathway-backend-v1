@@ -12,6 +12,8 @@ from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.datavalidation import DataValidation
 from starlette.concurrency import run_in_threadpool
 
+from app.ai_summaries.schemas import AiSummaryRequestData
+from app.ai_summaries.service import AiSummaryService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_result_uploads.exceptions import (
     BulkUploadFileTooLargeError,
@@ -21,7 +23,9 @@ from app.checkup_result_uploads.exceptions import (
 )
 from app.checkup_result_uploads.repository import CheckupResultUploadRepository
 from app.checkup_result_uploads.schemas import (
+    BulkSavedResult,
     BulkTemplateColumn,
+    BulkUploadResult,
     CheckupResultBulkUploadResponse,
     CheckupResultBulkUploadRow,
 )
@@ -110,9 +114,11 @@ class CheckupResultUploadService:
         self,
         repository: CheckupResultUploadRepository,
         checkup_result_service: CheckupResultService,
+        ai_summary_service: AiSummaryService,
     ) -> None:
         self.repository = repository
         self.checkup_result_service = checkup_result_service
+        self.ai_summary_service = ai_summary_service
 
     async def build_bulk_template(self) -> bytes:
         """지금 DB 의 결과 입력 항목으로 일괄 등록 양식(xlsx)을 만든다. 예시 줄은 넣지 않는다."""
@@ -133,10 +139,11 @@ class CheckupResultUploadService:
         content: bytes,
         account: CurrentAccount,
         client: ClientInfo,
-    ) -> CheckupResultBulkUploadResponse:
+    ) -> BulkUploadResult:
         """일괄 등록 파일을 줄마다 저장하고 줄별 결과를 돌려준다.
 
         한 줄이 실패해도 다음 줄로 넘어간다 (기존과 같음). 줄마다 따로 저장한다.
+        저장한 줄은 응답한 뒤 AI 서버에 보낸다: 새 결과는 큐 등록, 덮어쓴 결과는 큐 재등록.
 
         - xlsx 가 아니거나 열 수 없음: BulkUploadFileTypeError (400)
         - 양식 시트가 없거나, 3행 기본 칸 제목이 제자리에 없거나, 3행 검사 코드가 DB 에
@@ -153,28 +160,51 @@ class CheckupResultUploadService:
         if unknown_codes:
             raise BulkUploadTemplateError(details=[{"smallCheckupCodes": unknown_codes}])
 
-        rows = [await self._upload_row(sheet_row, account, client) for sheet_row in sheet_rows]
+        rows: list[CheckupResultBulkUploadRow] = []
+        # 같은 결과가 파일에 여러 줄이면 한 번만 보낸다. 보낼 때는 마지막 줄까지 저장된 값이고,
+        # 처음 줄이 새 등록이면 큐 등록이다 (요청 번호가 하나만 남게).
+        saved_results: dict[int, BulkSavedResult] = {}
+        for sheet_row in sheet_rows:
+            row, saved = await self._upload_row(sheet_row, account, client)
+            rows.append(row)
+            if saved is not None:
+                saved_results.setdefault(saved.checkup_result_id, saved)
         failed_count = sum(1 for row in rows if row.status == "FAILED")
-        return CheckupResultBulkUploadResponse(
+        response = CheckupResultBulkUploadResponse(
             success_count=len(rows) - failed_count, failed_count=failed_count, rows=rows
+        )
+        return BulkUploadResult(response=response, saved_results=list(saved_results.values()))
+
+    async def request_ai_summaries(self, saved_results: list[BulkSavedResult]) -> None:
+        """일괄 등록한 결과를 한 건씩 AI 서버에 보낸다. 응답한 뒤 백그라운드에서 부른다."""
+        # 새 결과는 큐 등록, 덮어쓴 결과는 큐 재등록
+        await self.ai_summary_service.request_summaries(
+            [
+                AiSummaryRequestData(
+                    checkup_result_id=saved.checkup_result_id, is_update=not saved.is_created
+                )
+                for saved in saved_results
+            ]
         )
 
     async def _upload_row(
         self, sheet_row: _SheetRow, account: CurrentAccount, client: ClientInfo
-    ) -> CheckupResultBulkUploadRow:
+    ) -> tuple[CheckupResultBulkUploadRow, BulkSavedResult | None]:
         try:
             data = _walk_in_data(sheet_row)
             result = await self.checkup_result_service.save_bulk_checkup_result(
                 data, account, client
             )
         except _RowError as error:
-            return _failed_row(sheet_row.row, error.reason, error.small_checkup_codes)
+            return _failed_row(sheet_row.row, error.reason, error.small_checkup_codes), None
         except RequestError as error:
             # 개별 등록과 같은 검사의 실패. 오류 코드를 그대로 사유로 쓴다.
-            return _failed_row(sheet_row.row, error.code, _small_checkup_codes(error.details))
-        return CheckupResultBulkUploadRow(
+            failed = _failed_row(sheet_row.row, error.code, _small_checkup_codes(error.details))
+            return failed, None
+        row = CheckupResultBulkUploadRow(
             row=sheet_row.row, status="CREATED" if result.is_created else "UPDATED"
         )
+        return row, BulkSavedResult(checkup_result_id=result.id, is_created=result.is_created)
 
 
 def _template_order(code: str) -> tuple[int, int, str]:

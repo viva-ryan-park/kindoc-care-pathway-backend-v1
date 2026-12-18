@@ -163,4 +163,5 @@ tortoise_orm = "app.db.config.TORTOISE_ORM"
 [tool.codespell]
 skip = "uv.lock"
 # 요구사항 번호 접두어(SER: 보안 요구사항)를 영어 오타로 잡지 않게 한다.
-ignore-words-list = "ser"
+# AI 서버에 보내는 현장 수검자 키 접두어(WALKIN#)는 기존 adoc-backend 와 같은 값이라 고칠 수 없다.
+ignore-words-list = "ser,walkin"

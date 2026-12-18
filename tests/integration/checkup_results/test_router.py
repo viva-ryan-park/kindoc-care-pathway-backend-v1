@@ -30,6 +30,7 @@ from app.enums.checkup_results import (
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.factories.checkup_items import create_small_checkup, create_small_checkup_criteria
+from tests.integration.conftest import FakeInnerpink
 
 _URL = "/api/v1/checkup-results"
 
@@ -79,7 +80,9 @@ async def _state_logs(dispatch_id: int) -> list[tuple[str, str, int | None]]:
     return [(log.state_type, log.state, log.account_id) for log in logs]
 
 
-async def test_create_checkup_result_saves_all_and_returns_201(client: AsyncClient) -> None:
+async def test_create_checkup_result_saves_all_and_returns_201(
+    client: AsyncClient, innerpink: FakeInnerpink
+) -> None:
     admin = await create_account(account_role=AccountRole.ADMIN)
     headers = await _headers(client, admin)
     center = await create_checkup_center(code="H00007")
@@ -98,7 +101,12 @@ async def test_create_checkup_result_saves_all_and_returns_201(client: AsyncClie
 
     assert response.status_code == 201
     checkup_result = await CheckupResult.get()
-    assert response.json()["data"] == {"id": checkup_result.id, "summaryState": "REGISTERED"}
+    # 저장한 뒤 AI 서버에 큐 등록을 보내 소견생성중이 된다
+    assert response.json()["data"] == {
+        "id": checkup_result.id,
+        "summaryState": "AI_SUMMARY_PROCESSING",
+    }
+    assert innerpink.paths() == ["/queue/enqueue"]
     assert checkup_result.target_name == "홍길동"
     assert checkup_result.target_gender == 1
     assert checkup_result.target_birthday == date(1980, 1, 2)
@@ -119,12 +127,18 @@ async def test_create_checkup_result_saves_all_and_returns_201(client: AsyncClie
     assert dispatch.is_third_party is True
     assert dispatch.summary_edited_at is not None
     assert dispatch.summary_edited_at >= dispatch.created_at.replace(microsecond=0)
-    assert dispatch.summary_state == SummaryState.REGISTERED
+    assert dispatch.summary_state == SummaryState.AI_SUMMARY_PROCESSING
+    assert dispatch.transaction_id == innerpink.body()["transaction_id"]
+    assert dispatch.ai_requested_at is not None
     assert dispatch.send_state is None
     assert dispatch.evaluation_state == EvaluationState.REGISTERED
     [summary] = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
     assert summary.summary == "이상 소견 없음"
-    assert await _state_logs(dispatch.id) == [("SUMMARY", "REGISTERED", admin.id)]
+    # 등록은 등록한 계정, AI 요청 결과는 시스템(변경자 없음)
+    assert await _state_logs(dispatch.id) == [
+        ("SUMMARY", "REGISTERED", admin.id),
+        ("SUMMARY", "AI_SUMMARY_PROCESSING", None),
+    ]
     assert summary.status == SummaryKind.HUMAN_PRIMARY
     assert summary.account_id == admin.id
     [log] = await AuditLog.filter(target_type=AuditTargetType.CHECKUP_RESULT)
@@ -336,3 +350,50 @@ async def test_create_checkup_result_no_token_returns_401(client: AsyncClient) -
     response = await client.post(_URL, json=_body("H00001"))
 
     assert response.status_code == 401
+
+
+async def test_create_checkup_result_sends_body_without_phone(
+    client: AsyncClient, innerpink: FakeInnerpink
+) -> None:
+    headers = await _admin_headers(client)
+    center = await create_checkup_center(code="H00007")
+    await _given_hdl()
+
+    await client.post(_URL, json=_body(center.code, checkupType="RECRUIT"), headers=headers)
+
+    checkup_result = await CheckupResult.get()
+    request = innerpink.requests[0]
+    assert request.method == "PUT"
+    # 키는 Authorization 에 그대로 싣는다 (기존과 같음)
+    assert (
+        request.headers["Authorization"] == "integration-test-only-innerpink-key"
+    )  # pragma: allowlist secret
+    body = innerpink.body()
+    assert body["examinee_id"] == checkup_result.result_key
+    assert body["checkup_type"] == "채용"
+    assert body["checkup_date"] == "2026-12-01"
+    assert body["user_key"].startswith("WALKIN#")
+    # 연락처는 보내지 않는다 (user_key 를 만들 때만 쓴다)
+    assert "01012345678" not in request.content.decode()
+
+
+async def test_create_checkup_result_ai_server_failure_returns_201_with_fail(
+    client: AsyncClient, innerpink: FakeInnerpink
+) -> None:
+    headers = await _admin_headers(client)
+    center = await create_checkup_center()
+    await _given_hdl()
+    innerpink.status_codes["/queue/enqueue"] = 500
+
+    response = await client.post(_URL, json=_body(center.code), headers=headers)
+
+    # 보내지 못해도 등록은 성공이다 (2026-12-18 결정)
+    assert response.status_code == 201
+    assert response.json()["data"]["summaryState"] == "AI_SUMMARY_FAIL"
+    dispatch = await CheckupResultDispatch.get()
+    assert dispatch.summary_state == SummaryState.AI_SUMMARY_FAIL
+    assert dispatch.transaction_id == innerpink.body()["transaction_id"]
+    assert [state for _, state, _ in await _state_logs(dispatch.id)] == [
+        "REGISTERED",
+        "AI_SUMMARY_FAIL",
+    ]

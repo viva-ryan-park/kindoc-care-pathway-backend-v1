@@ -1,7 +1,7 @@
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Response, UploadFile
 
 from app.auth.dependencies import get_client_info, get_current_account
 from app.auth.schemas import ClientInfo, CurrentAccount
@@ -54,6 +54,7 @@ async def download_bulk_template(
 )
 async def upload_bulk(
     file: Annotated[UploadFile, File(description="일괄 등록 양식 (xlsx)")],
+    background_tasks: BackgroundTasks,
     current_account: Annotated[CurrentAccount, Depends(get_current_account)],
     client: Annotated[ClientInfo, Depends(get_client_info)],
     service: Annotated[CheckupResultUploadService, Depends(get_checkup_result_upload_service)],
@@ -63,6 +64,7 @@ async def upload_bulk(
     줄마다 개별 등록과 같은 검사를 하고, 수검자·센터·검진일이 같은 결과가 있으면 덮어쓴다.
     소견확정이거나 발송 상태가 있는 결과는 덮지 않고 그 줄을 CHECKUP_RESULT_LOCKED 로 실패 처리한다.
     결과 메일은 보내지 않는다 (기존과 다름).
+    저장한 결과는 응답한 뒤 백그라운드에서 한 건씩 AI 서버에 보낸다. 응답의 종합소견 상태는 없다.
 
     - 400 BULK_UPLOAD_FILE_TYPE_INVALID: xlsx 가 아니거나 열 수 없음
     - 400 BULK_UPLOAD_TEMPLATE_INVALID: 양식 시트가 없거나, 3행 기본 칸 제목이 제자리에 없거나
@@ -73,4 +75,7 @@ async def upload_bulk(
     """
     # 상한보다 1바이트 더 읽어 넘었는지만 본다
     content = await file.read(MAX_FILE_BYTES + 1)
-    return ok(await service.upload_bulk(file.filename, content, current_account, client))
+    result = await service.upload_bulk(file.filename, content, current_account, client)
+    # 저장한 결과는 응답한 뒤 한 건씩 AI 서버에 보낸다 (기존과 같음)
+    background_tasks.add_task(service.request_ai_summaries, result.saved_results)
+    return ok(result.response)

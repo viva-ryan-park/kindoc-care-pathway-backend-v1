@@ -4,6 +4,8 @@ from datetime import UTC, datetime, time
 
 from tortoise.transactions import in_transaction
 
+from app.ai_summaries.schemas import AiSummaryRequestData
+from app.ai_summaries.service import AiSummaryService
 from app.audit_logs.schemas import AuditEntry, account_actor
 from app.audit_logs.service import AuditLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
@@ -51,11 +53,13 @@ class CheckupResultService:
         audit_service: AuditLogService,
         center_service: CheckupCenterService,
         value_service: CheckupResultValueService,
+        ai_summary_service: AiSummaryService,
     ) -> None:
         self.repository = repository
         self.audit_service = audit_service
         self.center_service = center_service
         self.value_service = value_service
+        self.ai_summary_service = ai_summary_service
 
     async def create_checkup_result(
         self, request: CheckupResultCreateRequest, account: CurrentAccount, client: ClientInfo
@@ -63,6 +67,7 @@ class CheckupResultService:
         """현장 검진 결과를 하나 등록하고 감사 기록을 남긴다.
 
         결과, 결과 값, 진행 상태(현장·등록완료), 병원 소견을 한 트랜잭션에 저장한다.
+        저장한 뒤 AI 서버에 큐 등록을 보내고 바뀐 종합소견 상태를 돌려준다 (못 보내도 등록은 성공).
 
         - 정보제공동의 거짓: ThirdPartyConsentRequiredError (422)
         - 빈 결과 값: CheckupResultValueEmptyError (422)
@@ -79,7 +84,7 @@ class CheckupResultService:
             duplicate_id = await self._find_duplicate_id(prepared)
             if duplicate_id is not None:
                 raise CheckupResultDuplicatedError(details=[{"checkupResultId": duplicate_id}])
-            checkup_result_id, dispatch = await self._create(prepared, account)
+            checkup_result_id, _ = await self._create(prepared, account)
             await self._record(
                 AuditAction.CHECKUP_RESULT_CREATED,
                 checkup_result_id,
@@ -88,9 +93,10 @@ class CheckupResultService:
                 account,
                 client,
             )
-        return CheckupResultCreateResponse(
-            id=checkup_result_id, summary_state=dispatch.summary_state
+        summary_state = await self.ai_summary_service.request_summary(
+            AiSummaryRequestData(checkup_result_id=checkup_result_id, is_update=False)
         )
+        return CheckupResultCreateResponse(id=checkup_result_id, summary_state=summary_state)
 
     async def save_bulk_checkup_result(
         self, data: WalkInCheckupResultData, account: CurrentAccount, client: ClientInfo
@@ -126,6 +132,7 @@ class CheckupResultService:
         """검진 결과를 고친다. 등록할 때 넣은 모든 칸을 바꾼다 (2026-12-17 결정).
 
         결과 값은 모두 바꾸고, 종합소견 상태는 등록완료로 되돌린다.
+        저장한 뒤 AI 서버에 큐 재등록을 보내고, 바뀐 종합소견 상태를 돌려준다.
         병원 소견이 지금과 다르면 한 줄 더한다(지우면 빈 글).
         검사는 등록과 같고, 그 앞에 아래를 본다.
 
@@ -185,9 +192,10 @@ class CheckupResultService:
                     user_agent=client.user_agent,
                 )
             )
-        return CheckupResultCreateResponse(
-            id=checkup_result_id, summary_state=SummaryState.REGISTERED
+        summary_state = await self.ai_summary_service.request_summary(
+            AiSummaryRequestData(checkup_result_id=checkup_result_id, is_update=True)
         )
+        return CheckupResultCreateResponse(id=checkup_result_id, summary_state=summary_state)
 
     async def _changed_fields(
         self,

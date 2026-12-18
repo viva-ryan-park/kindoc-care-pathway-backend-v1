@@ -30,6 +30,7 @@ from app.enums.checkup_results import (
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.factories.checkup_items import create_small_checkup, create_small_checkup_criteria
+from tests.integration.conftest import FakeInnerpink
 
 _URL = "/api/v1/checkup-results"
 
@@ -91,7 +92,9 @@ async def _state_logs(dispatch_id: int) -> list[tuple[str, str, int | None]]:
     return [(log.state_type, log.state, log.account_id) for log in logs]
 
 
-async def test_update_checkup_result_changes_all_and_returns_200(client: AsyncClient) -> None:
+async def test_update_checkup_result_changes_all_and_returns_200(
+    client: AsyncClient, innerpink: FakeInnerpink
+) -> None:
     headers = await _admin_headers(client)
     await create_checkup_center(code="H00007")
     other_center = await create_checkup_center(code="H00008")
@@ -116,7 +119,12 @@ async def test_update_checkup_result_changes_all_and_returns_200(client: AsyncCl
     )
 
     assert response.status_code == 200
-    assert response.json()["data"] == {"id": checkup_result_id, "summaryState": "REGISTERED"}
+    # 저장한 뒤 큐 재등록을 보내 소견생성중이 된다
+    assert response.json()["data"] == {
+        "id": checkup_result_id,
+        "summaryState": "AI_SUMMARY_PROCESSING",
+    }
+    assert innerpink.paths() == ["/queue/enqueue", "/queue/re-enqueue"]
     checkup_result = await CheckupResult.get(id=checkup_result_id)
     # 검진 결과 키는 수정해도 바뀌지 않는다
     assert checkup_result.result_key == result_key
@@ -134,11 +142,15 @@ async def test_update_checkup_result_changes_all_and_returns_200(client: AsyncCl
     dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
     assert dispatch.account_id == editor.id
     assert dispatch.target_phone == "01099998888"
-    assert dispatch.summary_state == SummaryState.REGISTERED
-    # 등록 한 줄, 수정 한 줄
+    assert dispatch.summary_state == SummaryState.AI_SUMMARY_PROCESSING
+    assert dispatch.transaction_id == innerpink.body()["transaction_id"]
+    # 등록·AI 요청 두 줄, 수정·AI 요청 두 줄
     state_logs = await _state_logs(dispatch.id)
-    assert len(state_logs) == 2
-    assert state_logs[-1] == ("SUMMARY", "REGISTERED", editor.id)
+    assert len(state_logs) == 4
+    assert state_logs[-2:] == [
+        ("SUMMARY", "REGISTERED", editor.id),
+        ("SUMMARY", "AI_SUMMARY_PROCESSING", None),
+    ]
     summaries = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
     assert [(summary.summary, summary.status, summary.account_id) for summary in summaries] == [
         ("재검 필요", SummaryKind.HUMAN_PRIMARY, editor.id)
@@ -327,10 +339,13 @@ async def test_update_checkup_result_ai_summary_returns_to_registered(
 
     assert response.status_code == 200
     await dispatch.refresh_from_db()
-    assert dispatch.summary_state == SummaryState.REGISTERED
+    # 등록완료로 되돌린 뒤 AI 서버에 다시 보낸다
+    assert dispatch.summary_state == SummaryState.AI_SUMMARY_PROCESSING
     assert [state for _, state, _ in await _state_logs(dispatch.id)] == [
         "REGISTERED",
+        "AI_SUMMARY_PROCESSING",
         "REGISTERED",
+        "AI_SUMMARY_PROCESSING",
     ]
 
 
@@ -359,7 +374,8 @@ async def test_update_checkup_result_confirmed_returns_409_and_saves_nothing(
     assert (await CheckupResult.get(id=checkup_result_id)).target_name == "홍길동"
     await dispatch.refresh_from_db()
     assert dispatch.summary_state == SummaryState.SUMMARY_CONFIRM
-    assert len(await _state_logs(dispatch.id)) == 1
+    # 등록할 때 남긴 두 줄(등록완료, 소견생성중)뿐이다
+    assert len(await _state_logs(dispatch.id)) == 2
     assert not await AuditLog.filter(action=AuditAction.CHECKUP_RESULT_UPDATED).exists()
 
 
@@ -383,7 +399,7 @@ async def test_update_checkup_result_sent_returns_409_and_saves_nothing(
     assert response.json()["error"]["details"] == [{"checkupResultId": checkup_result_id}]
     assert (await CheckupResult.get(id=checkup_result_id)).target_name == "홍길동"
     dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
-    assert len(await _state_logs(dispatch.id)) == 1
+    assert len(await _state_logs(dispatch.id)) == 2
     assert not await AuditLog.filter(action=AuditAction.CHECKUP_RESULT_UPDATED).exists()
 
 
@@ -519,3 +535,38 @@ async def test_update_checkup_result_no_token_returns_401(client: AsyncClient) -
     response = await client.put(f"{_URL}/1", json=_body())
 
     assert response.status_code == 401
+
+
+async def test_update_checkup_result_not_in_ai_server_enqueues(
+    client: AsyncClient, innerpink: FakeInnerpink
+) -> None:
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    checkup_result_id = await _registered(client, headers)
+    innerpink.status_codes["/queue/re-enqueue"] = 404
+
+    response = await client.put(f"{_URL}/{checkup_result_id}", json=_body(), headers=headers)
+
+    # AI 서버에 없으면 큐 등록으로 다시 보낸다 (기존과 같음)
+    assert response.json()["data"]["summaryState"] == "AI_SUMMARY_PROCESSING"
+    assert innerpink.paths() == ["/queue/enqueue", "/queue/re-enqueue", "/queue/enqueue"]
+    assert innerpink.body(1)["transaction_id"] == innerpink.body(2)["transaction_id"]
+    assert innerpink.body(2)["transaction_id"].startswith("renq_")
+
+
+async def test_update_checkup_result_ai_server_failure_returns_200_with_fail(
+    client: AsyncClient, innerpink: FakeInnerpink
+) -> None:
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    checkup_result_id = await _registered(client, headers)
+    innerpink.status_codes["/queue/re-enqueue"] = 503
+
+    response = await client.put(f"{_URL}/{checkup_result_id}", json=_body(), headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["data"]["summaryState"] == "AI_SUMMARY_FAIL"
+    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
+    assert dispatch.summary_state == SummaryState.AI_SUMMARY_FAIL

@@ -104,6 +104,9 @@ def service(
         ai_callback_api_key=SecretStr(
             "unit-test-only-ai-callback-key-" + "0" * 40
         ),  # pragma: allowlist secret
+        ai_user_key_secret=SecretStr(
+            "unit-test-only-ai-user-key-secret-" + "0" * 40
+        ),  # pragma: allowlist secret
         account_inactive_days=_INACTIVE_DAYS,
     )
     return AccountService(repository, audit_service, center_service, login_lock_service, settings)
