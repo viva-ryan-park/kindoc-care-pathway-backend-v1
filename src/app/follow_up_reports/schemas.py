@@ -7,13 +7,14 @@ from pydantic import Field, StringConstraints, model_validator
 from app.core.constants import MAX_PAGE_SIZE
 from app.core.pagination import PageQuery
 from app.core.responses import PageData
-from app.core.schemas import KstDatetime, Schema
+from app.core.schemas import KstDatetime, RequestSchema, Schema
 from app.enums.checkup_results import (
     CheckupType,
     FollowUpReportDateType,
     FollowUpSendState,
     ReservationType,
 )
+from app.lib.timezones import KST
 
 # DB 칸 길이와 같다 (수검자 이름, 센터 병원코드).
 _TARGET_NAME_MAX_LENGTH = 50
@@ -124,3 +125,22 @@ class FollowUpStateLogItem(Schema):
     changer: FollowUpStateLogChanger | None = Field(
         description="바꾼 사람. 시스템 처리이거나 병원 담당자에게 가린 사람이면 null"
     )
+
+
+class SendReservationRequest(RequestSchema):
+    checkup_result_ids: list[int] = Field(
+        min_length=1, description="발송 예약할 검진 결과 번호. 하나 이상. 같은 번호는 한 번만 본다"
+    )
+    send_date: date = Field(description="발송일. 내일(KST)부터. 그날 일괄 발송한다")
+
+    @model_validator(mode="after")
+    def _check_send_date(self) -> Self:
+        # 화면과 같게 내일부터 받는다 (2026-12-18 결정, 기존은 서버가 보지 않음)
+        if self.send_date <= datetime.now(KST).date():
+            raise ValueError("발송일은 내일부터 고를 수 있습니다.")
+        return self
+
+
+class SendReservationResponse(Schema):
+    checkup_result_ids: list[int] = Field(description="발송 예약한 검진 결과 번호")
+    send_date: date = Field(description="발송일")

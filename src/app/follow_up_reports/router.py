@@ -10,6 +10,8 @@ from app.follow_up_reports.schemas import (
     FollowUpReportListQuery,
     FollowUpReportListResponse,
     FollowUpStateLogItem,
+    SendReservationRequest,
+    SendReservationResponse,
 )
 from app.follow_up_reports.service import FollowUpReportService
 
@@ -64,3 +66,28 @@ async def list_follow_up_state_logs(
     - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
     """
     return ok(await service.list_state_logs(checkup_result_id, current_account))
+
+
+@router.post(
+    "/send-reservations",
+    response_model=ApiResponse[SendReservationResponse],
+    status_code=status.HTTP_200_OK,
+    summary="추적관찰 보고서 발송 예약",
+)
+async def reserve_follow_up_send(
+    request: SendReservationRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[FollowUpReportService, Depends(get_follow_up_report_service)],
+) -> ApiResponse[SendReservationResponse]:
+    """고른 검진 결과의 추적관찰 보고서를 발송 예약한다. 이미 예약했으면 날짜를 바꾼다.
+
+    종합소견 확정인 건만 받고, 발송 상태(발송성공 포함)는 보지 않는다.
+    하나라도 안 되면 아무것도 예약하지 않는다. 아래 순서로 보고 details 에 번호를 담는다.
+    발송 상태·발송일·발송 수정 시각·작성자를 바꾸고 상태 이력에 발송예약 줄을 남긴다.
+
+    - 400 VALIDATION_ERROR: 번호가 없음, 발송일이 오늘이거나 지남
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과 (details 에 checkupResultIds)
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과 (details 에 checkupResultIds)
+    - 409 FOLLOW_UP_SEND_NOT_AVAILABLE: 종합소견 확정 전 (details 에 summaryNotConfirmed)
+    """
+    return ok(await service.reserve_send(request, current_account))

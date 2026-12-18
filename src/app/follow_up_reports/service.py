@@ -1,4 +1,7 @@
+from collections.abc import Callable
 from datetime import datetime, timedelta
+
+from tortoise.transactions import in_transaction
 
 from app.access_logs.schemas import AccessEntry
 from app.access_logs.service import AccessLogService
@@ -17,6 +20,7 @@ from app.enums.checkup_results import (
 from app.follow_up_reports.exceptions import (
     CheckupResultAccessDeniedError,
     CheckupResultNotFoundError,
+    FollowUpSendNotAvailableError,
 )
 from app.follow_up_reports.repository import FollowUpReportRepository
 from app.follow_up_reports.schemas import (
@@ -26,6 +30,8 @@ from app.follow_up_reports.schemas import (
     FollowUpReportListResponse,
     FollowUpStateLogChanger,
     FollowUpStateLogItem,
+    SendReservationRequest,
+    SendReservationResponse,
 )
 from app.lib.timezones import KST, kst_day_range, to_kst
 
@@ -34,7 +40,7 @@ _DEFAULT_LIST_DAYS = 90
 
 
 class FollowUpReportService:
-    """추적관찰 보고서. 목록과 상태 이력이 있다."""
+    """추적관찰 보고서. 목록, 상태 이력, 발송 예약이 있다."""
 
     def __init__(
         self,
@@ -113,6 +119,46 @@ class FollowUpReportService:
         logs = await self.repository.find_state_logs(dispatch.id)
         return [_to_state_log_item(log, accessible_center_ids) for log in logs]
 
+    async def reserve_send(
+        self, request: SendReservationRequest, account: CurrentAccount
+    ) -> SendReservationResponse:
+        """추적관찰 보고서를 발송 예약한다. 이미 예약했으면 날짜를 바꾼다.
+
+        종합소견 확정인 건만 받는다. 발송 상태는 보지 않는다 (성공 뒤 다시 예약도 된다,
+        기존과 같음). 하나라도 안 되면 아무것도 예약하지 않는다 (2026-12-18 결정).
+
+        - 없는 결과: CheckupResultNotFoundError (404, details 에 번호)
+        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403, details 에 번호)
+        - 종합소견 확정 전: FollowUpSendNotAvailableError (409, details 에 번호)
+        """
+        checkup_result_ids = list(dict.fromkeys(request.checkup_result_ids))
+        async with in_transaction():
+            dispatches = await self.repository.find_dispatches_for_update(checkup_result_ids)
+            found = {dispatch.checkup_result_id for dispatch in dispatches}
+            if missing := [id_ for id_ in checkup_result_ids if id_ not in found]:
+                raise CheckupResultNotFoundError(details=[{"checkupResultIds": missing}])
+            accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
+            if accessible_center_ids is not None and (
+                denied := _ids(
+                    dispatches,
+                    lambda dispatch: dispatch.checkup_result.center_id not in accessible_center_ids,
+                )
+            ):
+                raise CheckupResultAccessDeniedError(details=[{"checkupResultIds": denied}])
+            if not_confirmed := _ids(
+                dispatches,
+                lambda dispatch: dispatch.summary_state != SummaryState.SUMMARY_CONFIRM,
+            ):
+                raise FollowUpSendNotAvailableError(
+                    details=[{"summaryNotConfirmed": not_confirmed}]
+                )
+            await self.repository.reserve_send(
+                [dispatch.id for dispatch in dispatches], request.send_date, account.id
+            )
+        return SendReservationResponse(
+            checkup_result_ids=checkup_result_ids, send_date=request.send_date
+        )
+
 
 def follow_up_send_state(dispatch: CheckupResultDispatch) -> FollowUpSendState:
     """진행 상태 한 줄의 추적관찰 발송 상태. 저장소의 send_state_condition 과 같은 규칙이다."""
@@ -176,3 +222,10 @@ def _visible_changer(
     if account.account_role == AccountRole.USER and account.center_id in accessible_center_ids:
         return account
     return None
+
+
+def _ids(
+    dispatches: list[CheckupResultDispatch], condition: Callable[[CheckupResultDispatch], bool]
+) -> list[int]:
+    """조건에 맞는 진행 상태의 검진 결과 번호. 작은 번호부터."""
+    return sorted(dispatch.checkup_result_id for dispatch in dispatches if condition(dispatch))

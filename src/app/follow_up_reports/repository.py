@@ -1,3 +1,5 @@
+from datetime import UTC, date, datetime
+
 from fastapi_pagination import Page
 from tortoise.expressions import Case, Q, RawSQL, When
 from tortoise.queryset import QuerySet
@@ -5,6 +7,7 @@ from tortoise.queryset import QuerySet
 from app.core.pagination import PageQuery, paginate
 from app.db.models import CheckupResultDispatch, CheckupResultDispatchStateLog
 from app.enums.checkup_results import (
+    DispatchStateType,
     FollowUpReportDateType,
     FollowUpSendState,
     SendState,
@@ -82,6 +85,37 @@ class FollowUpReportRepository:
             await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch_id)
             .select_related("account")
             .order_by("-id")
+        )
+
+    async def find_dispatches_for_update(
+        self, checkup_result_ids: list[int]
+    ) -> list[CheckupResultDispatch]:
+        """발송 상태를 바꾸기 전에 진행 상태와 검진 결과를 잠그고 읽는다 (트랜잭션 안)."""
+        return (
+            await CheckupResultDispatch.select_for_update()
+            .filter(checkup_result_id__in=checkup_result_ids)
+            .select_related("checkup_result")
+        )
+
+    async def reserve_send(self, dispatch_ids: list[int], send_date: date, account_id: int) -> None:
+        """발송 예약으로 바꾸고 상태 이력을 남긴다. 바꾼 계정이 작성자가 된다 (기존과 같음)."""
+        await CheckupResultDispatch.filter(id__in=dispatch_ids).update(
+            send_state=SendState.WAIT,
+            send_date=send_date,
+            send_edited_at=datetime.now(UTC),
+            account_id=account_id,
+        )
+        await CheckupResultDispatchStateLog.bulk_create(
+            [
+                CheckupResultDispatchStateLog(
+                    dispatch_id=dispatch_id,
+                    account_id=account_id,
+                    state_type=DispatchStateType.SEND,
+                    state=SendState.WAIT,
+                    send_date=send_date,
+                )
+                for dispatch_id in dispatch_ids
+            ]
         )
 
 
