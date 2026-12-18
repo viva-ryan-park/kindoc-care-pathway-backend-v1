@@ -26,3 +26,13 @@ class SummaryConfirmData:
     dispatch_id: int
     summary: str
     account_id: int
+
+
+@dataclass(frozen=True)
+class SummaryCancelData:
+    """service → repository 전달용. 발송 상태가 있었으면 clears_send 가 참이다."""
+
+    dispatch_id: int
+    summary_state: SummaryState
+    clears_send: bool
+    account_id: int

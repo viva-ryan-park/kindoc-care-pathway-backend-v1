@@ -23,3 +23,10 @@ class SummaryConfirmSentError(ConflictError):
 
     code = "CHECKUP_RESULT_LOCKED"
     message = "발송 상태가 있는 검진 결과는 종합소견을 확정할 수 없습니다."
+
+
+class SummaryNotConfirmedError(ConflictError):
+    """종합소견 확정 상태일 때만 종합소견 확정을 취소한다 (2026-12-18 결정, 새 기능)."""
+
+    code = "SUMMARY_NOT_CONFIRMED"
+    message = "종합소견을 확정한 검진 결과만 확정을 취소할 수 있습니다."

@@ -12,9 +12,11 @@ from app.checkup_result_summaries.exceptions import (
     CheckupResultAccessDeniedError,
     CheckupResultNotFoundError,
     SummaryConfirmSentError,
+    SummaryNotConfirmedError,
 )
 from app.checkup_result_summaries.repository import CheckupResultSummaryRepository
 from app.checkup_result_summaries.schemas import (
+    SummaryCancelData,
     SummaryConfirmData,
     SummaryConfirmRequest,
     SummaryStateResponse,
@@ -161,3 +163,105 @@ async def test_confirm_summary_with_send_state_raises_sent(
 
     assert raised.value.details == [{"checkupResultId": 10}]
     repository.confirm_summary.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("before", "expected"),
+    [
+        (SummaryState.AI_SUMMARY_SUCCESS, SummaryState.AI_SUMMARY_SUCCESS),
+        (SummaryState.AI_SUMMARY_FAIL, SummaryState.AI_SUMMARY_FAIL),
+        (None, SummaryState.REGISTERED),
+    ],
+)
+async def test_cancel_summary_confirm_returns_state_before_confirm(
+    service: CheckupResultSummaryService,
+    repository: AsyncMock,
+    mocker: MockerFixture,
+    before: SummaryState | None,
+    expected: SummaryState,
+) -> None:
+    repository.find_dispatch_for_update.return_value = _dispatch(
+        mocker, summary_state=SummaryState.SUMMARY_CONFIRM
+    )
+    repository.find_state_before_confirm.return_value = before
+
+    result = await service.cancel_summary_confirm(10, _ADMIN)
+
+    assert result == SummaryStateResponse(id=10, summary_state=expected)
+    repository.find_state_before_confirm.assert_awaited_once_with(20)
+    repository.cancel_summary_confirm.assert_awaited_once_with(
+        SummaryCancelData(
+            dispatch_id=20, summary_state=expected, clears_send=False, account_id=_ADMIN.id
+        )
+    )
+
+
+@pytest.mark.parametrize("send_state", list(SendState))
+async def test_cancel_summary_confirm_with_send_state_clears_send(
+    service: CheckupResultSummaryService,
+    repository: AsyncMock,
+    mocker: MockerFixture,
+    send_state: SendState,
+) -> None:
+    # 발송 상태가 무엇이든 비운다. 정정 발송 길을 열어 둔다 (2026-12-18 결정)
+    repository.find_dispatch_for_update.return_value = _dispatch(
+        mocker, summary_state=SummaryState.SUMMARY_CONFIRM, send_state=send_state
+    )
+    repository.find_state_before_confirm.return_value = SummaryState.AI_SUMMARY_SUCCESS
+
+    await service.cancel_summary_confirm(10, _HOSPITAL_USER)
+
+    repository.cancel_summary_confirm.assert_awaited_once_with(
+        SummaryCancelData(
+            dispatch_id=20,
+            summary_state=SummaryState.AI_SUMMARY_SUCCESS,
+            clears_send=True,
+            account_id=_HOSPITAL_USER.id,
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "summary_state", [state for state in SummaryState if state != SummaryState.SUMMARY_CONFIRM]
+)
+async def test_cancel_summary_confirm_not_confirmed_raises(
+    service: CheckupResultSummaryService,
+    repository: AsyncMock,
+    mocker: MockerFixture,
+    summary_state: SummaryState,
+) -> None:
+    repository.find_dispatch_for_update.return_value = _dispatch(
+        mocker, summary_state=summary_state
+    )
+
+    with pytest.raises(SummaryNotConfirmedError) as raised:
+        await service.cancel_summary_confirm(10, _ADMIN)
+
+    assert raised.value.details == [{"checkupResultId": 10}]
+    repository.cancel_summary_confirm.assert_not_awaited()
+
+
+async def test_cancel_summary_confirm_missing_result_raises_not_found(
+    service: CheckupResultSummaryService, repository: AsyncMock
+) -> None:
+    repository.find_dispatch_for_update.return_value = None
+
+    with pytest.raises(CheckupResultNotFoundError):
+        await service.cancel_summary_confirm(10, _ADMIN)
+
+
+async def test_cancel_summary_confirm_out_of_scope_raises_access_denied(
+    service: CheckupResultSummaryService,
+    repository: AsyncMock,
+    center_service: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    repository.find_dispatch_for_update.return_value = _dispatch(
+        mocker, center_id=8, summary_state=SummaryState.SUMMARY_CONFIRM
+    )
+    center_service.find_accessible_center_ids.return_value = [7]
+
+    with pytest.raises(CheckupResultAccessDeniedError):
+        await service.cancel_summary_confirm(10, _HOSPITAL_USER)
+
+    repository.cancel_summary_confirm.assert_not_awaited()
