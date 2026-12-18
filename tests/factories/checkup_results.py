@@ -8,11 +8,12 @@ from app.db.models import (
     CheckupResult,
     CheckupResultDetail,
     CheckupResultDispatch,
+    CheckupResultEvaluation,
     SmallCheckup,
 )
-from app.enums.checkup_results import CheckupType, ReservationType
+from app.enums.checkup_results import CheckupType, EvaluationLevel, ReservationType
 from tests.factories.checkup_centers import create_checkup_center
-from tests.factories.checkup_items import create_small_checkup_criteria
+from tests.factories.checkup_items import create_small_checkup, create_small_checkup_criteria
 
 
 async def create_checkup_result(*, center: CheckupCenter | None = None) -> CheckupResult:
@@ -50,4 +51,21 @@ async def create_checkup_result_dispatch(
         checkup_result=checkup_result or await create_checkup_result(),
         resv_type=ReservationType.WALK_IN,
         target_phone="01012345678",
+    )
+
+
+async def create_checkup_result_evaluation(
+    *,
+    dispatch: CheckupResultDispatch | None = None,
+    small_checkup: SmallCheckup | None = None,
+    level: EvaluationLevel | None = EvaluationLevel.HIGH,
+) -> CheckupResultEvaluation:
+    """DB 에 저장한다 (통합 테스트용). 진행 상태·소분류를 주지 않으면 새로 만든다."""
+    return await CheckupResultEvaluation.create(
+        dispatch=dispatch or await create_checkup_result_dispatch(),
+        small_checkup=small_checkup or await create_small_checkup(),
+        level=level,
+        origin_value="160",
+        ai_ref_value="100 미만",
+        ai_ref_unit="mg/dL",
     )

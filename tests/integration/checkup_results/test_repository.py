@@ -17,6 +17,7 @@ from app.db.models import (
     CheckupResultDetail,
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
+    CheckupResultEvaluation,
     CheckupResultSummary,
     SmallCheckup,
 )
@@ -34,6 +35,7 @@ from tests.factories.checkup_results import (
     create_checkup_result,
     create_checkup_result_detail,
     create_checkup_result_dispatch,
+    create_checkup_result_evaluation,
 )
 
 _EDITED_AT = datetime(2026, 12, 17, 3, 4, 5, tzinfo=UTC)
@@ -105,6 +107,47 @@ async def test_delete_checkup_result_deletes_details_dispatch_summaries_and_logs
     assert await CheckupResultDispatch.all().count() == 0
     assert await CheckupResultSummary.all().count() == 0
     assert await CheckupResultDispatchStateLog.all().count() == 0
+
+
+async def test_delete_checkup_result_deletes_evaluations() -> None:
+    evaluation = await create_checkup_result_evaluation()
+    dispatch = await evaluation.dispatch
+
+    await CheckupResult.filter(id=dispatch.checkup_result_id).delete()
+
+    assert await CheckupResultEvaluation.all().count() == 0
+
+
+async def test_delete_small_checkup_with_evaluation_raises_error() -> None:
+    # 판정 결과가 가리키는 소분류는 지울 수 없다 (기존과 같음)
+    evaluation = await create_checkup_result_evaluation()
+
+    with pytest.raises((IntegrityError, OperationalError)):
+        await SmallCheckup.filter(id=evaluation.small_checkup_id).delete()
+
+
+async def test_evaluation_without_level_keeps_fail_reason() -> None:
+    evaluation = await create_checkup_result_evaluation(level=None)
+    await CheckupResultEvaluation.filter(id=evaluation.id).update(fail_reason="new_reason_code")
+
+    saved = await CheckupResultEvaluation.get(id=evaluation.id)
+
+    # AI 가 판정하지 못한 항목. 모르는 실패 사유도 그대로 둔다
+    assert await CheckupResultEvaluation.filter(id=evaluation.id, level__isnull=True).exists()
+    assert saved.fail_reason == "new_reason_code"
+
+
+async def test_state_log_keeps_evaluation_state() -> None:
+    dispatch = await create_checkup_result_dispatch()
+
+    await CheckupResultDispatchStateLog.create(
+        dispatch=dispatch,
+        state_type=DispatchStateType.EVALUATION,
+        state=EvaluationState.AI_PROCESSING,
+    )
+
+    [log] = await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch.id)
+    assert (log.state_type, log.state) == (DispatchStateType.EVALUATION, "AI_PROCESSING")
 
 
 async def test_delete_center_with_checkup_result_raises_error() -> None:

@@ -8,6 +8,7 @@ from app.db.models.checkup_items import SmallCheckup, SmallCheckupCriteria
 from app.enums.checkup_results import (
     CheckupType,
     DispatchStateType,
+    EvaluationLevel,
     EvaluationState,
     ReservationType,
     SendState,
@@ -159,6 +160,10 @@ class CheckupResultDispatch(Model, BaseMixin):
     )
     # 소견생성중 재생성 대기(10분)를 여기서부터 센다 (2026-12-18 결정).
     ai_requested_at = fields.DatetimeField(null=True, description="AI 서버에 마지막으로 보낸 시각")
+    # 유소견 콜백이 최신 요청인지 본다. 종합소견 재생성은 이 칸을 바꾸지 않는다 (2026-12-18 결정).
+    evaluation_transaction_id = fields.CharField(
+        max_length=64, null=True, description="AI 서버에 마지막으로 보낸 유소견 요청 번호"
+    )
 
     class Meta:
         table = "checkup_result_dispatches"
@@ -195,8 +200,47 @@ class CheckupResultSummary(Model, BaseMixin):
         table = "checkup_result_summaries"
 
 
+class CheckupResultEvaluation(Model, BaseMixin):
+    """유소견 판정 결과 (기존 checkup_result_dispatches__evaluations 와 같은 칸).
+
+    AI 판정 콜백이 올 때마다 그 결과의 줄을 모두 지우고 새로 넣는다 (기존과 같음).
+    """
+
+    dispatch: fields.ForeignKeyRelation[CheckupResultDispatch] = fields.ForeignKeyField(
+        "models.CheckupResultDispatch",
+        related_name="evaluations",
+        on_delete=fields.CASCADE,
+        description="진행 상태 한 줄",
+    )
+    dispatch_id: int
+    small_checkup: fields.ForeignKeyRelation[SmallCheckup] = fields.ForeignKeyField(
+        "models.SmallCheckup",
+        related_name="checkup_result_evaluations",
+        on_delete=fields.RESTRICT,
+        description="판정한 검사항목(소분류)",
+    )
+    small_checkup_id: int
+    level = fields.CharEnumField(
+        EvaluationLevel,
+        max_length=10,
+        null=True,
+        db_index=True,
+        description="판정 등급. 비어 있으면 AI 가 판정하지 못한 항목",
+    )
+    origin_value = fields.TextField(null=True, description="검진결과 값")
+    ai_ref_value = fields.TextField(null=True, description="판정 참고치")
+    ai_ref_unit = fields.CharField(max_length=255, null=True, description="판정 참고치 단위")
+    # AI 가 보낸 값을 그대로 둔다. 모르는 값도 받으려고 enum 칸을 쓰지 않는다 (기존과 같음).
+    fail_reason = fields.CharField(
+        max_length=50, null=True, description="AI 판정 실패 사유. ai_unresolved, out_of_range 등"
+    )
+
+    class Meta:
+        table = "checkup_result_evaluations"
+
+
 class CheckupResultDispatchStateLog(Model, BaseMixin):
-    """종합소견·발송 상태 이력 (기존 checkup_result_dispatch_state_logs).
+    """종합소견·발송·유소견 상태 이력 (기존 checkup_result_dispatch_state_logs).
 
     created_at 이 바꾼 시각이다. 상태를 두 칸으로 나눠 어느 상태인지 state_type 으로 구분한다.
     """
@@ -217,9 +261,12 @@ class CheckupResultDispatchStateLog(Model, BaseMixin):
     )
     account_id: int | None
     state_type = fields.CharEnumField(
-        DispatchStateType, max_length=20, description="바꾼 상태. SUMMARY 소견, SEND 발송"
+        DispatchStateType,
+        max_length=20,
+        description="바꾼 상태. SUMMARY 소견, SEND 발송, EVALUATION 유소견",
     )
-    # 두 enum 가운데 하나라 문자열로 둔다. state_type 이 SUMMARY 면 SummaryState, SEND 면 SendState.
+    # 세 enum 가운데 하나라 문자열로 둔다. state_type 이 SUMMARY 면 SummaryState, SEND 면 SendState,
+    # EVALUATION 이면 EvaluationState.
     # 길이는 summary_state 와 같은 30 이다.
     state = fields.CharField(max_length=30, description="바뀐 뒤 상태")
     send_date = fields.DateField(null=True, description="발송 예약할 때 고른 날짜")

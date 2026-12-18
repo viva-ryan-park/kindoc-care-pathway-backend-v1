@@ -96,6 +96,19 @@ class DispatchStateType(StrEnum):
     SUMMARY = "SUMMARY"
     # 발송 상태 (SendState)
     SEND = "SEND"
+    # 유소견 상태 (EvaluationState). 기존은 따로 둔 테이블이었다 (2026-12-18 결정으로 합침)
+    EVALUATION = "EVALUATION"
+
+
+class EvaluationLevel(StrEnum):
+    """유소견 판정 등급. 기존은 숫자(1~3)였고 AI 서버와는 숫자로 주고받는다 (2026-12-18 결정)."""
+
+    # 낮음 (기존 1)
+    LOW = "LOW"
+    # 중간 (기존 2)
+    MEDIUM = "MEDIUM"
+    # 높음 (기존 3)
+    HIGH = "HIGH"
 
 
 class CheckupResultDateType(StrEnum):
