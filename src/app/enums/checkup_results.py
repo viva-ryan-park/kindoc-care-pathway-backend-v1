@@ -83,7 +83,7 @@ class SummaryKind(StrEnum):
     AI_PRIMARY = "AI_PRIMARY"
     # AI 가 다시 만든 소견
     AI_SECONDARY = "AI_SECONDARY"
-    # 병원이 결과와 함께 보낸 원래 소견 (결과의 CH673)
+    # 병원 소견 (개별 등록·수정의 hospitalSummary, 엑셀의 병원 소견 칸)
     HUMAN_PRIMARY = "HUMAN_PRIMARY"
     # 사용자가 확정한 소견
     HUMAN_CONFIRMED = "HUMAN_CONFIRMED"

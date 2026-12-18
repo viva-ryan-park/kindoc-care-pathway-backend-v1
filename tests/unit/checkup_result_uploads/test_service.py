@@ -49,7 +49,18 @@ _ACCOUNT = CurrentAccount(
     is_password_change_required=False,
 )
 _CLIENT = ClientInfo(ip_address="203.0.113.5", user_agent="Chrome/1")
-_ROW = ["", "H00007", "홍길동", "1980-01-02", "M", "01012345678", "Y", "채용", "2026-12-01"]
+_ROW = ["H00007", "홍길동", "1980-01-02", "M", "01012345678", "Y", "채용", "2026-12-01", None]
+_HEADERS = (
+    "병원코드",
+    "수검자명",
+    "생년월일",
+    "성별",
+    "휴대폰번호",
+    "정보제공동의 여부",
+    "검진타입",
+    "검진완료일",
+    "병원 소견",
+)
 
 
 async def _template(*small_checkups: SmallCheckup) -> Worksheet:
@@ -70,20 +81,11 @@ def _small(code: str, name: str = "항목", unit: str = "") -> SmallCheckup:
     return SmallCheckup(code=code, name=name, unit=unit)
 
 
-async def test_template_has_legacy_target_headers_in_row_3() -> None:
+async def test_template_has_target_headers_in_row_3() -> None:
+    # 기존 A열 처리결과는 뺀다 (2026-12-18 결정)
     sheet = await _template()
 
-    assert [cell.value for cell in sheet[3]] == [
-        "처리결과",
-        "병원코드",
-        "수검자명",
-        "생년월일",
-        "성별",
-        "휴대폰번호",
-        "정보제공동의 여부",
-        "검진타입",
-        "검진완료일",
-    ]
+    assert tuple(cell.value for cell in sheet[3]) == _HEADERS
 
 
 async def test_template_puts_name_unit_code_in_rows_1_to_3() -> None:
@@ -97,13 +99,14 @@ async def test_template_puts_name_unit_code_in_rows_1_to_3() -> None:
     ]
 
 
-async def test_template_orders_summary_first_then_code_number() -> None:
+async def test_template_orders_by_code_number_including_ch673() -> None:
+    # CH673 도 다른 검사와 같이 번호 순이다 (2026-12-18 결정)
     sheet = await _template(
         _small("CH100"), _small("CH10"), _small("XY1"), _small("CH673"), _small("CH2")
     )
 
     codes = [cell.value for cell in sheet[3]][9:]
-    assert codes == ["CH673", "CH2", "CH10", "CH100", "XY1"]
+    assert codes == ["CH2", "CH10", "CH100", "CH673", "XY1"]
 
 
 async def test_template_has_no_example_row() -> None:
@@ -121,9 +124,9 @@ async def test_template_has_dropdowns_for_all_data_rows() -> None:
         for validation in sheet.data_validations.dataValidation
     }
     assert validations == {
-        f"E4:E{last_row}": '"M,F"',
-        f"G4:G{last_row}": '"Y,N"',
-        f"H4:H{last_row}": '"종합,국가,채용,특수,추가,안과"',
+        f"D4:D{last_row}": '"M,F"',
+        f"F4:F{last_row}": '"Y,N"',
+        f"G4:G{last_row}": '"종합,국가,채용,특수,추가,안과"',
     }
 
 
@@ -135,9 +138,16 @@ def checkup_result_service(mocker: MockerFixture) -> AsyncMock:
 
 
 @pytest.fixture
-def service(mocker: MockerFixture, checkup_result_service: AsyncMock) -> CheckupResultUploadService:
-    repository = mocker.create_autospec(CheckupResultUploadRepository, instance=True)
+def service(repository: AsyncMock, checkup_result_service: AsyncMock) -> CheckupResultUploadService:
     return CheckupResultUploadService(repository, checkup_result_service)
+
+
+@pytest.fixture
+def repository(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(CheckupResultUploadRepository, instance=True)
+    # 3행 코드는 모두 DB 에 있다고 본다
+    mock.find_existing_codes.side_effect = lambda codes: set(codes)
+    return mock
 
 
 def _xlsx(
@@ -145,11 +155,14 @@ def _xlsx(
     codes: tuple[Any, ...] = ("CH131",),
     sheet_title: str = SHEET_TITLE,
     number_formats: dict[str, str] | None = None,
+    headers: tuple[Any, ...] = _HEADERS,
 ) -> bytes:
     """양식 모양의 파일. None 줄은 비워 둔다."""
     workbook = Workbook()
     sheet = workbook.worksheets[0]
     sheet.title = sheet_title
+    for column, header in enumerate(headers, start=1):
+        sheet.cell(row=3, column=column, value=header)
     for column, code in enumerate(codes, start=10):
         sheet.cell(row=3, column=column, value=code)
     for row_number, row in enumerate(rows, start=4):
@@ -169,7 +182,17 @@ def _excel_datetime(text: str) -> datetime:
 
 def _row(*results: Any, **targets: Any) -> list[Any]:
     row = list(_ROW)
-    names = ["", "center", "name", "birthday", "gender", "phone", "consent", "type", "date"]
+    names = [
+        "center",
+        "name",
+        "birthday",
+        "gender",
+        "phone",
+        "consent",
+        "type",
+        "date",
+        "hospital",
+    ]
     for name, value in targets.items():
         row[names.index(name)] = value
     return row + list(results)
@@ -264,6 +287,42 @@ async def test_upload_bulk_reads_cell_types_like_legacy(
         CheckupResultValueData(small_checkup_code="CH2", value="0.00001"),
         CheckupResultValueData(small_checkup_code="CH3", value="줄\n바꿈"),
     )
+
+
+@pytest.mark.parametrize(
+    ("cell", "expected"),
+    [
+        ("  위염 의심_x000D_재검 ", "위염 의심\n재검"),
+        (35, "35"),
+        (None, None),
+        ("   ", None),
+    ],
+)
+async def test_upload_bulk_reads_hospital_summary_from_column_j(
+    service: CheckupResultUploadService,
+    checkup_result_service: AsyncMock,
+    cell: Any,
+    expected: str | None,
+) -> None:
+    await _upload(service, _xlsx(_row("55", hospital=cell)))
+
+    data = _saved_data(checkup_result_service)
+    assert data.hospital_summary == expected
+    assert data.values == (CheckupResultValueData(small_checkup_code="CH131", value="55"),)
+
+
+async def test_upload_bulk_saves_ch673_as_result_value(
+    service: CheckupResultUploadService, checkup_result_service: AsyncMock
+) -> None:
+    # CH673 은 다른 검사와 같은 결과 값이다 (2026-12-18 결정)
+    await _upload(service, _xlsx(_row("55", "이상 소견 없음"), codes=("CH131", "CH673")))
+
+    data = _saved_data(checkup_result_service)
+    assert data.values == (
+        CheckupResultValueData(small_checkup_code="CH131", value="55"),
+        CheckupResultValueData(small_checkup_code="CH673", value="이상 소견 없음"),
+    )
+    assert data.hospital_summary is None
 
 
 async def test_upload_bulk_accepts_all_six_checkup_types(
@@ -438,6 +497,47 @@ async def test_upload_bulk_other_sheet_raises_template(
 ) -> None:
     with pytest.raises(BulkUploadTemplateError):
         await _upload(service, _xlsx(_row("55"), sheet_title="Sheet1"))
+
+
+@pytest.mark.parametrize(
+    ("headers", "columns"),
+    [
+        (("처리결과", *_HEADERS), ["A", "B", "C", "D", "E", "F", "G", "H", "I"]),
+        (_HEADERS[:8], ["I"]),
+        (("병원코드", "수검자명 ", *_HEADERS[2:4], "휴대폰", *_HEADERS[5:]), ["E"]),
+    ],
+)
+async def test_upload_bulk_wrong_target_headers_raises_template_without_saving(
+    service: CheckupResultUploadService,
+    checkup_result_service: AsyncMock,
+    headers: tuple[str, ...],
+    columns: list[str],
+) -> None:
+    # 기본 칸 제목이 제자리에 없으면 잘못된 양식이다. 앞뒤 공백은 보지 않는다 (2026-12-18 결정)
+    with pytest.raises(BulkUploadTemplateError) as raised:
+        await _upload(service, _xlsx(_row("55"), headers=headers))
+
+    assert raised.value.details == [{"columns": columns}]
+    checkup_result_service.save_bulk_checkup_result.assert_not_awaited()
+
+
+async def test_upload_bulk_unknown_code_raises_template_without_saving(
+    service: CheckupResultUploadService,
+    repository: AsyncMock,
+    checkup_result_service: AsyncMock,
+) -> None:
+    # 3행 코드가 DB 에 없으면 값이 비어 있어도 잘못된 양식이다 (2026-12-18 결정)
+    repository.find_existing_codes.side_effect = None
+    repository.find_existing_codes.return_value = {"CH131"}
+
+    with pytest.raises(BulkUploadTemplateError) as raised:
+        await _upload(
+            service, _xlsx(_row("55"), codes=("CH131", "CH999", None, 503, "CH131", "CH 1"))
+        )
+
+    repository.find_existing_codes.assert_awaited_once_with(["CH131", "CH999", "503", "CH 1"])
+    assert raised.value.details == [{"smallCheckupCodes": ["503", "CH 1", "CH999"]}]
+    checkup_result_service.save_bulk_checkup_result.assert_not_awaited()
 
 
 async def test_upload_bulk_too_large_raises_before_reading(

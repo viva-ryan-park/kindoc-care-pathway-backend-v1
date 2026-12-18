@@ -36,8 +36,8 @@ async def download_bulk_template(
     """지금의 결과 입력 항목으로 만든 일괄 등록 양식(xlsx)을 내려준다.
 
     시트 이름·1행 이름·2행 단위·3행 칸 제목과 코드·4행부터 데이터는 기존 양식과 같다.
-    결과 값은 J열의 CH673(종합소견) 다음에, 결과 입력 대상이면서 사용 중인 소분류를
-    CH 번호 순으로 둔다.
+    A~I열은 병원코드부터 병원 소견까지 기본 칸이고(기존 A열 처리결과는 뺌), 결과 값은 J열부터
+    결과 입력 대상이면서 사용 중인 소분류를 CH 번호 순으로 둔다.
     """
     content = await service.build_bulk_template()
     return Response(
@@ -65,7 +65,9 @@ async def upload_bulk(
     결과 메일은 보내지 않는다 (기존과 다름).
 
     - 400 BULK_UPLOAD_FILE_TYPE_INVALID: xlsx 가 아니거나 열 수 없음
-    - 400 BULK_UPLOAD_TEMPLATE_INVALID: 양식 시트가 없음
+    - 400 BULK_UPLOAD_TEMPLATE_INVALID: 양식 시트가 없거나, 3행 기본 칸 제목이 제자리에 없거나
+      (details 에 columns), 3행 검사 코드가 DB 에 없음 (details 에 smallCheckupCodes).
+      이때는 아무 줄도 저장하지 않는다.
     - 400 BULK_UPLOAD_FILE_TOO_LARGE: 5 MB 넘음
     - 400 BULK_UPLOAD_TOO_MANY_ROWS: 데이터 1,000줄 넘음
     """

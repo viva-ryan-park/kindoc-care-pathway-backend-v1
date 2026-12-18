@@ -37,11 +37,6 @@ class CheckupResultValueService:
     def __init__(self, repository: CheckupResultValueRepository) -> None:
         self.repository = repository
 
-    def reject_codes(self, codes: list[str]) -> None:
-        """결과 값으로 받지 않는 코드. 있으면 CheckupResultNotAllowedError (422)."""
-        if codes:
-            raise CheckupResultNotAllowedError(details=[{"smallCheckupCodes": codes}])
-
     async def build_details(
         self, items: list[CheckupResultValueData], gender: int
     ) -> list[CheckupResultDetailCreateData]:

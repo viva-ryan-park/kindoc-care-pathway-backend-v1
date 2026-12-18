@@ -7,3 +7,10 @@ class CheckupResultUploadRepository:
         return await SmallCheckup.filter(is_result_use=True, is_active=True).only(
             "id", "code", "name", "unit"
         )
+
+    async def find_existing_codes(self, codes: list[str]) -> set[str]:
+        """DB 에 있는 소분류 코드. 사용 여부·결과 입력 대상은 보지 않는다."""
+        if not codes:
+            return set()
+        found = await SmallCheckup.filter(code__in=codes).values_list("code", flat=True)
+        return {str(code) for code in found}

@@ -5,6 +5,7 @@ from io import BytesIO
 from typing import Any
 from urllib.parse import quote
 
+import pytest
 from httpx import AsyncClient
 from openpyxl import Workbook, load_workbook
 
@@ -70,8 +71,8 @@ async def test_download_bulk_template_returns_xlsx_with_input_items(
         f"filename*=UTF-8''{quote('검진결과_대상자_일괄등록.xlsx')}"
     )
     sheet = load_workbook(BytesIO(response.content))[SHEET_TITLE]
-    assert [cell.value for cell in sheet[3]][9:] == ["CH673", "CH131"]
-    assert [sheet["K1"].value, sheet["K2"].value] == ["HDL 콜레스테롤", "mg/dL"]
+    assert [cell.value for cell in sheet[3]] == [*_HEADERS, "CH131", "CH673"]
+    assert [sheet["J1"].value, sheet["J2"].value] == ["HDL 콜레스테롤", "mg/dL"]
 
 
 async def test_download_bulk_template_hospital_user_returns_200(client: AsyncClient) -> None:
@@ -89,10 +90,27 @@ async def test_download_bulk_template_no_token_returns_401(client: AsyncClient) 
     assert response.status_code == 401
 
 
-def _xlsx(*rows: list[Any], codes: tuple[str, ...] = ("CH131", "CH673")) -> bytes:
+_HEADERS = [
+    "병원코드",
+    "수검자명",
+    "생년월일",
+    "성별",
+    "휴대폰번호",
+    "정보제공동의 여부",
+    "검진타입",
+    "검진완료일",
+    "병원 소견",
+]
+
+
+def _xlsx(
+    *rows: list[Any], codes: tuple[str, ...] = ("CH131",), headers: list[str] = _HEADERS
+) -> bytes:
     workbook = Workbook()
     sheet = workbook.worksheets[0]
     sheet.title = SHEET_TITLE
+    for column, header in enumerate(headers, start=1):
+        sheet.cell(row=3, column=column, value=header)
     for column, code in enumerate(codes, start=10):
         sheet.cell(row=3, column=column, value=code)
     for row_number, row in enumerate(rows, start=4):
@@ -104,10 +122,13 @@ def _xlsx(*rows: list[Any], codes: tuple[str, ...] = ("CH131", "CH673")) -> byte
 
 
 def _row(
-    center_code: str, *results: Any, name: str = "홍길동", type_label: str = "종합"
+    center_code: str,
+    *results: Any,
+    name: str = "홍길동",
+    type_label: str = "종합",
+    hospital: str | None = None,
 ) -> list[Any]:
     return [
-        None,
         center_code,
         name,
         "1980-01-02",
@@ -116,6 +137,7 @@ def _row(
         "Y",
         type_label,
         "2026-12-01",
+        hospital,
         *results,
     ]
 
@@ -140,7 +162,10 @@ async def _admin_headers(client: AsyncClient) -> dict[str, str]:
 
 
 async def _single_create(
-    client: AsyncClient, headers: dict[str, str], center: CheckupCenter
+    client: AsyncClient,
+    headers: dict[str, str],
+    center: CheckupCenter,
+    hospital: str | None = None,
 ) -> int:
     response = await client.post(
         _SINGLE_URL,
@@ -155,6 +180,7 @@ async def _single_create(
             "checkupType": "TOTAL",
             "checkupDate": "2026-12-01",
             "details": [{"smallCheckupCode": "CH131", "value": "35"}],
+            "hospitalSummary": hospital,
         },
     )
     assert response.status_code == 201, response.text
@@ -171,7 +197,7 @@ async def test_upload_bulk_creates_rows_and_records_audit(client: AsyncClient) -
     data = await _upload(
         client,
         headers,
-        _xlsx(_row("H00007", 55, "이상 소견 없음"), _row("H00007", 60, name="김철수")),
+        _xlsx(_row("H00007", 55, hospital="이상 소견 없음"), _row("H00007", 60, name="김철수")),
     )
 
     assert data == {
@@ -217,7 +243,7 @@ async def test_upload_bulk_existing_result_overwrites_values_and_state(
     data = await _upload(
         client,
         await _headers(client, uploader),
-        _xlsx(_row("H00007", 70, "새 소견", type_label="채용")),
+        _xlsx(_row("H00007", 70, hospital="새 소견", type_label="채용")),
     )
 
     assert data["rows"][0]["status"] == "UPDATED"
@@ -232,13 +258,50 @@ async def test_upload_bulk_existing_result_overwrites_values_and_state(
     assert dispatch.summary_edited_at is not None
     assert dispatch.summary_edited_at > _OLD_EDITED_AT
     summaries = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
-    assert [item.summary for item in summaries] == ["새 소견"]
+    assert [(item.summary, item.account_id) for item in summaries] == [("새 소견", uploader.id)]
     assert await _state_logs(dispatch.id) == [
         ("SUMMARY", "REGISTERED", first_admin.id),
         ("SUMMARY", "REGISTERED", uploader.id),
     ]
     log = await AuditLog.get(action=AuditAction.CHECKUP_RESULT_UPDATED)
     assert log.target_id == str(checkup_result_id)
+
+
+@pytest.mark.parametrize("hospital", ["위염 의심", " 위염 의심 ", None])
+async def test_upload_bulk_overwrite_same_or_blank_hospital_summary_keeps_it(
+    client: AsyncClient, hospital: str | None
+) -> None:
+    # 덮어쓸 때 같은 글이거나 빈 칸이면 병원 소견을 그대로 둔다 (2026-12-18 결정)
+    headers = await _admin_headers(client)
+    center = await create_checkup_center(code="H00007")
+    await _given_hdl()
+    checkup_result_id = await _single_create(client, headers, center, hospital="위염 의심")
+
+    data = await _upload(client, headers, _xlsx(_row("H00007", 70, hospital=hospital)))
+
+    assert data["rows"][0]["status"] == "UPDATED"
+    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
+    summaries = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
+    assert [item.summary for item in summaries] == ["위염 의심"]
+
+
+async def test_upload_bulk_ch673_is_saved_as_result_value(client: AsyncClient) -> None:
+    # CH673 은 다른 검사와 같은 결과 값이다 (2026-12-18 결정)
+    headers = await _admin_headers(client)
+    center = await create_checkup_center(code="H00007")
+    await _given_hdl()
+    await create_small_checkup(code="CH673", name="종합소견")
+
+    data = await _upload(
+        client, headers, _xlsx(_row("H00007", 55, "이상 소견 없음"), codes=("CH131", "CH673"))
+    )
+
+    assert data["successCount"] == 1
+    result = await CheckupResult.get(center_id=center.id)
+    details = await CheckupResultDetail.filter(checkup_result_id=result.id).order_by("id")
+    assert [detail.value for detail in details] == ["55", "이상 소견 없음"]
+    dispatch = await CheckupResultDispatch.get(checkup_result_id=result.id)
+    assert not await CheckupResultSummary.filter(dispatch_id=dispatch.id).exists()
 
 
 async def test_upload_bulk_confirmed_result_fails_row_and_keeps_values(
@@ -305,30 +368,58 @@ async def test_upload_bulk_hospital_user_fails_only_rows_out_of_scope(
     ]
 
 
-async def test_upload_bulk_unknown_code_with_value_fails_row(client: AsyncClient) -> None:
+async def test_upload_bulk_unknown_code_returns_400_and_saves_nothing(
+    client: AsyncClient,
+) -> None:
+    # 3행 코드가 DB 에 없으면 값이 비어 있어도 잘못된 양식이다 (2026-12-18 결정)
     headers = await _admin_headers(client)
-    await create_checkup_center(code="H00007")
+    center = await create_checkup_center(code="H00007")
     await _given_hdl()
 
-    data = await _upload(
-        client,
-        headers,
-        _xlsx(
-            _row("H00007", 55, None, "1"),
-            _row("H00007", 55, name="김철수"),
-            codes=("CH131", "CH503", "CH 520"),
-        ),
+    response = await client.post(
+        _UPLOAD_URL,
+        headers=headers,
+        files={
+            "file": (
+                "결과.xlsx",
+                _xlsx(_row("H00007", 55), codes=("CH131", "CH503", "CH 520")),
+                _XLSX,
+            )
+        },
     )
 
-    assert data["rows"] == [
-        {
-            "row": 4,
-            "status": "FAILED",
-            "reason": "CHECKUP_CODE_UNKNOWN",
-            "smallCheckupCodes": ["CH 520"],
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "BULK_UPLOAD_TEMPLATE_INVALID"
+    assert response.json()["error"]["details"] == [{"smallCheckupCodes": ["CH 520", "CH503"]}]
+    assert not await CheckupResult.filter(center_id=center.id).exists()
+
+
+async def test_upload_bulk_old_template_with_result_column_returns_400(
+    client: AsyncClient,
+) -> None:
+    # 기존 양식(A열 처리결과)은 기본 칸 제목이 제자리에 없어 잘못된 양식이다 (2026-12-18 결정)
+    headers = await _admin_headers(client)
+    center = await create_checkup_center(code="H00007")
+    await _given_hdl()
+
+    response = await client.post(
+        _UPLOAD_URL,
+        headers=headers,
+        files={
+            "file": (
+                "결과.xlsx",
+                _xlsx([None, *_row("H00007", 55)], headers=["처리결과", *_HEADERS[:8]]),
+                _XLSX,
+            )
         },
-        {"row": 5, "status": "CREATED", "reason": None, "smallCheckupCodes": None},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "BULK_UPLOAD_TEMPLATE_INVALID"
+    assert response.json()["error"]["details"] == [
+        {"columns": ["A", "B", "C", "D", "E", "F", "G", "H", "I"]}
     ]
+    assert not await CheckupResult.filter(center_id=center.id).exists()
 
 
 async def test_upload_bulk_inactive_code_with_value_fails_row(client: AsyncClient) -> None:

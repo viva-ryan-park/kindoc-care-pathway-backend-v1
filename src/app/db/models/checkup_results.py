@@ -155,7 +155,7 @@ class CheckupResultSummary(Model, BaseMixin):
     """종합소견 (기존 checkup_result_dispatches__summary 와 같은 칸).
 
     고치지 않고 바뀔 때마다 줄을 더한다. 화면의 확정 소견은 가장 최근 HUMAN_CONFIRMED 줄이다.
-    기존과 달리 결과의 CH673 을 덮어쓰지 않는다 (2026-12-17 결정).
+    확정해도 검사 결과 값은 바꾸지 않는다 (2026-12-17 결정, 기존은 CH673 에 덮어씀).
     """
 
     dispatch: fields.ForeignKeyRelation[CheckupResultDispatch] = fields.ForeignKeyField(

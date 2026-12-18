@@ -31,7 +31,7 @@ async def create_checkup_result(
 ) -> ApiResponse[CheckupResultCreateResponse]:
     """현장 검진 결과를 하나 등록한다. 검진일은 날짜로 받아 그날 0시(KST)로 저장한다.
 
-    병원 소견은 hospitalSummary 로 받는다. 결과 값에 CH673(종합소견)을 넣으면 거절한다.
+    병원 소견은 hospitalSummary 로 받는다.
 
     - 403 CENTER_ACCESS_DENIED: 병원 담당자가 범위 밖 센터로 등록
     - 404 CENTER_CODE_NOT_FOUND: 없는 병원코드
@@ -40,7 +40,7 @@ async def create_checkup_result(
     - 422 CHECKUP_RESULT_VALUE_EMPTY: 빈 결과 값
     - 422 CENTER_NOT_OPERATING: 운영하지 않는 센터
     - 422 CHECKUP_CODE_UNKNOWN: 없는 검사 코드
-    - 422 CHECKUP_RESULT_NOT_ALLOWED: 결과 값에 CH673, 결과 입력 대상이 아니거나 사용 중지인 항목
+    - 422 CHECKUP_RESULT_NOT_ALLOWED: 결과 입력 대상이 아니거나 사용 중지인 항목
     - 422 CHECKUP_RESULT_VALUE_INVALID: 값 형식이 틀림
     - 400 VALIDATION_ERROR: 형식이 틀림, 결과 값이 하나도 없음
     """

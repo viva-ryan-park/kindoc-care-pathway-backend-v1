@@ -7,6 +7,7 @@ from typing import Any
 from zipfile import BadZipFile
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.utils import get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.datavalidation import DataValidation
 from starlette.concurrency import run_in_threadpool
@@ -29,7 +30,8 @@ from app.checkup_results.service import CheckupResultService
 from app.core.exceptions import RequestError
 from app.enums.checkup_results import CheckupType
 
-# 시트 이름·행 배치·A~I 칸은 기존 양식과 같다. 그래야 병원이 가진 예전 양식도 올릴 수 있다.
+# 시트 이름·행 배치는 기존 양식과 같다. 기존 A열 처리결과는 빼고(결과는 응답으로 준다)
+# I열에 병원 소견을 둔다 (2026-12-18 결정).
 SHEET_TITLE = "검진결과지발송 업로드 양식"
 NAME_ROW = 1
 UNIT_ROW = 2
@@ -41,8 +43,8 @@ MAX_FILE_BYTES = 5 * 1024 * 1024
 _XLSX_SUFFIX = ".xlsx"
 # 결과 값은 J(10)열부터
 FIRST_RESULT_COLUMN = 10
+# 3행의 기본 칸 제목. 하나라도 제자리에 없으면 잘못된 양식이다 (2026-12-18 결정).
 _TARGET_HEADERS = (
-    "처리결과",
     "병원코드",
     "수검자명",
     "생년월일",
@@ -51,6 +53,7 @@ _TARGET_HEADERS = (
     "정보제공동의 여부",
     "검진타입",
     "검진완료일",
+    "병원 소견",
 )
 GENDER_LABELS = {"M": 1, "F": 2}
 CONSENT_LABELS = ("Y", "N")
@@ -63,18 +66,24 @@ CHECKUP_TYPE_LABELS = {
     "추가": CheckupType.ADDITIONAL,
     "안과": CheckupType.OPHTHALMOLOGY,
 }
-# 종합소견은 기존 양식처럼 결과 값 맨 앞(J열)에 둔다
-_SUMMARY_CHECKUP_CODE = "CH673"
 _CODE_NUMBER = re.compile(r"CH(\d+)")
-# 드롭다운을 거는 열 (E 성별, G 정보제공동의, H 검진타입)
-_GENDER_COLUMN = "E"
-_CONSENT_COLUMN = "G"
-_CHECKUP_TYPE_COLUMN = "H"
+# 드롭다운을 거는 열 (D 성별, F 정보제공동의, G 검진타입)
+_GENDER_COLUMN = "D"
+_CONSENT_COLUMN = "F"
+_CHECKUP_TYPE_COLUMN = "G"
 _TARGET_COLUMN_COUNT = len(_TARGET_HEADERS)
-# A~I 칸의 자리 (0부터). A 처리결과는 읽지 않는다.
-_CENTER_CODE, _NAME, _BIRTHDAY, _GENDER, _PHONE, _CONSENT, _CHECKUP_TYPE, _CHECKUP_DATE = range(
-    1, 9
-)
+# A~I 칸의 자리 (0부터)
+(
+    _CENTER_CODE,
+    _NAME,
+    _BIRTHDAY,
+    _GENDER,
+    _PHONE,
+    _CONSENT,
+    _CHECKUP_TYPE,
+    _CHECKUP_DATE,
+    _HOSPITAL_SUMMARY,
+) = range(len(_TARGET_HEADERS))
 # DB 칸 길이와 같게 둔다 (개별 등록 요청과 같음).
 _TARGET_NAME_MAX_LENGTH = 50
 _CENTER_CODE_MAX_LENGTH = 50
@@ -130,7 +139,8 @@ class CheckupResultUploadService:
         한 줄이 실패해도 다음 줄로 넘어간다 (기존과 같음). 줄마다 따로 저장한다.
 
         - xlsx 가 아니거나 열 수 없음: BulkUploadFileTypeError (400)
-        - 양식 시트가 없음: BulkUploadTemplateError (400)
+        - 양식 시트가 없거나, 3행 기본 칸 제목이 제자리에 없거나, 3행 검사 코드가 DB 에
+          없음: BulkUploadTemplateError (400). 이때는 아무 줄도 저장하지 않는다.
         - 5 MB 넘음: BulkUploadFileTooLargeError (400)
         - 데이터 1,000줄 넘음: BulkUploadTooManyRowsError (400)
         """
@@ -138,7 +148,10 @@ class CheckupResultUploadService:
             raise BulkUploadFileTypeError()
         if len(content) > MAX_FILE_BYTES:
             raise BulkUploadFileTooLargeError(details=[{"maxBytes": MAX_FILE_BYTES}])
-        sheet_rows = await run_in_threadpool(_read_sheet, content)
+        codes, sheet_rows = await run_in_threadpool(_read_sheet, content)
+        unknown_codes = sorted(set(codes) - await self.repository.find_existing_codes(codes))
+        if unknown_codes:
+            raise BulkUploadTemplateError(details=[{"smallCheckupCodes": unknown_codes}])
 
         rows = [await self._upload_row(sheet_row, account, client) for sheet_row in sheet_rows]
         failed_count = sum(1 for row in rows if row.status == "FAILED")
@@ -165,9 +178,7 @@ class CheckupResultUploadService:
 
 
 def _template_order(code: str) -> tuple[int, int, str]:
-    """CH673 맨 앞, 그다음 CH 뒤 숫자 순 (기존 양식과 같음). 모양이 다른 코드는 맨 뒤에 코드 순."""
-    if code == _SUMMARY_CHECKUP_CODE:
-        return (0, 0, code)
+    """CH 뒤 숫자 순. 모양이 다른 코드는 맨 뒤에 코드 순 (CH673 도 다른 코드와 같다)."""
     if match := _CODE_NUMBER.fullmatch(code):
         return (1, int(match.group(1)), code)
     return (2, 0, code)
@@ -222,8 +233,11 @@ class _RowError(Exception):
         self.small_checkup_codes = small_checkup_codes
 
 
-def _read_sheet(content: bytes) -> list[_SheetRow]:
-    """양식 시트의 데이터 줄을 읽는다. 서식만 남은 빈 줄은 건너뛴다 (기존과 같음)."""
+def _read_sheet(content: bytes) -> tuple[list[str], list[_SheetRow]]:
+    """3행의 검사 코드와 데이터 줄을 읽는다. 서식만 남은 빈 줄은 건너뛴다 (기존과 같음).
+
+    3행 기본 칸 제목이 제자리에 없으면 BulkUploadTemplateError (details 에 어긋난 열).
+    """
     try:
         workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
     except (InvalidFileException, BadZipFile, KeyError, ValueError, OSError) as error:
@@ -232,11 +246,13 @@ def _read_sheet(content: bytes) -> list[_SheetRow]:
         if SHEET_TITLE not in workbook.sheetnames:
             raise BulkUploadTemplateError()
         sheet = workbook[SHEET_TITLE]
-        codes = [
+        header = [
             cell.value
             for row in sheet.iter_rows(min_row=CODE_ROW, max_row=CODE_ROW)
             for cell in row
-        ][_TARGET_COLUMN_COUNT:]
+        ]
+        _check_target_headers(header[:_TARGET_COLUMN_COUNT])
+        codes = [_code(value) for value in header[_TARGET_COLUMN_COUNT:]]
         sheet_rows: list[_SheetRow] = []
         for row_number, cells in enumerate(
             sheet.iter_rows(min_row=FIRST_DATA_ROW), start=FIRST_DATA_ROW
@@ -250,13 +266,32 @@ def _read_sheet(content: bytes) -> list[_SheetRow]:
                 _ResultCell(code=code, value=cell.value, number_format=cell.number_format)
                 for code, cell in zip(codes, cells[_TARGET_COLUMN_COUNT:], strict=False)
                 # 3행에 코드가 없거나 셀이 비면 건너뛴다 (기존과 같음)
-                if isinstance(code, str) and code and cell.value not in (None, "")
+                if code is not None and cell.value not in (None, "")
             )
             padding = (None,) * (_TARGET_COLUMN_COUNT - len(targets))
             sheet_rows.append(_SheetRow(row=row_number, targets=targets + padding, results=results))
-        return sheet_rows
+        return [code for code in dict.fromkeys(codes) if code is not None], sheet_rows
     finally:
         workbook.close()
+
+
+def _check_target_headers(header: list[Any]) -> None:
+    """3행 A~I 의 기본 칸 제목이 양식과 같은지 본다. 앞뒤 공백은 보지 않는다."""
+    padded = header + [None] * (_TARGET_COLUMN_COUNT - len(header))
+    columns = [
+        get_column_letter(index)
+        for index, (value, expected) in enumerate(zip(padded, _TARGET_HEADERS, strict=True), 1)
+        if not isinstance(value, str) or value.strip() != expected
+    ]
+    if columns:
+        raise BulkUploadTemplateError(details=[{"columns": columns}])
+
+
+def _code(value: Any) -> str | None:
+    """3행의 검사 코드. 비어 있으면 None (그 열은 읽지 않는다)."""
+    if value is None or value == "":
+        return None
+    return value if isinstance(value, str) else str(value)
 
 
 def _walk_in_data(sheet_row: _SheetRow) -> WalkInCheckupResultData:
@@ -278,10 +313,6 @@ def _walk_in_data(sheet_row: _SheetRow) -> WalkInCheckupResultData:
     values = tuple(_value(cell) for cell in sheet_row.results)
     if not values:
         raise _RowError(CHECKUP_RESULT_VALUE_EMPTY)
-    # J열 CH673 은 결과 값이 아니라 병원 소견이다 (기존 양식과 같음)
-    hospital_summary = next(
-        (item.value for item in values if item.small_checkup_code == _SUMMARY_CHECKUP_CODE), None
-    )
     return WalkInCheckupResultData(
         target_name=target_name,
         target_gender=GENDER_LABELS[gender],
@@ -291,9 +322,17 @@ def _walk_in_data(sheet_row: _SheetRow) -> WalkInCheckupResultData:
         center_code=center_code,
         checkup_type=CHECKUP_TYPE_LABELS[checkup_type],
         checkup_date=checkup_date,
-        values=tuple(item for item in values if item.small_checkup_code != _SUMMARY_CHECKUP_CODE),
-        hospital_summary=hospital_summary,
+        values=values,
+        hospital_summary=_hospital_summary(targets[_HOSPITAL_SUMMARY]),
     )
+
+
+def _hospital_summary(value: Any) -> str | None:
+    """병원 소견 칸. 앞뒤 공백을 지우고, 비어 있으면 None (그대로 둔다)."""
+    if value is None:
+        return None
+    text = str(value).replace(_EXCEL_CARRIAGE_RETURN, "\n").strip()
+    return text or None
 
 
 def _text(value: Any, max_length: int, reason: str) -> str:

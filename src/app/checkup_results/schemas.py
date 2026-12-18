@@ -49,7 +49,7 @@ class CheckupResultCreateRequest(RequestSchema):
     checkup_type: CheckupType = Field(description="검진 타입")
     checkup_date: date = Field(description="검진일. 그날 0시(KST)로 저장한다")
     details: list[CheckupResultDetailItem] = Field(
-        min_length=1, description="소분류별 결과 값. 하나 이상. CH673(종합소견)은 받지 않는다"
+        min_length=1, description="소분류별 결과 값. 하나 이상"
     )
     hospital_summary: str | None = Field(
         default=None,
@@ -128,7 +128,7 @@ class WalkInCheckupResultData:
     checkup_type: CheckupType
     checkup_date: date
     values: tuple[CheckupResultValueData, ...]
-    # 병원 원래 소견. 없으면 None (개별 등록·수정은 hospitalSummary, 일괄 등록은 J열 CH673)
+    # 병원 소견. 없으면 None (개별 등록·수정은 hospitalSummary, 일괄 등록은 병원 소견 칸)
     hospital_summary: str | None = None
 
 

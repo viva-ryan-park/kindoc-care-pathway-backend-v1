@@ -15,7 +15,6 @@ from app.checkup_centers.exceptions import CenterNotOperatingError
 from app.checkup_centers.service import CheckupCenterService
 from app.checkup_result_values.exceptions import (
     CheckupCodeUnknownError,
-    CheckupResultNotAllowedError,
 )
 from app.checkup_result_values.repository import CheckupResultValueRepository
 from app.checkup_result_values.service import CheckupResultValueService
@@ -311,10 +310,18 @@ async def test_create_checkup_result_blank_hospital_summary_saves_no_summary(
     repository.create_checkup_result_summary.assert_not_awaited()
 
 
-async def test_create_checkup_result_summary_code_in_details_raises_not_allowed(
-    service: CheckupResultService, repository: AsyncMock, value_repository: AsyncMock
+async def test_create_checkup_result_ch673_is_saved_as_result_value(
+    service: CheckupResultService,
+    repository: AsyncMock,
+    value_repository: AsyncMock,
+    mocker: MockerFixture,
 ) -> None:
-    # 병원 소견은 hospitalSummary 로만 받는다 (2026-12-18 결정)
+    # CH673 은 다른 검사와 같은 결과 값이다 (2026-12-18 결정)
+    value_repository.find_small_checkups_by_codes.return_value = [
+        _small_checkup(mocker),
+        _small_checkup(mocker, id=673, code="CH673", unit=""),
+    ]
+    _given_saved(repository, mocker)
     request = _request(
         details=[
             {"small_checkup_code": "CH131", "value": "55"},
@@ -322,12 +329,12 @@ async def test_create_checkup_result_summary_code_in_details_raises_not_allowed(
         ]
     )
 
-    with pytest.raises(CheckupResultNotAllowedError) as error:
-        await service.create_checkup_result(request, _ADMIN, _CLIENT)
+    await service.create_checkup_result(request, _ADMIN, _CLIENT)
 
-    assert error.value.details == [{"smallCheckupCodes": ["CH673"]}]
-    value_repository.find_small_checkups_by_codes.assert_not_awaited()
-    repository.create_checkup_result.assert_not_awaited()
+    value_repository.find_small_checkups_by_codes.assert_awaited_once_with(["CH131", "CH673"])
+    details = repository.create_checkup_result_details.await_args.args[1]
+    assert [detail.small_checkup_id for detail in details] == [131, 673]
+    repository.create_checkup_result_summary.assert_not_awaited()
 
 
 async def test_create_checkup_result_without_consent_raises_consent_required(

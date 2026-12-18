@@ -37,8 +37,6 @@ from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.enums.checkup_results import ReservationType, SummaryKind, SummaryState
 from app.lib.timezones import KST
 
-# 종합소견 소분류. 개별 등록·수정의 결과 값으로는 받지 않는다 (2026-12-18 결정).
-_SUMMARY_CHECKUP_CODE = "CH673"
 # 감사 기록에 남기는 등록 방법
 _SOURCE_SINGLE = "SINGLE"
 _SOURCE_BULK = "BULK"
@@ -70,7 +68,6 @@ class CheckupResultService:
         - 없는 병원코드: CenterCodeNotFoundError (404)
         - 운영하지 않는 센터: CenterNotOperatingError (422)
         - 다룰 수 없는 센터: CenterAccessDeniedError (403)
-        - 결과 값에 CH673: CheckupResultNotAllowedError (422)
         - 없는 검사 코드: CheckupCodeUnknownError (422)
         - 결과 입력 대상이 아니거나 사용 중지인 항목: CheckupResultNotAllowedError (422)
         - 값 형식이 틀림: CheckupResultValueInvalidError (422)
@@ -101,7 +98,8 @@ class CheckupResultService:
 
         검사는 개별 등록과 같고, 같은 결과가 있을 때만 다르다.
         - 소견확정 전이고 발송 상태가 없으면: 결과 값을 모두 바꾸고
-          종합소견 상태를 등록완료로 되돌린다
+          종합소견 상태를 등록완료로 되돌린다. 병원 소견은 지금과 다를 때만 한 줄 더하고,
+          비어 있으면 그대로 둔다 (2026-12-18 결정)
         - 소견확정이거나 발송 상태가 있으면: CheckupResultLockedError (409)
         """
         prepared = await self._prepare(data, account)
@@ -225,9 +223,6 @@ class CheckupResultService:
         if empty_codes:
             raise CheckupResultValueEmptyError(details=[{"smallCheckupCodes": empty_codes}])
         center_id = await self._center_id(data.center_code, account)
-        # 병원 소견은 hospitalSummary(일괄 등록은 J열)로만 받는다 (2026-12-18 결정)
-        if any(item.small_checkup_code == _SUMMARY_CHECKUP_CODE for item in data.values):
-            self.value_service.reject_codes([_SUMMARY_CHECKUP_CODE])
         details = await self.value_service.build_details(list(data.values), data.target_gender)
         # 조회 조건의 시각은 Tortoise 가 UTC 로 바꾸지 않아 직접 바꾼다 (저장은 UTC).
         checkup_date = datetime.combine(data.checkup_date, time.min, KST).astimezone(UTC)
@@ -279,8 +274,11 @@ class CheckupResultService:
         await self.repository.create_checkup_result_details(checkup_result_id, prepared.details)
         await self.repository.reset_walk_in_dispatch(dispatch.id, _dispatch_data(prepared, account))
         await self._log_registered(dispatch.id, account)
-        # 덮어쓸 때도 새 병원 소견을 한 줄 더한다 (2026-12-17 결정)
-        if prepared.hospital_summary:
+        if (
+            prepared.hospital_summary
+            and prepared.hospital_summary
+            != await self.repository.find_latest_hospital_summary(dispatch.id)
+        ):
             await self._create_hospital_summary(dispatch.id, prepared.hospital_summary, account)
 
     async def _log_registered(self, dispatch_id: int, account: CurrentAccount) -> None:

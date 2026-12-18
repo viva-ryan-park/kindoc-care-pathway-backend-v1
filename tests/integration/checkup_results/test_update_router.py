@@ -286,15 +286,15 @@ async def test_update_checkup_result_without_hospital_summary_field_returns_400(
     assert not await AuditLog.filter(action=AuditAction.CHECKUP_RESULT_UPDATED).exists()
 
 
-async def test_update_checkup_result_summary_code_in_details_returns_422(
+async def test_update_checkup_result_ch673_is_saved_as_result_value(
     client: AsyncClient,
 ) -> None:
+    # CH673 은 다른 검사와 같은 결과 값이다. 병원 소견과는 상관없다 (2026-12-18 결정)
     headers = await _admin_headers(client)
     await create_checkup_center(code="H00007")
     await _given_items()
     checkup_result_id = await _registered(client, headers)
     body = _body(
-        targetName="김철수",
         details=[
             {"smallCheckupCode": "CH131", "value": "35"},
             {"smallCheckupCode": "CH673", "value": "위염 의심"},
@@ -303,10 +303,9 @@ async def test_update_checkup_result_summary_code_in_details_returns_422(
 
     response = await client.put(f"{_URL}/{checkup_result_id}", json=body, headers=headers)
 
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "CHECKUP_RESULT_NOT_ALLOWED"
-    assert response.json()["error"]["details"] == [{"smallCheckupCodes": ["CH673"]}]
-    assert (await CheckupResult.get(id=checkup_result_id)).target_name == "홍길동"
+    assert response.status_code == 200
+    details = await CheckupResultDetail.filter(checkup_result_id=checkup_result_id).order_by("id")
+    assert [detail.value for detail in details] == ["35", "위염 의심"]
     assert await _hospital_summaries(checkup_result_id) == []
 
 
