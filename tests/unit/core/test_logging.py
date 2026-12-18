@@ -24,6 +24,11 @@ def _settings(*, log_json: bool) -> Settings:
         _env_file=None,
         database_url=_DATABASE_URL,
         jwt_secret=SecretStr(_JWT_SECRET),
+        innerpink_base_url="http://innerpink.invalid",
+        innerpink_api_key=SecretStr("unit-test-only-innerpink-key"),  # pragma: allowlist secret
+        ai_callback_api_key=SecretStr(
+            "unit-test-only-ai-callback-key-" + "0" * 40
+        ),  # pragma: allowlist secret
         log_json=log_json,
         log_level="INFO",
     )

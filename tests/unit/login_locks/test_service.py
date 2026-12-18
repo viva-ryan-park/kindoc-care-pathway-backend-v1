@@ -28,6 +28,11 @@ def _settings(**overrides: int) -> Settings:
         jwt_secret=SecretStr(
             "unit-test-only-jwt-secret-for-login-locks-" + "0" * 30
         ),  # pragma: allowlist secret
+        innerpink_base_url="http://innerpink.invalid",
+        innerpink_api_key=SecretStr("unit-test-only-innerpink-key"),  # pragma: allowlist secret
+        ai_callback_api_key=SecretStr(
+            "unit-test-only-ai-callback-key-" + "0" * 40
+        ),  # pragma: allowlist secret
         login_lock_ip_fail_limit=5,
         login_lock_ip_window_seconds=600,
         login_lock_ip_lock_seconds=600,

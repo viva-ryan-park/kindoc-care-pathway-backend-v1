@@ -23,6 +23,10 @@ _MYSQL_IMAGE = "mysql:9.7.4"
 TEST_JWT_SECRET = (
     "integration-test-only-jwt-secret-0123456789-0123456789abcdefghij"  # pragma: allowlist secret
 )
+TEST_INNERPINK_API_KEY = "integration-test-only-innerpink-key"  # pragma: allowlist secret
+TEST_AI_CALLBACK_API_KEY = (
+    "integration-test-only-ai-callback-key-0123456789-0123456789abcdef"  # pragma: allowlist secret
+)
 _MYSQL_PORT = 3306
 
 
@@ -41,6 +45,10 @@ async def app(database_url: str) -> AsyncIterator[FastAPI]:
     os.environ["DATABASE_URL"] = database_url
     os.environ["ENVIRONMENT"] = "test"
     os.environ["JWT_SECRET"] = TEST_JWT_SECRET
+    # AI 서버에는 실제로 보내지 않는다. 보내는 시험은 클라이언트를 바꿔 끼운다.
+    os.environ["INNERPINK_BASE_URL"] = "http://innerpink.invalid"
+    os.environ["INNERPINK_API_KEY"] = TEST_INNERPINK_API_KEY
+    os.environ["AI_CALLBACK_API_KEY"] = TEST_AI_CALLBACK_API_KEY
     # 로컬 .env 는 Secure 를 끄므로, 운영과 같은 값으로 고정한다.
     os.environ["REFRESH_COOKIE_SECURE"] = "true"
     get_settings.cache_clear()

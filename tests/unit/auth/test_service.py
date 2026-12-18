@@ -105,6 +105,11 @@ def service(
     settings = Settings(
         database_url="mysql://unit:unit@127.0.0.1:1/unit",  # pragma: allowlist secret
         jwt_secret=SecretStr(_JWT_SECRET),
+        innerpink_base_url="http://innerpink.invalid",
+        innerpink_api_key=SecretStr("unit-test-only-innerpink-key"),  # pragma: allowlist secret
+        ai_callback_api_key=SecretStr(
+            "unit-test-only-ai-callback-key-" + "0" * 40
+        ),  # pragma: allowlist secret
         login_token_seconds=3600,
         refreshed_access_token_seconds=10800,
         refreshed_refresh_token_seconds=7200,
@@ -1027,6 +1032,11 @@ async def test_change_password_history_count_setting_is_used(
     settings = Settings(
         database_url="mysql://unit:unit@127.0.0.1:1/unit",  # pragma: allowlist secret
         jwt_secret=SecretStr(_JWT_SECRET),
+        innerpink_base_url="http://innerpink.invalid",
+        innerpink_api_key=SecretStr("unit-test-only-innerpink-key"),  # pragma: allowlist secret
+        ai_callback_api_key=SecretStr(
+            "unit-test-only-ai-callback-key-" + "0" * 40
+        ),  # pragma: allowlist secret
         password_history_count=5,
     )
     service = AuthService(account_service, audit_service, login_lock_service, settings)
@@ -1161,6 +1171,11 @@ async def test_login_and_refresh_pass_inactive_days_setting(
     settings = Settings(
         database_url="mysql://unit:unit@127.0.0.1:1/unit",  # pragma: allowlist secret
         jwt_secret=SecretStr(_JWT_SECRET),
+        innerpink_base_url="http://innerpink.invalid",
+        innerpink_api_key=SecretStr("unit-test-only-innerpink-key"),  # pragma: allowlist secret
+        ai_callback_api_key=SecretStr(
+            "unit-test-only-ai-callback-key-" + "0" * 40
+        ),  # pragma: allowlist secret
         account_inactive_days=30,
     )
     service = AuthService(account_service, audit_service, login_lock_service, settings)

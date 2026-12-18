@@ -99,6 +99,11 @@ def service(
     settings = Settings(
         database_url="mysql://unit:unit@127.0.0.1:1/unit",  # pragma: allowlist secret
         jwt_secret=SecretStr("unit-test-only-jwt-secret-for-account-service-" + "0" * 30),
+        innerpink_base_url="http://innerpink.invalid",
+        innerpink_api_key=SecretStr("unit-test-only-innerpink-key"),  # pragma: allowlist secret
+        ai_callback_api_key=SecretStr(
+            "unit-test-only-ai-callback-key-" + "0" * 40
+        ),  # pragma: allowlist secret
         account_inactive_days=_INACTIVE_DAYS,
     )
     return AccountService(repository, audit_service, center_service, login_lock_service, settings)

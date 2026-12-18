@@ -1,9 +1,9 @@
 """앱 설정. 환경 변수와 .env 에서 읽는다 — 다른 곳에서 os.environ 을 직접 읽지 않는다."""
 
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 type Environment = Literal["local", "dev", "qa", "prod", "test"]
@@ -54,6 +54,32 @@ class Settings(BaseSettings):
     # 리프레시 토큰 쿠키에 Secure 를 붙인다.
     # 로컬은 http 라 Secure 쿠키가 저장되지 않아 로컬에서만 끈다.
     refresh_cookie_secure: bool = True
+
+    # AI 서버(이너핑크). 키는 기본값을 두지 않는다. 값이 빠지면 앱이 시작할 때 실패한다.
+    # 개발·QA·운영은 https 만 쓴다 (2026-12-18 결정). 로컬·테스트만 더미 서버의 http 를 허용한다.
+    innerpink_base_url: str = Field(min_length=1)
+    # 보낼 때 Authorization 헤더에 그대로 싣는다 (기존과 같음).
+    innerpink_api_key: SecretStr = Field(min_length=1)
+    # AI 서버가 콜백에 x-adoc-api-key 로 싣는 키. 콜백 주소에서만 확인한다 (64자 이상).
+    ai_callback_api_key: SecretStr = Field(min_length=64)
+    # 연결 3초·응답 10초. 연결 실패와 502·503·504 에만 다시 보낸다 (응답 지연은 다시 보내지 않음).
+    innerpink_connect_timeout_seconds: float = Field(default=3, gt=0)
+    innerpink_read_timeout_seconds: float = Field(default=10, gt=0)
+    innerpink_retry_count: int = Field(default=2, ge=0)
+    # 소견생성중·등록완료가 이만큼 지나면 종합소견 재생성을 허용한다 (2026-12-18 결정, 10분).
+    ai_regenerate_wait_seconds: int = Field(default=600, ge=1)
+
+    @model_validator(mode="after")
+    def _require_https_outside_local(self) -> Self:
+        """개발·QA·운영에서 AI 서버 주소가 https 가 아니면 시작하지 않는다.
+
+        키와 검진 결과가 헤더·본문에 그대로 실리므로 http 로는 보내지 않는다.
+        """
+        if self.environment not in ("local", "test") and not self.innerpink_base_url.startswith(
+            "https://"
+        ):
+            raise ValueError("INNERPINK_BASE_URL 은 개발·QA·운영에서 https:// 로 시작해야 한다")
+        return self
 
     @property
     def docs_enabled(self) -> bool:

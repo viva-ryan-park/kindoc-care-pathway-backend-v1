@@ -1,0 +1,254 @@
+"""AI 서버(이너핑크) 클라이언트 — httpx.MockTransport 로 HTTP 를 흉내 낸다."""
+
+import json
+from collections.abc import Callable, Iterator
+from datetime import date
+
+import httpx
+import pytest
+from loguru import logger
+from pytest_mock import MockerFixture
+
+from app.integrations.innerpink.client import InnerpinkClient
+from app.integrations.innerpink.exceptions import InnerpinkNotFoundError, InnerpinkRequestError
+from app.integrations.innerpink.schemas import QueueCheckupDetail, QueueRequest
+
+_API_KEY = "unit-test-only-innerpink-key"  # pragma: allowlist secret
+_RESULT_KEY = "3f2b8c1e-9a4d-4c7b-8e21-5d6f0a9b1c2d"
+
+Handler = Callable[[httpx.Request], httpx.Response]
+
+
+@pytest.fixture(autouse=True)
+def no_backoff(mocker: MockerFixture) -> None:
+    mocker.patch("app.integrations.innerpink.client.asyncio.sleep", mocker.AsyncMock())
+
+
+@pytest.fixture
+def logs() -> Iterator[list[dict[str, object]]]:
+    records: list[dict[str, object]] = []
+    handler_id = logger.add(
+        lambda message: records.append(
+            {"event": message.record["message"], **message.record["extra"]}
+        ),
+        level="INFO",
+    )
+    yield records
+    logger.remove(handler_id)
+
+
+def _client(handler: Handler, *, retry_count: int = 2) -> InnerpinkClient:
+    return InnerpinkClient(
+        base_url="https://innerpink.test/",
+        api_key=_API_KEY,
+        connect_timeout_seconds=3,
+        read_timeout_seconds=10,
+        retry_count=retry_count,
+        transport=httpx.MockTransport(handler),
+    )
+
+
+def _request() -> QueueRequest:
+    return QueueRequest(
+        examinee_id=_RESULT_KEY,
+        transaction_id="enq_20261218_abc",
+        name="홍길동",
+        birthday=date(1980, 1, 2),
+        gender=1,
+        center_name="강남센터",
+        center_code="H00007",
+        checkup_date=date(2026, 12, 1),
+        checkup_type="TOTAL",
+        checkup_details=[
+            QueueCheckupDetail(
+                small_checkup_code="CH131",
+                small_checkup_name="공복혈당",
+                middle_checkup_code="EX01",
+                middle_checkup_name="혈액검사",
+                large_checkup_code="CA1",
+                large_checkup_name="검체검사",
+                value="105",
+                unit="mg/dL",
+                is_positive=None,
+                male_min=70.0,
+                male_max=99.0,
+                female_min=70.0,
+                female_max=99.0,
+                basic_graph_type=0,
+                detail_graph_type=1,
+                is_warning=True,
+            )
+        ],
+    )
+
+
+def _answer(*status_codes: int) -> tuple[Handler, list[httpx.Request]]:
+    """보낸 요청을 모으고, 차례대로 주어진 상태 코드로 답한다."""
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(status_codes[len(sent) - 1], json={"state": "enqueued"})
+
+    return handler, sent
+
+
+async def test_enqueue_puts_body_with_authorization_header() -> None:
+    handler, sent = _answer(200)
+
+    await _client(handler).enqueue(_request())
+
+    [request] = sent
+    assert (request.method, str(request.url)) == ("PUT", "https://innerpink.test/queue/enqueue")
+    # Bearer 없이 키 그대로 (기존과 같음)
+    assert request.headers["Authorization"] == _API_KEY
+    body = json.loads(request.content)
+    assert body["examinee_id"] == _RESULT_KEY
+    assert body["transaction_id"] == "enq_20261218_abc"
+    assert body["birthday"] == "1980-01-02"
+    assert body["checkup_date"] == "2026-12-01"
+    assert body["user_key"] is None
+    assert body["checkup_details"][0]["small_checkup_code"] == "CH131"
+
+
+async def test_re_enqueue_puts_to_re_enqueue_path() -> None:
+    handler, sent = _answer(200)
+
+    await _client(handler).re_enqueue(_request())
+
+    assert sent[0].url.path == "/queue/re-enqueue"
+
+
+async def test_change_state_sends_ids_as_query_without_body() -> None:
+    handler, sent = _answer(200)
+
+    await _client(handler).change_state(_RESULT_KEY, "chg_20261218_abc")
+
+    [request] = sent
+    assert request.url.path == "/queue/change-state"
+    assert dict(request.url.params) == {
+        "examinee_id": _RESULT_KEY,
+        "transaction_id": "chg_20261218_abc",
+    }
+    assert request.content == b""
+
+
+async def test_re_enqueue_not_found_raises_not_found_without_retry() -> None:
+    handler, sent = _answer(404)
+    client = _client(handler)
+
+    with pytest.raises(InnerpinkNotFoundError) as error:
+        await client.re_enqueue(_request())
+
+    assert error.value.status_code == 404
+    assert len(sent) == 1
+
+
+async def test_change_state_not_found_raises_not_found() -> None:
+    handler, _ = _answer(404)
+    client = _client(handler)
+
+    with pytest.raises(InnerpinkNotFoundError):
+        await client.change_state(_RESULT_KEY, "chg_1")
+
+
+@pytest.mark.parametrize("status_code", [502, 503, 504])
+async def test_gateway_error_retries_then_succeeds(status_code: int) -> None:
+    handler, sent = _answer(status_code, status_code, 200)
+
+    await _client(handler).enqueue(_request())
+
+    assert len(sent) == 3
+
+
+async def test_gateway_error_gives_up_after_retry_count() -> None:
+    handler, sent = _answer(503, 503, 503)
+
+    with pytest.raises(InnerpinkRequestError) as error:
+        await _client(handler).enqueue(_request())
+
+    assert error.value.status_code == 503
+    assert not isinstance(error.value, InnerpinkNotFoundError)
+    # 처음 1번 + 다시 2번
+    assert len(sent) == 3
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 429, 500])
+async def test_other_error_fails_without_retry(status_code: int) -> None:
+    handler, sent = _answer(status_code)
+
+    with pytest.raises(InnerpinkRequestError) as error:
+        await _client(handler).enqueue(_request())
+
+    assert error.value.status_code == status_code
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ConnectTimeout])
+async def test_connect_failure_retries(failure: type[httpx.TransportError]) -> None:
+    attempts: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(request)
+        if len(attempts) < 3:
+            raise failure("연결 안 됨", request=request)
+        return httpx.Response(200)
+
+    await _client(handler).enqueue(_request())
+
+    assert len(attempts) == 3
+
+
+async def test_connect_failure_gives_up_with_no_status() -> None:
+    attempts: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(request)
+        raise httpx.ConnectError("연결 안 됨", request=request)
+
+    with pytest.raises(InnerpinkRequestError) as error:
+        await _client(handler, retry_count=1).enqueue(_request())
+
+    assert error.value.status_code is None
+    assert len(attempts) == 2
+
+
+async def test_read_timeout_fails_without_retry() -> None:
+    # AI 서버가 이미 받았을 수 있어 다시 보내지 않는다 (같은 요청이 겹치지 않게)
+    attempts: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(request)
+        raise httpx.ReadTimeout("응답 없음", request=request)
+
+    with pytest.raises(InnerpinkRequestError):
+        await _client(handler).enqueue(_request())
+
+    assert len(attempts) == 1
+
+
+async def test_success_logs_one_line_without_body_or_key(logs: list[dict[str, object]]) -> None:
+    handler, _ = _answer(503, 200)
+
+    await _client(handler).enqueue(_request())
+
+    [line] = [log for log in logs if str(log["event"]).startswith("innerpink_")]
+    assert line["event"] == "innerpink_request_sent"
+    assert line["kind"] == "enqueue"
+    assert line["result_key"] == _RESULT_KEY
+    assert line["transaction_id"] == "enq_20261218_abc"
+    assert (line["status"], line["attempt_count"]) == (200, 2)
+    assert isinstance(line["duration_ms"], int)
+    text = repr(line)
+    assert _API_KEY not in text
+    assert "홍길동" not in text
+
+
+async def test_failure_logs_warning(logs: list[dict[str, object]]) -> None:
+    handler, _ = _answer(500)
+
+    with pytest.raises(InnerpinkRequestError):
+        await _client(handler).enqueue(_request())
+
+    [line] = [log for log in logs if str(log["event"]).startswith("innerpink_")]
+    assert (line["event"], line["status"]) == ("innerpink_request_failed", 500)
