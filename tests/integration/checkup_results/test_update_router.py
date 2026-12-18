@@ -97,6 +97,7 @@ async def test_update_checkup_result_changes_all_and_returns_200(client: AsyncCl
     other_center = await create_checkup_center(code="H00008")
     await _given_items()
     checkup_result_id = await _registered(client, headers)
+    result_key = (await CheckupResult.get(id=checkup_result_id)).result_key
     editor = await create_account(account_role=AccountRole.ADMIN)
     body = _body(
         "H00008",
@@ -117,6 +118,8 @@ async def test_update_checkup_result_changes_all_and_returns_200(client: AsyncCl
     assert response.status_code == 200
     assert response.json()["data"] == {"id": checkup_result_id, "summaryState": "REGISTERED"}
     checkup_result = await CheckupResult.get(id=checkup_result_id)
+    # 검진 결과 키는 수정해도 바뀌지 않는다
+    assert checkup_result.result_key == result_key
     assert checkup_result.target_name == "김철수"
     assert checkup_result.target_gender == 2
     assert checkup_result.target_birthday == date(1990, 3, 4)

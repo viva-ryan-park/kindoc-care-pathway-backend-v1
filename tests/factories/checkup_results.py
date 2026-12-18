@@ -1,6 +1,7 @@
 """검진 결과·진행 상태·종합소견 테스트 데이터."""
 
 from datetime import UTC, date, datetime
+from uuid import uuid4
 
 from app.db.models import (
     CheckupCenter,
@@ -17,6 +18,7 @@ from tests.factories.checkup_items import create_small_checkup_criteria
 async def create_checkup_result(*, center: CheckupCenter | None = None) -> CheckupResult:
     """DB 에 저장한다 (통합 테스트용). 센터를 주지 않으면 새로 만든다."""
     return await CheckupResult.create(
+        result_key=str(uuid4()),
         target_name="홍길동",
         target_gender=1,
         target_birthday=date(1980, 1, 2),

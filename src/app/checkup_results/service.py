@@ -1,3 +1,4 @@
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, time
 
@@ -250,7 +251,10 @@ class CheckupResultService:
     async def _create(
         self, prepared: _PreparedResult, account: CurrentAccount
     ) -> tuple[int, CheckupResultDispatch]:
-        checkup_result = await self.repository.create_checkup_result(_result_data(prepared))
+        # 밖(AI 서버)에 보낼 검진 결과 키. 만든 뒤 바꾸지 않는다 (2026-12-18 결정)
+        checkup_result = await self.repository.create_checkup_result(
+            _result_data(prepared), result_key=str(uuid.uuid4())
+        )
         await self.repository.create_checkup_result_details(checkup_result.id, prepared.details)
         dispatch = await self.repository.create_walk_in_dispatch(
             checkup_result.id, _dispatch_data(prepared, account)

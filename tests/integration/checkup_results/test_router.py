@@ -2,6 +2,7 @@
 
 from datetime import UTC, date, datetime
 from typing import Any
+from uuid import UUID
 
 from httpx import AsyncClient
 
@@ -167,6 +168,10 @@ async def test_create_checkup_result_other_phone_saves_second(client: AsyncClien
 
     assert response.status_code == 201
     assert await CheckupResult.all().count() == 2
+    first, second = await CheckupResult.all().order_by("id")
+    # 검진 결과 키는 건마다 새 UUID v4 다
+    assert UUID(first.result_key).version == UUID(second.result_key).version == 4
+    assert first.result_key != second.result_key
 
 
 async def test_create_checkup_result_hospital_user_own_center_returns_201(

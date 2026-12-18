@@ -2,6 +2,7 @@
 
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
 from httpx import AsyncClient
 
@@ -53,6 +54,7 @@ async def _given_result(
     account: Account | None = None,
 ) -> CheckupResult:
     checkup_result = await CheckupResult.create(
+        result_key=str(uuid4()),
         target_name=name,
         target_gender=2,
         target_birthday=birthday,

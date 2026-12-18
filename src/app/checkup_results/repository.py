@@ -54,8 +54,11 @@ class CheckupResultRepository:
         checkup_result_id: int = checkup_result.id
         return checkup_result_id
 
-    async def create_checkup_result(self, data: CheckupResultCreateData) -> CheckupResult:
+    async def create_checkup_result(
+        self, data: CheckupResultCreateData, *, result_key: str
+    ) -> CheckupResult:
         return await CheckupResult.create(
+            result_key=result_key,
             target_name=data.target_name,
             target_gender=data.target_gender,
             target_birthday=data.target_birthday,

@@ -37,6 +37,13 @@ class CheckupResult(Model, BaseMixin):
     checkup_type = fields.CharEnumField(CheckupType, max_length=20, description="검진 타입")
     # 등록은 날짜만 받지만 기존처럼 일시로 둔다 (2026-12-17 결정). 시각은 00:00 으로 들어간다.
     checkup_date = fields.DatetimeField(description="검진일")
+    # 밖(AI 서버)에는 번호 대신 이 키를 보낸다 (2026-12-18 결정). 기존은 MongoDB _id 였다.
+    # 고유 제약이 인덱스를 겸한다. 콜백은 이 키로 찾는다.
+    result_key = fields.CharField(
+        max_length=36,
+        unique=True,
+        description="검진 결과 키 (UUID v4). AI 서버 요청·콜백 주소에 쓴다",
+    )
 
     class Meta:
         table = "checkup_results"
@@ -146,6 +153,12 @@ class CheckupResultDispatch(Model, BaseMixin):
     evaluation_edited_at = fields.DatetimeField(
         null=True, description="관리자가 유소견을 마지막으로 바꾼 시각"
     )
+    # 기존 형식 {종류}_{KST 날짜}_{uuid4 hex} (최대 46자). 콜백에 실려 오면 최신 요청인지 본다.
+    transaction_id = fields.CharField(
+        max_length=64, null=True, description="AI 서버에 마지막으로 보낸 요청 번호"
+    )
+    # 소견생성중 재생성 대기(10분)를 여기서부터 센다 (2026-12-18 결정).
+    ai_requested_at = fields.DatetimeField(null=True, description="AI 서버에 마지막으로 보낸 시각")
 
     class Meta:
         table = "checkup_result_dispatches"

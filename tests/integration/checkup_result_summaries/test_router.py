@@ -2,6 +2,7 @@
 
 from datetime import UTC, date, datetime
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from httpx import AsyncClient
@@ -39,6 +40,7 @@ async def _given_result(
     summary_state: SummaryState = SummaryState.AI_SUMMARY_SUCCESS,
 ) -> tuple[CheckupResult, CheckupResultDispatch]:
     checkup_result = await CheckupResult.create(
+        result_key=str(uuid4()),
         target_name="홍길동",
         target_gender=1,
         target_birthday=date(1980, 1, 2),

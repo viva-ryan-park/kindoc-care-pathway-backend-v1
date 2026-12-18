@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from datetime import UTC, date, datetime
 from typing import Any
 from unittest.mock import ANY, AsyncMock
+from uuid import UUID
 
 import pytest
 from pytest_mock import MockerFixture
@@ -220,8 +221,11 @@ async def test_create_checkup_result_saves_result_details_dispatch_and_audit(
             center_id=7,
             checkup_type=CheckupType.TOTAL,
             checkup_date=_CHECKUP_DATE,
-        )
+        ),
+        result_key=ANY,
     )
+    # 검진 결과 키는 서버가 만든 UUID v4 다
+    assert UUID(repository.create_checkup_result.await_args.kwargs["result_key"]).version == 4
     repository.create_checkup_result_details.assert_awaited_once_with(
         10,
         [
@@ -513,7 +517,8 @@ async def test_save_bulk_checkup_result_new_creates_and_records_bulk_source(
             center_id=7,
             checkup_type=CheckupType.RECRUIT,
             checkup_date=_CHECKUP_DATE,
-        )
+        ),
+        result_key=ANY,
     )
     repository.create_checkup_result_summary.assert_awaited_once_with(
         20,
