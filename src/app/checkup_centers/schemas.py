@@ -80,6 +80,7 @@ class CheckupCenterListItem(Schema):
 class AccessibleCenterItem(Schema):
     """내가 볼 수 있는 센터 한 줄. 병원 필터·등록 화면의 선택지."""
 
+    id: int = Field(description="센터 번호")
     code: str = Field(description="병원코드")
     name: str = Field(description="병원명")
 

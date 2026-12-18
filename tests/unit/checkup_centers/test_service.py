@@ -787,7 +787,7 @@ async def test_list_accessible_centers_admin_returns_all_centers(
 
     result = await service.list_accessible_centers(_ADMIN)
 
-    assert result == [AccessibleCenterItem(code="H00001", name="강남센터")]
+    assert result == [AccessibleCenterItem(id=7, code="H00001", name="강남센터")]
     repository.find_centers_by_ids.assert_awaited_once_with(None)
 
 

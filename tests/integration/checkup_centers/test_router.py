@@ -606,15 +606,15 @@ async def test_list_accessible_centers_admin_returns_all_centers_by_name(
     client: AsyncClient,
 ) -> None:
     headers = await _admin_headers(client)
-    await create_checkup_center(code="H00002", name_kor="부산센터", is_operation=False)
-    await create_checkup_center(code="H00001", name_kor="강남센터")
+    busan = await create_checkup_center(code="H00002", name_kor="부산센터", is_operation=False)
+    gangnam = await create_checkup_center(code="H00001", name_kor="강남센터")
 
     response = await client.get(_ACCESSIBLE_URL, headers=headers)
 
     assert response.status_code == 200
     assert response.json()["data"] == [
-        {"code": "H00001", "name": "강남센터"},
-        {"code": "H00002", "name": "부산센터"},
+        {"id": gangnam.id, "code": "H00001", "name": "강남센터"},
+        {"id": busan.id, "code": "H00002", "name": "부산센터"},
     ]
 
 
@@ -628,7 +628,7 @@ async def test_list_accessible_centers_scope_center_returns_own_center(
     response = await client.get(_ACCESSIBLE_URL, headers=await _hospital_headers(client, own))
 
     assert response.status_code == 200
-    assert response.json()["data"] == [{"code": "H00001", "name": "강남센터"}]
+    assert response.json()["data"] == [{"id": own.id, "code": "H00001", "name": "강남센터"}]
 
 
 async def test_list_accessible_centers_scope_center_group_returns_operating_group_centers(
@@ -641,7 +641,7 @@ async def test_list_accessible_centers_scope_center_group_returns_operating_grou
         group=group,
         access_scope=CenterAccessScope.CENTER_GROUP,
     )
-    await create_checkup_center(code="H00001", name_kor="가산센터", group=group)
+    gasan = await create_checkup_center(code="H00001", name_kor="가산센터", group=group)
     await create_checkup_center(name_kor="닫은센터", group=group, is_operation=False)
     await create_checkup_center(name_kor="다른그룹센터")
 
@@ -649,8 +649,8 @@ async def test_list_accessible_centers_scope_center_group_returns_operating_grou
 
     assert response.status_code == 200
     assert response.json()["data"] == [
-        {"code": "H00001", "name": "가산센터"},
-        {"code": "H00002", "name": "강남센터"},
+        {"id": gasan.id, "code": "H00001", "name": "가산센터"},
+        {"id": own.id, "code": "H00002", "name": "강남센터"},
     ]
 
 

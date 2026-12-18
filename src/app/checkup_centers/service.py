@@ -113,7 +113,7 @@ class CheckupCenterService:
         if center_ids == []:
             return []
         return [
-            AccessibleCenterItem(code=center.code, name=center.name_kor)
+            AccessibleCenterItem(id=center.id, code=center.code, name=center.name_kor)
             for center in await self.repository.find_centers_by_ids(center_ids)
         ]
 
