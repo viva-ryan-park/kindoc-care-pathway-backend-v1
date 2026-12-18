@@ -2,9 +2,15 @@
 
 from datetime import UTC, datetime
 
+from tortoise.transactions import in_transaction
+
 from app.ai_summaries.repository import AiSummaryRepository
-from app.db.models import CheckupResultDispatch, CheckupResultDispatchStateLog
-from app.enums.checkup_results import DispatchStateType, SummaryState
+from app.db.models import (
+    CheckupResultDispatch,
+    CheckupResultDispatchStateLog,
+    CheckupResultSummary,
+)
+from app.enums.checkup_results import DispatchStateType, SummaryKind, SummaryState
 from tests.factories.checkup_results import (
     create_checkup_result_detail,
     create_checkup_result_dispatch,
@@ -74,3 +80,40 @@ async def test_create_summary_state_log_without_account_is_system() -> None:
         SummaryState.AI_SUMMARY_PROCESSING,
         None,
     )
+
+
+async def test_find_dispatch_by_result_key_for_update_finds_by_key() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    checkup_result = await dispatch.checkup_result
+    repository = AiSummaryRepository()
+
+    async with in_transaction():
+        found = await repository.find_dispatch_by_result_key_for_update(checkup_result.result_key)
+        missing = await repository.find_dispatch_by_result_key_for_update("no-such-key")
+
+    assert found is not None
+    assert found.id == dispatch.id
+    assert missing is None
+
+
+async def test_create_ai_summary_adds_row_without_account() -> None:
+    dispatch = await create_checkup_result_dispatch()
+
+    await AiSummaryRepository().create_ai_summary(dispatch.id, "소견", SummaryKind.AI_SECONDARY)
+
+    [summary] = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
+    assert (summary.summary, summary.status, summary.account_id) == (
+        "소견",
+        SummaryKind.AI_SECONDARY,
+        None,
+    )
+
+
+async def test_update_summary_state_keeps_edited_time() -> None:
+    dispatch = await create_checkup_result_dispatch()
+
+    await AiSummaryRepository().update_summary_state(dispatch.id, SummaryState.AI_SUMMARY_SUCCESS)
+
+    saved = await CheckupResultDispatch.get(id=dispatch.id)
+    assert saved.summary_state == SummaryState.AI_SUMMARY_SUCCESS
+    assert saved.summary_edited_at == dispatch.summary_edited_at

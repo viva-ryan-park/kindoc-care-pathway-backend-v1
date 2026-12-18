@@ -4,8 +4,9 @@ from app.db.models import (
     CheckupResultDetail,
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
+    CheckupResultSummary,
 )
-from app.enums.checkup_results import DispatchStateType, SummaryState
+from app.enums.checkup_results import DispatchStateType, SummaryKind, SummaryState
 
 
 class AiSummaryRepository:
@@ -30,6 +31,22 @@ class AiSummaryRepository:
     async def get_dispatch_for_update(self, dispatch_id: int) -> CheckupResultDispatch:
         """상태를 바꾸기 전에 진행 상태 한 줄을 잠그고 읽는다. 트랜잭션 안에서 부른다."""
         return await CheckupResultDispatch.select_for_update().get(id=dispatch_id)
+
+    async def find_dispatch_by_result_key_for_update(
+        self, result_key: str
+    ) -> CheckupResultDispatch | None:
+        """콜백을 받을 때 진행 상태 한 줄을 잠그고 읽는다. 트랜잭션 안에서 부른다."""
+        return await CheckupResultDispatch.select_for_update().get_or_none(
+            checkup_result__result_key=result_key
+        )
+
+    async def create_ai_summary(self, dispatch_id: int, summary: str, kind: SummaryKind) -> None:
+        """AI 소견 한 줄을 더한다. 고치지 않고 쌓는다. 쓴 계정은 없다."""
+        await CheckupResultSummary.create(dispatch_id=dispatch_id, summary=summary, status=kind)
+
+    async def update_summary_state(self, dispatch_id: int, summary_state: SummaryState) -> None:
+        """콜백으로 정한 종합소견 상태. 시스템 처리라 summary_edited_at 은 바꾸지 않는다."""
+        await CheckupResultDispatch.filter(id=dispatch_id).update(summary_state=summary_state)
 
     async def update_ai_requested(
         self,

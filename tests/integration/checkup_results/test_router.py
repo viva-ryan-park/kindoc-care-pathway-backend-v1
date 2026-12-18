@@ -27,6 +27,7 @@ from app.enums.checkup_results import (
     SummaryKind,
     SummaryState,
 )
+from tests.conftest import TEST_AI_CALLBACK_API_KEY
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.factories.checkup_items import create_small_checkup, create_small_checkup_criteria
@@ -396,4 +397,30 @@ async def test_create_checkup_result_ai_server_failure_returns_201_with_fail(
     assert [state for _, state, _ in await _state_logs(dispatch.id)] == [
         "REGISTERED",
         "AI_SUMMARY_FAIL",
+    ]
+
+
+async def test_create_checkup_result_then_ai_callback_sets_success(
+    client: AsyncClient, innerpink: FakeInnerpink
+) -> None:
+    headers = await _admin_headers(client)
+    center = await create_checkup_center()
+    await _given_hdl()
+    await client.post(_URL, json=_body(center.code), headers=headers)
+    # AI 서버는 받은 examinee_id(검진 결과 키)로 콜백을 보낸다
+    result_key = innerpink.body()["examinee_id"]
+
+    response = await client.put(
+        f"/api/v1/result/dispatch/{result_key}/callback/primary",
+        json={"summary": "이상 소견 없음"},
+        headers={"x-adoc-api-key": TEST_AI_CALLBACK_API_KEY},
+    )
+
+    assert response.status_code == 200
+    dispatch = await CheckupResultDispatch.get()
+    assert dispatch.summary_state == SummaryState.AI_SUMMARY_SUCCESS
+    assert [state for _, state, _ in await _state_logs(dispatch.id)] == [
+        "REGISTERED",
+        "AI_SUMMARY_PROCESSING",
+        "AI_SUMMARY_SUCCESS",
     ]

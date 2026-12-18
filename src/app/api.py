@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from app.accounts.router import router as accounts_router
+from app.ai_summaries.router import router as ai_summaries_router
 from app.auth.router import router as auth_router
 from app.checkup_centers.router import accessible_center_router, center_group_router
 from app.checkup_centers.router import router as checkup_centers_router
@@ -37,3 +38,4 @@ api_router.include_router(checkup_results_router)
 api_router.include_router(checkup_result_details_router)
 api_router.include_router(checkup_result_summaries_router)
 api_router.include_router(follow_up_reports_router)
+api_router.include_router(ai_summaries_router)
