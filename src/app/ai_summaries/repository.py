@@ -99,6 +99,16 @@ class AiSummaryRepository:
             evaluation_state=evaluation_state, evaluation_transaction_id=transaction_id
         )
 
+    async def update_evaluation_regenerated(
+        self, dispatch_id: int, *, transaction_id: str, edited_at: datetime
+    ) -> None:
+        """관리자가 유소견 재판정을 보냄. 분류중으로 바꾸고 관리자 수정 시각을 남긴다."""
+        await CheckupResultDispatch.filter(id=dispatch_id).update(
+            evaluation_state=EvaluationState.AI_PROCESSING,
+            evaluation_transaction_id=transaction_id,
+            evaluation_edited_at=edited_at,
+        )
+
     async def find_small_checkup_ids_by_codes(self, codes: list[str]) -> dict[str, int]:
         """소검사 코드 → 번호. 없는 코드는 빠진다."""
         rows = await SmallCheckup.filter(code__in=codes).values_list("code", "id")

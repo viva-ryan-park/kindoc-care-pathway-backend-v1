@@ -12,6 +12,8 @@ from pytest_mock import MockerFixture
 from app.ai_summaries.exceptions import (
     AiCallbackResultNotFoundError,
     AiCallbackSmallCheckupNotFoundError,
+    AiEvaluationRegenerateNotAllowedError,
+    AiEvaluationRequestFailedError,
     AiPrimarySummaryExistsError,
     AiSummaryAccessDeniedError,
     AiSummaryRegenerateNotAllowedError,
@@ -21,6 +23,7 @@ from app.ai_summaries.exceptions import (
 from app.ai_summaries.repository import AiSummaryRepository, EvaluationRowData
 from app.ai_summaries.schemas import (
     AiEvaluationFailureRequest,
+    AiEvaluationRegenerateResponse,
     AiEvaluationSuccessRequest,
     AiSummaryCallbackResponse,
     AiSummaryRegenerateResponse,
@@ -1194,3 +1197,129 @@ async def test_receive_evaluation_failure_unknown_result_raises_not_found(
 
     with pytest.raises(AiCallbackResultNotFoundError):
         await service.receive_evaluation_failure(AiEvaluationFailureRequest(result_key="x"))
+
+
+def _evaluation_regenerable(
+    mocker: MockerFixture, repository: AsyncMock, evaluation_state: EvaluationState
+) -> Mock:
+    dispatch = _dispatch(mocker, center_id=7)
+    dispatch.evaluation_state = evaluation_state
+    repository.find_dispatch.return_value = dispatch
+    repository.get_dispatch_for_update.return_value = dispatch
+    return dispatch
+
+
+async def test_regenerate_evaluation_sends_and_sets_processing(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    _evaluation_regenerable(mocker, repository, EvaluationState.AI_SUCCESS)
+    started_at = datetime.now(UTC)
+
+    response = await service.regenerate_evaluation(10, _ADMIN)
+
+    assert response == AiEvaluationRegenerateResponse(
+        id=10, evaluation_state=EvaluationState.AI_PROCESSING
+    )
+    examinee_id, transaction_id = innerpink_client.regenerate_evaluation.await_args.args
+    assert examinee_id == _RESULT_KEY
+    assert re.match(r"^rgn_\d{8}_[0-9a-f]{32}$", transaction_id)
+    repository.get_dispatch_for_update.assert_awaited_once_with(20)
+    assert repository.update_evaluation_regenerated.await_args.args == (20,)
+    kwargs = repository.update_evaluation_regenerated.await_args.kwargs
+    assert kwargs["transaction_id"] == transaction_id
+    assert started_at <= kwargs["edited_at"] <= datetime.now(UTC)
+    # 누른 계정이 변경자다
+    repository.create_evaluation_state_log.assert_awaited_once_with(
+        20, EvaluationState.AI_PROCESSING, 1
+    )
+    # 종합소견은 건드리지 않는다
+    repository.update_ai_requested.assert_not_awaited()
+    innerpink_client.change_state.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "evaluation_state",
+    [EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT],
+)
+async def test_regenerate_evaluation_confirmed_raises_without_sending(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    mocker: MockerFixture,
+    evaluation_state: EvaluationState,
+) -> None:
+    _evaluation_regenerable(mocker, repository, evaluation_state)
+
+    with pytest.raises(AiEvaluationRegenerateNotAllowedError) as error:
+        await service.regenerate_evaluation(10, _ADMIN)
+
+    assert error.value.details == [{"evaluationState": evaluation_state}]
+    innerpink_client.regenerate_evaluation.assert_not_awaited()
+
+
+async def test_regenerate_evaluation_confirmed_while_sending_keeps_confirm(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    _evaluation_regenerable(mocker, repository, EvaluationState.AI_SUCCESS)
+    # 보내는 사이에 유소견을 확정했다
+    locked = _dispatch(mocker)
+    locked.evaluation_state = EvaluationState.AI_CONFIRM
+    repository.get_dispatch_for_update.return_value = locked
+
+    with pytest.raises(AiEvaluationRegenerateNotAllowedError):
+        await service.regenerate_evaluation(10, _ADMIN)
+
+    innerpink_client.regenerate_evaluation.assert_awaited_once()
+    repository.update_evaluation_regenerated.assert_not_awaited()
+    repository.create_evaluation_state_log.assert_not_awaited()
+
+
+async def test_regenerate_evaluation_send_failure_raises_and_keeps_state(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    _evaluation_regenerable(mocker, repository, EvaluationState.AI_FAILURE)
+    innerpink_client.regenerate_evaluation.side_effect = InnerpinkRequestError(
+        "regenerate_evaluation", 500
+    )
+
+    with pytest.raises(AiEvaluationRequestFailedError) as error:
+        await service.regenerate_evaluation(10, _ADMIN)
+
+    assert error.value.details == [{"checkupResultId": 10}]
+    repository.update_evaluation_regenerated.assert_not_awaited()
+
+
+async def test_regenerate_evaluation_unknown_result_raises_not_found(
+    service: AiSummaryService, repository: AsyncMock, innerpink_client: AsyncMock
+) -> None:
+    repository.find_dispatch.return_value = None
+
+    with pytest.raises(AiSummaryResultNotFoundError):
+        await service.regenerate_evaluation(10, _ADMIN)
+
+    innerpink_client.regenerate_evaluation.assert_not_awaited()
+
+
+async def test_regenerate_evaluation_out_of_scope_raises_access_denied(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    center_service: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    _evaluation_regenerable(mocker, repository, EvaluationState.AI_SUCCESS)
+    center_service.find_accessible_center_ids.return_value = [8]
+
+    with pytest.raises(AiSummaryAccessDeniedError):
+        await service.regenerate_evaluation(10, _ADMIN)
+
+    innerpink_client.regenerate_evaluation.assert_not_awaited()

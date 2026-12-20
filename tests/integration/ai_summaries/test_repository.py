@@ -222,3 +222,20 @@ async def test_update_evaluation_state_keeps_edited_time_and_transaction_id() ->
     assert dispatch.evaluation_state == EvaluationState.AI_SUCCESS
     assert dispatch.evaluation_transaction_id == "enq_1"
     assert dispatch.evaluation_edited_at is None
+
+
+async def test_update_evaluation_regenerated_sets_processing_id_and_edited_time() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    edited_at = datetime(2026, 12, 21, 1, 2, 3, tzinfo=UTC)
+
+    await AiSummaryRepository().update_evaluation_regenerated(
+        dispatch.id, transaction_id="rgn_1", edited_at=edited_at
+    )
+
+    await dispatch.refresh_from_db()
+    assert (
+        dispatch.evaluation_state,
+        dispatch.evaluation_transaction_id,
+        dispatch.evaluation_edited_at,
+    ) == (EvaluationState.AI_PROCESSING, "rgn_1", edited_at)
+    assert dispatch.transaction_id is None

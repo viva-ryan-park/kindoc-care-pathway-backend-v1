@@ -15,6 +15,8 @@ from tortoise.transactions import in_transaction
 from app.ai_summaries.exceptions import (
     AiCallbackResultNotFoundError,
     AiCallbackSmallCheckupNotFoundError,
+    AiEvaluationRegenerateNotAllowedError,
+    AiEvaluationRequestFailedError,
     AiPrimarySummaryExistsError,
     AiSummaryAccessDeniedError,
     AiSummaryRegenerateNotAllowedError,
@@ -27,6 +29,7 @@ from app.ai_summaries.schemas import (
     AiEvaluationCallbackResponse,
     AiEvaluationFailureRequest,
     AiEvaluationItem,
+    AiEvaluationRegenerateResponse,
     AiEvaluationSuccessRequest,
     AiSummaryCallbackResponse,
     AiSummaryRegenerateResponse,
@@ -54,6 +57,7 @@ from app.lib.timezones import to_kst
 _ENQUEUE_PREFIX = "enq"
 _RE_ENQUEUE_PREFIX = "renq"
 _CHANGE_STATE_PREFIX = "chg"
+_REGENERATE_EVALUATION_PREFIX = "rgn"
 # 기존은 검진 문서 종류마다 정해진 이름을 보냈다. 국가·특수는 기존 값이 없어 엑셀 양식 이름을 쓴다
 # (2026-12-18 결정, 이너핑크 확인 필요).
 _CHECKUP_TYPE_NAMES = {
@@ -143,15 +147,7 @@ class AiSummaryService:
           AiSummaryRegenerateNotAllowedError (409, 기다리는 중이면 다시 요청할 수 있는 시각)
         - AI 서버에 보내지 못함: AiSummaryRequestFailedError (502). 상태는 그대로다.
         """
-        dispatch = await self.repository.find_dispatch(checkup_result_id)
-        if dispatch is None:
-            raise AiSummaryResultNotFoundError()
-        accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
-        if (
-            accessible_center_ids is not None
-            and dispatch.checkup_result.center_id not in accessible_center_ids
-        ):
-            raise AiSummaryAccessDeniedError()
+        dispatch = await self._find_accessible_dispatch(checkup_result_id, account)
         self._ensure_regenerable(dispatch)
         details = await self.repository.find_details(checkup_result_id)
         is_registered = dispatch.summary_state == SummaryState.REGISTERED
@@ -185,6 +181,65 @@ class AiSummaryService:
         return AiSummaryRegenerateResponse(
             id=checkup_result_id, summary_state=SummaryState.AI_SUMMARY_PROCESSING
         )
+
+    async def regenerate_evaluation(
+        self, checkup_result_id: int, account: CurrentAccount
+    ) -> AiEvaluationRegenerateResponse:
+        """유소견 재판정. AI 서버에 다시 판정해 달라고 보내고 분류중으로 바꾼다 (2026-12-18 결정).
+
+        - 새 유소견 요청 번호를 만든다. 이전 요청의 콜백은 버린다 (기존과 같음).
+        - 누른 계정을 유소견 이력의 변경자로, 관리자 수정 시각을 함께 남긴다 (기존과 같음).
+        - 없는 결과: AiSummaryResultNotFoundError (404)
+        - 다룰 수 없는 센터의 결과: AiSummaryAccessDeniedError (403)
+        - 검토 확정·발송 중·모두 발송: AiEvaluationRegenerateNotAllowedError (409)
+          (기존과 다름: 기존은 검토 확정만 막고 발송 중·모두 발송은 발송 예약을 취소하고 다시 판정)
+        - AI 서버에 보내지 못함: AiEvaluationRequestFailedError (502). 상태는 그대로다.
+        """
+        dispatch = await self._find_accessible_dispatch(checkup_result_id, account)
+        _ensure_evaluation_regenerable(dispatch.evaluation_state)
+        transaction_id = new_transaction_id(_REGENERATE_EVALUATION_PREFIX)
+        try:
+            await self.innerpink_client.regenerate_evaluation(
+                dispatch.checkup_result.result_key, transaction_id
+            )
+        except InnerpinkRequestError as error:
+            raise AiEvaluationRequestFailedError(
+                details=[{"checkupResultId": checkup_result_id}]
+            ) from error
+        async with in_transaction():
+            locked = await self.repository.get_dispatch_for_update(dispatch.id)
+            # 보내는 사이에 유소견을 확정했다. 확정을 덮지 않는다.
+            _ensure_evaluation_regenerable(locked.evaluation_state)
+            await self.repository.update_evaluation_regenerated(
+                dispatch.id, transaction_id=transaction_id, edited_at=datetime.now(UTC)
+            )
+            await self.repository.create_evaluation_state_log(
+                dispatch.id, EvaluationState.AI_PROCESSING, account.id
+            )
+        logger.info(
+            "ai_evaluation_regenerated",
+            checkup_result_id=checkup_result_id,
+            transaction_id=transaction_id,
+            account_id=account.id,
+        )
+        return AiEvaluationRegenerateResponse(
+            id=checkup_result_id, evaluation_state=EvaluationState.AI_PROCESSING
+        )
+
+    async def _find_accessible_dispatch(
+        self, checkup_result_id: int, account: CurrentAccount
+    ) -> CheckupResultDispatch:
+        """재생성할 결과. 없으면 404, 다룰 수 없는 센터면 403."""
+        dispatch = await self.repository.find_dispatch(checkup_result_id)
+        if dispatch is None:
+            raise AiSummaryResultNotFoundError()
+        accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
+        if (
+            accessible_center_ids is not None
+            and dispatch.checkup_result.center_id not in accessible_center_ids
+        ):
+            raise AiSummaryAccessDeniedError()
+        return dispatch
 
     def _ensure_regenerable(self, dispatch: CheckupResultDispatch) -> None:
         state = dispatch.summary_state
@@ -607,3 +662,8 @@ def _evaluation_response(
     return AiEvaluationCallbackResponse(
         result_key=result_key, state=_LEGACY_EVALUATION_STATES[state], evaluations=evaluations
     )
+
+
+def _ensure_evaluation_regenerable(state: EvaluationState) -> None:
+    if state in CONFIRMED_EVALUATION_STATES:
+        raise AiEvaluationRegenerateNotAllowedError(details=[{"evaluationState": state}])

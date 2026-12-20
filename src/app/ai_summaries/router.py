@@ -6,6 +6,7 @@ from app.ai_summaries.dependencies import get_ai_summary_service, verify_ai_call
 from app.ai_summaries.schemas import (
     AiEvaluationCallbackResponse,
     AiEvaluationFailureRequest,
+    AiEvaluationRegenerateResponse,
     AiEvaluationSuccessRequest,
     AiSummaryCallbackRequest,
     AiSummaryCallbackResponse,
@@ -160,3 +161,27 @@ async def regenerate_summary(
     - 502 AI_SUMMARY_REQUEST_FAILED: AI 서버에 보내지 못함. 상태는 그대로다
     """
     return ok(await service.regenerate_summary(checkup_result_id, current_account))
+
+
+@regeneration_router.post(
+    "/{checkupResultId}/evaluation/regeneration",
+    response_model=ApiResponse[AiEvaluationRegenerateResponse],
+    status_code=status.HTTP_200_OK,
+    summary="유소견 재판정",
+)
+async def regenerate_evaluation(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId")],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[AiSummaryService, Depends(get_ai_summary_service)],
+) -> ApiResponse[AiEvaluationRegenerateResponse]:
+    """AI 서버에 유소견을 다시 판정해 달라고 보내고 분류중으로 바꾼다.
+
+    검토 확정 전이면 언제든 보낼 수 있다. 누른 계정을 유소견 이력의 변경자로 남긴다.
+
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 결과
+    - 409 AI_EVALUATION_REGENERATE_NOT_ALLOWED: 검토 확정·발송 중·모두 발송
+      (details 에 evaluationState)
+    - 502 AI_EVALUATION_REQUEST_FAILED: AI 서버에 보내지 못함. 상태는 그대로다
+    """
+    return ok(await service.regenerate_evaluation(checkup_result_id, current_account))

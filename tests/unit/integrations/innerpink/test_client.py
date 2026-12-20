@@ -3,6 +3,7 @@
 import json
 from collections.abc import Callable, Iterator
 from datetime import date
+from typing import Any
 
 import httpx
 import pytest
@@ -252,3 +253,54 @@ async def test_failure_logs_warning(logs: list[dict[str, object]]) -> None:
 
     [line] = [log for log in logs if str(log["event"]).startswith("innerpink_")]
     assert (line["event"], line["status"]) == ("innerpink_request_failed", 500)
+
+
+def _answer_body(status_code: int, **body: Any) -> tuple[Handler, list[httpx.Request]]:
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(status_code, json=body)
+
+    return handler, sent
+
+
+async def test_regenerate_evaluation_sends_ids_as_query_without_body() -> None:
+    handler, sent = _answer_body(200, success=True)
+
+    await _client(handler).regenerate_evaluation(_RESULT_KEY, "rgn_20261221_abc")
+
+    [request] = sent
+    assert (request.method, request.url.path) == ("PUT", "/finding-classification/regenerate")
+    assert dict(request.url.params) == {
+        "examinee_id": _RESULT_KEY,
+        "transaction_id": "rgn_20261221_abc",
+    }
+    assert request.headers["Authorization"] == _API_KEY
+    assert request.content == b""
+
+
+@pytest.mark.parametrize("body", [{"success": False}, {}, {"success": "true"}])
+async def test_regenerate_evaluation_without_success_raises(body: dict[str, Any]) -> None:
+    handler, _ = _answer_body(200, **body)
+
+    with pytest.raises(InnerpinkRequestError) as error:
+        await _client(handler).regenerate_evaluation(_RESULT_KEY, "rgn_1")
+
+    assert not isinstance(error.value, InnerpinkNotFoundError)
+    assert error.value.status_code == 200
+
+
+async def test_regenerate_evaluation_non_json_body_raises() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html>ok</html>")
+
+    with pytest.raises(InnerpinkRequestError):
+        await _client(handler).regenerate_evaluation(_RESULT_KEY, "rgn_1")
+
+
+async def test_regenerate_evaluation_not_found_raises_not_found() -> None:
+    handler, _ = _answer_body(404)
+
+    with pytest.raises(InnerpinkNotFoundError):
+        await _client(handler).regenerate_evaluation(_RESULT_KEY, "rgn_1")

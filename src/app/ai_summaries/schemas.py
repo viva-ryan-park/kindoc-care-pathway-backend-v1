@@ -4,7 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.core.schemas import Schema
-from app.enums.checkup_results import SummaryState
+from app.enums.checkup_results import EvaluationState, SummaryState
 
 
 @dataclass(frozen=True)
@@ -30,6 +30,11 @@ class AiSummaryCallbackResponse(BaseModel):
         "5 발송취소, 6 AI 소견생성 성공, 7 AI 소견생성 실패, 8 소견 확정, 9 AI 소견생성 중"
     )
     summary: str | None = Field(default=None, description="이번 콜백으로 저장한 소견. 없으면 null")
+
+
+class AiEvaluationRegenerateResponse(Schema):
+    id: int = Field(description="검진 결과 번호")
+    evaluation_state: EvaluationState = Field(description="바뀐 유소견 상태 (분류중)")
 
 
 class AiSummaryRegenerateResponse(Schema):
