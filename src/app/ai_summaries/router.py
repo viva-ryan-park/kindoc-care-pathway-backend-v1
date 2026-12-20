@@ -4,6 +4,9 @@ from fastapi import APIRouter, Depends, Path, status
 
 from app.ai_summaries.dependencies import get_ai_summary_service, verify_ai_callback_key
 from app.ai_summaries.schemas import (
+    AiEvaluationCallbackResponse,
+    AiEvaluationFailureRequest,
+    AiEvaluationSuccessRequest,
     AiSummaryCallbackRequest,
     AiSummaryCallbackResponse,
     AiSummaryRegenerateResponse,
@@ -81,6 +84,53 @@ async def receive_summary_failure(
     오류는 처음 소견 콜백과 같다 (400·422 는 없음).
     """
     return await service.receive_failure(result_key)
+
+
+# AI 서버가 부르는 유소견 판정 콜백. 종합소견 콜백과 같이 기존 주소·본문·응답·오류를 그대로 쓴다.
+evaluation_callback_router = APIRouter(
+    prefix="/result/evaluation",
+    tags=["AI 콜백"],
+    dependencies=[Depends(verify_ai_callback_key)],
+    route_class=InnerpinkCallbackRoute,
+)
+
+
+@evaluation_callback_router.post(
+    "/callback/success",
+    response_model=AiEvaluationCallbackResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="AI 유소견 판정 성공 콜백",
+)
+async def receive_evaluation(
+    request: AiEvaluationSuccessRequest,
+    service: Annotated[AiSummaryService, Depends(get_ai_summary_service)],
+) -> AiEvaluationCallbackResponse:
+    """AI 가 판정한 유소견을 받는다. 판정 결과를 통째로 바꾸고 분류 성공으로 바꾼다.
+
+    항목이 모두 판정 실패(level null)면 분류실패다. 최신 요청이 아니거나 검토 확정 뒤면
+    저장하지 않고 지금 상태를 돌려준다.
+    오류 본문은 기존과 같은 {"status", "msg", "detail", "code"} 다.
+
+    - 401 4010001: x-adoc-api-key 가 없거나 틀림
+    - 404 4040047: 없는 검진 결과 키
+    - 404 4040012: 없는 소검사 코드
+    - 422: 본문 형식이 틀림 (기존 FastAPI 기본 모양)
+    """
+    return await service.receive_evaluation(request)
+
+
+@evaluation_callback_router.post(
+    "/callback/failure",
+    response_model=AiEvaluationCallbackResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="AI 유소견 판정 실패 콜백",
+)
+async def receive_evaluation_failure(
+    request: AiEvaluationFailureRequest,
+    service: Annotated[AiSummaryService, Depends(get_ai_summary_service)],
+) -> AiEvaluationCallbackResponse:
+    """AI 가 유소견을 판정하지 못했다. 분류실패로 바꾼다. 오류는 성공 콜백과 같다 (4040012 없음)."""
+    return await service.receive_evaluation_failure(request)
 
 
 # 관리 화면이 부르는 종합소견 재생성. 로그인한 계정으로 부른다.

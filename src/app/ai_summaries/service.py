@@ -14,24 +14,32 @@ from tortoise.transactions import in_transaction
 
 from app.ai_summaries.exceptions import (
     AiCallbackResultNotFoundError,
+    AiCallbackSmallCheckupNotFoundError,
     AiPrimarySummaryExistsError,
     AiSummaryAccessDeniedError,
     AiSummaryRegenerateNotAllowedError,
     AiSummaryRequestFailedError,
     AiSummaryResultNotFoundError,
 )
-from app.ai_summaries.repository import AiSummaryRepository
+from app.ai_summaries.repository import AiSummaryRepository, EvaluationRowData
 from app.ai_summaries.schemas import (
+    AiEvaluationCallbackItem,
+    AiEvaluationCallbackResponse,
+    AiEvaluationFailureRequest,
+    AiEvaluationItem,
+    AiEvaluationSuccessRequest,
     AiSummaryCallbackResponse,
     AiSummaryRegenerateResponse,
     AiSummaryRequestData,
+    LegacyEvaluationLevel,
 )
 from app.auth.schemas import CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
-from app.db.models import CheckupResultDetail, CheckupResultDispatch
+from app.db.models import CheckupResultDetail, CheckupResultDispatch, CheckupResultEvaluation
 from app.enums.checkup_results import (
     CONFIRMED_EVALUATION_STATES,
     CheckupType,
+    EvaluationLevel,
     EvaluationState,
     SendState,
     SummaryKind,
@@ -77,6 +85,32 @@ _LEGACY_SUMMARY_STATES = {
     SummaryState.SUMMARY_CONFIRM: 8,
     SummaryState.AI_SUMMARY_PROCESSING: 9,
 }
+
+# 유소견 콜백의 판정 등급·상태는 기존 숫자다 (ADR 0022)
+_LEVEL_BY_LEGACY: dict[LegacyEvaluationLevel, EvaluationLevel] = {
+    1: EvaluationLevel.LOW,
+    2: EvaluationLevel.MEDIUM,
+    3: EvaluationLevel.HIGH,
+}
+_LEGACY_BY_LEVEL: dict[EvaluationLevel, LegacyEvaluationLevel] = {
+    EvaluationLevel.LOW: 1,
+    EvaluationLevel.MEDIUM: 2,
+    EvaluationLevel.HIGH: 3,
+}
+_LEGACY_EVALUATION_STATES = {
+    EvaluationState.REGISTERED: 1,
+    EvaluationState.AI_PROCESSING: 2,
+    EvaluationState.AI_SUCCESS: 3,
+    EvaluationState.AI_FAILURE: 4,
+    EvaluationState.AI_CONFIRM: 5,
+    EvaluationState.SENDING: 6,
+    EvaluationState.ALL_SENT: 7,
+}
+# 판정하지 못한 항목의 실패 사유 (기존과 같음). 사유 없이 오면 다시 요청하면 풀릴 수 있다고 본다.
+_FAIL_REASON_AI_UNRESOLVED = "ai_unresolved"
+_KNOWN_FAIL_REASONS = frozenset({_FAIL_REASON_AI_UNRESOLVED, "out_of_range"})
+# fail_reason 칸 길이. 넘으면 잘라 저장한다. 5xx 를 주면 AI 서버가 다시 보낸다 (기존과 같음)
+_FAIL_REASON_MAX_LENGTH = 50
 
 
 class AiSummaryService:
@@ -317,6 +351,104 @@ class AiSummaryService:
         )
         return _callback_response(result_key, dispatch, saved_summary)
 
+    async def receive_evaluation(
+        self, request: AiEvaluationSuccessRequest
+    ) -> AiEvaluationCallbackResponse:
+        """AI 유소견 판정 성공 콜백. 판정 결과를 통째로 바꾼다 (기존과 같음).
+
+        - 없는 검진 결과: AiCallbackResultNotFoundError (404 4040047)
+        - 최신 요청 번호가 아님: 저장하지 않고 지금 상태를 돌려준다
+        - 검토 확정·발송 중·모두 발송: 저장하지 않고 지금 상태와 저장된 판정을 돌려준다
+        - 없는 소검사 코드: AiCallbackSmallCheckupNotFoundError (404 4040012)
+        - 판정 항목이 모두 판정 실패(level null)면 분류실패, 아니면 분류 성공. 빈 목록은 성공이다.
+        """
+        result_key = request.result_key
+        # 같은 소검사 코드가 두 번 오면 마지막 것만 남긴다 (기존과 같음)
+        item_by_code = {item.small_checkup_code: item for item in request.evaluations}
+        async with in_transaction():
+            dispatch = await self._find_evaluation_dispatch(result_key)
+            if not _is_latest_evaluation(dispatch, request.transaction_id):
+                return _evaluation_response(result_key, dispatch.evaluation_state, None)
+            if dispatch.evaluation_state in CONFIRMED_EVALUATION_STATES:
+                logger.warning(
+                    "ai_evaluation_callback_skipped",
+                    result_key=result_key,
+                    evaluation_state=dispatch.evaluation_state,
+                )
+                stored = await self.repository.find_evaluations(dispatch.id)
+                return _evaluation_response(
+                    result_key, dispatch.evaluation_state, [_stored_item(row) for row in stored]
+                )
+            id_by_code = await self.repository.find_small_checkup_ids_by_codes(list(item_by_code))
+            if missing := [code for code in item_by_code if code not in id_by_code]:
+                raise AiCallbackSmallCheckupNotFoundError(
+                    f"소검사 정보를 찾을 수 없습니다: {missing}"
+                )
+            await self.repository.replace_evaluations(
+                dispatch.id,
+                [
+                    _evaluation_row(id_by_code[code], item, result_key)
+                    for code, item in item_by_code.items()
+                ],
+            )
+            is_all_failed = bool(item_by_code) and all(
+                item.level is None for item in item_by_code.values()
+            )
+            state = EvaluationState.AI_FAILURE if is_all_failed else EvaluationState.AI_SUCCESS
+            await self._change_evaluation_state(dispatch.id, state)
+        logger.info(
+            "ai_evaluation_callback_received",
+            result_key=result_key,
+            evaluation_state=state,
+            evaluation_count=len(item_by_code),
+        )
+        return _evaluation_response(
+            result_key,
+            state,
+            [
+                AiEvaluationItem.model_validate(item, from_attributes=True)
+                for item in item_by_code.values()
+            ],
+        )
+
+    async def receive_evaluation_failure(
+        self, request: AiEvaluationFailureRequest
+    ) -> AiEvaluationCallbackResponse:
+        """AI 유소견 판정 실패 콜백. 분류실패로 바꾼다. 오류 메시지는 저장하지 않는다 (기존과 같음).
+
+        없는 결과·최신이 아닌 요청 번호·확정 뒤는 성공 콜백과 같이 다룬다.
+        """
+        result_key = request.result_key
+        async with in_transaction():
+            dispatch = await self._find_evaluation_dispatch(result_key)
+            if not _is_latest_evaluation(dispatch, request.transaction_id):
+                return _evaluation_response(result_key, dispatch.evaluation_state, None)
+            if dispatch.evaluation_state in CONFIRMED_EVALUATION_STATES:
+                logger.warning(
+                    "ai_evaluation_callback_skipped",
+                    result_key=result_key,
+                    evaluation_state=dispatch.evaluation_state,
+                )
+                return _evaluation_response(result_key, dispatch.evaluation_state, None)
+            await self._change_evaluation_state(dispatch.id, EvaluationState.AI_FAILURE)
+        logger.info(
+            "ai_evaluation_callback_received",
+            result_key=result_key,
+            evaluation_state=EvaluationState.AI_FAILURE,
+        )
+        return _evaluation_response(result_key, EvaluationState.AI_FAILURE, None)
+
+    async def _find_evaluation_dispatch(self, result_key: str) -> CheckupResultDispatch:
+        dispatch = await self.repository.find_dispatch_by_result_key_for_update(result_key)
+        if dispatch is None:
+            raise AiCallbackResultNotFoundError(f"검진결과 KEY: {result_key}")
+        return dispatch
+
+    async def _change_evaluation_state(self, dispatch_id: int, state: EvaluationState) -> None:
+        await self.repository.update_evaluation_state(dispatch_id, state)
+        # 변경자 없음 = 시스템 (기존과 같음)
+        await self.repository.create_evaluation_state_log(dispatch_id, state, None)
+
     async def _send(self, queue_request: QueueRequest, is_update: bool) -> bool:
         try:
             if is_update:
@@ -410,3 +542,68 @@ def _callback_response(
     else:
         state = _LEGACY_SUMMARY_STATES[dispatch.summary_state]
     return AiSummaryCallbackResponse(result_key=result_key, state=state, summary=summary)
+
+
+def _is_latest_evaluation(dispatch: CheckupResultDispatch, transaction_id: str | None) -> bool:
+    """마지막으로 보낸 요청의 콜백인지. 어느 쪽 번호든 없으면 확인하지 않는다 (기존과 같음).
+
+    최신이 아니면 저장하지 않고 성공으로 응답한다. 오류를 주면 AI 서버가 다시 보낸다.
+    """
+    if transaction_id is None or dispatch.evaluation_transaction_id is None:
+        return True
+    if transaction_id == dispatch.evaluation_transaction_id:
+        return True
+    logger.warning(
+        "ai_evaluation_callback_stale",
+        dispatch_id=dispatch.id,
+        transaction_id=transaction_id,
+        latest_transaction_id=dispatch.evaluation_transaction_id,
+    )
+    return False
+
+
+def _fail_reason(item: AiEvaluationCallbackItem, result_key: str) -> str | None:
+    """저장할 실패 사유. 판정이 있으면 없다. 모르는 사유도 거절하지 않고 저장한다 (기존과 같음)."""
+    if item.level is not None:
+        return None
+    if not item.fail_reason:
+        return _FAIL_REASON_AI_UNRESOLVED
+    if item.fail_reason not in _KNOWN_FAIL_REASONS:
+        logger.warning(
+            "ai_evaluation_fail_reason_unknown",
+            result_key=result_key,
+            small_checkup_code=item.small_checkup_code,
+            fail_reason=item.fail_reason,
+        )
+    return item.fail_reason[:_FAIL_REASON_MAX_LENGTH]
+
+
+def _evaluation_row(
+    small_checkup_id: int, item: AiEvaluationCallbackItem, result_key: str
+) -> EvaluationRowData:
+    return EvaluationRowData(
+        small_checkup_id=small_checkup_id,
+        level=None if item.level is None else _LEVEL_BY_LEGACY[item.level],
+        origin_value=item.origin_value,
+        ai_ref_value=item.ai_ref_value,
+        ai_ref_unit=item.ai_ref_unit,
+        fail_reason=_fail_reason(item, result_key),
+    )
+
+
+def _stored_item(row: CheckupResultEvaluation) -> AiEvaluationItem:
+    return AiEvaluationItem(
+        small_checkup_code=row.small_checkup.code,
+        level=None if row.level is None else _LEGACY_BY_LEVEL[row.level],
+        origin_value=row.origin_value or "",
+        ai_ref_value=row.ai_ref_value,
+        ai_ref_unit=row.ai_ref_unit,
+    )
+
+
+def _evaluation_response(
+    result_key: str, state: EvaluationState, evaluations: list[AiEvaluationItem] | None
+) -> AiEvaluationCallbackResponse:
+    return AiEvaluationCallbackResponse(
+        result_key=result_key, state=_LEGACY_EVALUATION_STATES[state], evaluations=evaluations
+    )

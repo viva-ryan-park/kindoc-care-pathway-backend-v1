@@ -33,6 +33,14 @@ class AiPrimarySummaryExistsError(InnerpinkCallbackError):
     msg = "AI 최초 소견이 이미 존재합니다."
 
 
+class AiCallbackSmallCheckupNotFoundError(InnerpinkCallbackError):
+    """판정 결과의 소검사 코드가 없음. detail 은 기존과 같이 없는 코드 목록을 적는다."""
+
+    status_code = 404
+    code = "4040012"
+    msg = "소검사를 찾을 수 없습니다."
+
+
 class AiSummaryResultNotFoundError(NotFoundError):
     """재생성할 검진 결과가 없음. 검진 결과 상세와 같은 코드다."""
 

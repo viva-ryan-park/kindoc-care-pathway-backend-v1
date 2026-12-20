@@ -11,14 +11,17 @@ from pytest_mock import MockerFixture
 
 from app.ai_summaries.exceptions import (
     AiCallbackResultNotFoundError,
+    AiCallbackSmallCheckupNotFoundError,
     AiPrimarySummaryExistsError,
     AiSummaryAccessDeniedError,
     AiSummaryRegenerateNotAllowedError,
     AiSummaryRequestFailedError,
     AiSummaryResultNotFoundError,
 )
-from app.ai_summaries.repository import AiSummaryRepository
+from app.ai_summaries.repository import AiSummaryRepository, EvaluationRowData
 from app.ai_summaries.schemas import (
+    AiEvaluationFailureRequest,
+    AiEvaluationSuccessRequest,
     AiSummaryCallbackResponse,
     AiSummaryRegenerateResponse,
     AiSummaryRequestData,
@@ -39,6 +42,7 @@ from app.db.models import (
 from app.enums.accounts import AccountRole
 from app.enums.checkup_results import (
     CheckupType,
+    EvaluationLevel,
     EvaluationState,
     SendState,
     SummaryKind,
@@ -928,3 +932,265 @@ async def test_regenerate_summary_out_of_scope_returns_403(
 
     center_service.find_accessible_center_ids.assert_awaited_once_with(hospital_user)
     innerpink_client.change_state.assert_not_awaited()
+
+
+_EVALUATION_TRANSACTION_ID = "enq_20261221_0123456789abcdef0123456789abcdef"
+
+
+def _evaluation_dispatch(
+    mocker: MockerFixture,
+    evaluation_state: EvaluationState = EvaluationState.AI_PROCESSING,
+    transaction_id: str | None = _EVALUATION_TRANSACTION_ID,
+) -> Mock:
+    dispatch: Mock = mocker.Mock(
+        spec=CheckupResultDispatch,
+        id=20,
+        evaluation_state=evaluation_state,
+        evaluation_transaction_id=transaction_id,
+    )
+    return dispatch
+
+
+def _success(
+    evaluations: list[dict[str, Any]], transaction_id: str | None = _EVALUATION_TRANSACTION_ID
+) -> AiEvaluationSuccessRequest:
+    return AiEvaluationSuccessRequest.model_validate(
+        {"result_key": _RESULT_KEY, "transaction_id": transaction_id, "evaluations": evaluations}
+    )
+
+
+def _evaluation_item(code: str, level: int | None, **fields: Any) -> dict[str, Any]:
+    return {"small_checkup_code": code, "level": level, "origin_value": "160", **fields}
+
+
+async def test_receive_evaluation_replaces_rows_and_sets_success(
+    service: AiSummaryService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.find_dispatch_by_result_key_for_update.return_value = _evaluation_dispatch(mocker)
+    repository.find_small_checkup_ids_by_codes.return_value = {"CH1": 1, "CH2": 2}
+
+    response = await service.receive_evaluation(
+        _success(
+            [
+                _evaluation_item("CH1", 3, ai_ref_value="100 미만", ai_ref_unit="mg/dL"),
+                _evaluation_item("CH2", None, fail_reason="out_of_range"),
+            ]
+        )
+    )
+
+    assert response.state == 3
+    assert [item.level for item in response.evaluations or []] == [3, None]
+    repository.find_dispatch_by_result_key_for_update.assert_awaited_once_with(_RESULT_KEY)
+    repository.replace_evaluations.assert_awaited_once_with(
+        20,
+        [
+            EvaluationRowData(1, EvaluationLevel.HIGH, "160", "100 미만", "mg/dL", None),
+            EvaluationRowData(2, None, "160", None, None, "out_of_range"),
+        ],
+    )
+    repository.update_evaluation_state.assert_awaited_once_with(20, EvaluationState.AI_SUCCESS)
+    repository.create_evaluation_state_log.assert_awaited_once_with(
+        20, EvaluationState.AI_SUCCESS, None
+    )
+
+
+@pytest.mark.parametrize(
+    ("level", "number"), [(EvaluationLevel.LOW, 1), (EvaluationLevel.MEDIUM, 2)]
+)
+async def test_receive_evaluation_maps_legacy_level(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    mocker: MockerFixture,
+    level: EvaluationLevel,
+    number: int,
+) -> None:
+    repository.find_dispatch_by_result_key_for_update.return_value = _evaluation_dispatch(mocker)
+    repository.find_small_checkup_ids_by_codes.return_value = {"CH1": 1}
+
+    await service.receive_evaluation(_success([_evaluation_item("CH1", number)]))
+
+    [rows] = repository.replace_evaluations.await_args.args[1:]
+    assert rows[0].level == level
+
+
+@pytest.mark.parametrize(
+    ("fail_reason", "saved"),
+    [(None, "ai_unresolved"), ("", "ai_unresolved"), ("out_of_range", "out_of_range")],
+)
+async def test_receive_evaluation_all_failed_sets_failure(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    mocker: MockerFixture,
+    fail_reason: str | None,
+    saved: str,
+) -> None:
+    repository.find_dispatch_by_result_key_for_update.return_value = _evaluation_dispatch(mocker)
+    repository.find_small_checkup_ids_by_codes.return_value = {"CH1": 1}
+
+    response = await service.receive_evaluation(
+        _success([_evaluation_item("CH1", None, fail_reason=fail_reason)])
+    )
+
+    assert response.state == 4
+    [rows] = repository.replace_evaluations.await_args.args[1:]
+    assert rows[0].fail_reason == saved
+    repository.create_evaluation_state_log.assert_awaited_once_with(
+        20, EvaluationState.AI_FAILURE, None
+    )
+
+
+async def test_receive_evaluation_level_present_drops_fail_reason(
+    service: AiSummaryService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.find_dispatch_by_result_key_for_update.return_value = _evaluation_dispatch(mocker)
+    repository.find_small_checkup_ids_by_codes.return_value = {"CH1": 1}
+
+    await service.receive_evaluation(
+        _success([_evaluation_item("CH1", 2, fail_reason="out_of_range")])
+    )
+
+    [rows] = repository.replace_evaluations.await_args.args[1:]
+    assert rows[0].fail_reason is None
+
+
+async def test_receive_evaluation_unknown_result_raises_not_found(
+    service: AiSummaryService, repository: AsyncMock
+) -> None:
+    repository.find_dispatch_by_result_key_for_update.return_value = None
+
+    with pytest.raises(AiCallbackResultNotFoundError) as error:
+        await service.receive_evaluation(_success([]))
+
+    assert error.value.detail == f"검진결과 KEY: {_RESULT_KEY}"
+
+
+async def test_receive_evaluation_unknown_code_raises_and_saves_nothing(
+    service: AiSummaryService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.find_dispatch_by_result_key_for_update.return_value = _evaluation_dispatch(mocker)
+    repository.find_small_checkup_ids_by_codes.return_value = {"CH1": 1}
+
+    with pytest.raises(AiCallbackSmallCheckupNotFoundError) as error:
+        await service.receive_evaluation(
+            _success([_evaluation_item("CH1", 1), _evaluation_item("CH9", 1)])
+        )
+
+    assert error.value.detail == "소검사 정보를 찾을 수 없습니다: ['CH9']"
+    repository.replace_evaluations.assert_not_awaited()
+    repository.update_evaluation_state.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("stored", "received", "is_saved"),
+    [
+        (_EVALUATION_TRANSACTION_ID, _EVALUATION_TRANSACTION_ID, True),
+        (_EVALUATION_TRANSACTION_ID, None, True),
+        (None, "enq_other", True),
+        (_EVALUATION_TRANSACTION_ID, "enq_other", False),
+    ],
+)
+async def test_receive_evaluation_checks_latest_transaction(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    mocker: MockerFixture,
+    stored: str | None,
+    received: str | None,
+    is_saved: bool,
+) -> None:
+    repository.find_dispatch_by_result_key_for_update.return_value = _evaluation_dispatch(
+        mocker, transaction_id=stored
+    )
+    repository.find_small_checkup_ids_by_codes.return_value = {}
+
+    response = await service.receive_evaluation(_success([], transaction_id=received))
+
+    assert (repository.replace_evaluations.await_count == 1) is is_saved
+    assert response.state == (3 if is_saved else 2)
+    if not is_saved:
+        assert response.evaluations is None
+        repository.create_evaluation_state_log.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "evaluation_state",
+    [EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT],
+)
+async def test_receive_evaluation_after_confirm_returns_stored(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    mocker: MockerFixture,
+    evaluation_state: EvaluationState,
+) -> None:
+    repository.find_dispatch_by_result_key_for_update.return_value = _evaluation_dispatch(
+        mocker, evaluation_state
+    )
+    small_checkup = mocker.Mock(spec=SmallCheckup, code="CH1")
+    repository.find_evaluations.return_value = [
+        mocker.Mock(
+            small_checkup=small_checkup,
+            level=EvaluationLevel.HIGH,
+            origin_value="160",
+            ai_ref_value=None,
+            ai_ref_unit=None,
+        )
+    ]
+
+    response = await service.receive_evaluation(_success([_evaluation_item("CH1", 1)]))
+
+    assert [(item.small_checkup_code, item.level) for item in response.evaluations or []] == [
+        ("CH1", 3)
+    ]
+    repository.find_evaluations.assert_awaited_once_with(20)
+    repository.replace_evaluations.assert_not_awaited()
+    repository.update_evaluation_state.assert_not_awaited()
+
+
+async def test_receive_evaluation_failure_sets_failure(
+    service: AiSummaryService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.find_dispatch_by_result_key_for_update.return_value = _evaluation_dispatch(mocker)
+
+    response = await service.receive_evaluation_failure(
+        AiEvaluationFailureRequest(result_key=_RESULT_KEY, transaction_id=None)
+    )
+
+    assert (response.state, response.evaluations) == (4, None)
+    repository.update_evaluation_state.assert_awaited_once_with(20, EvaluationState.AI_FAILURE)
+    repository.create_evaluation_state_log.assert_awaited_once_with(
+        20, EvaluationState.AI_FAILURE, None
+    )
+
+
+@pytest.mark.parametrize(
+    ("evaluation_state", "transaction_id"),
+    [
+        (EvaluationState.AI_CONFIRM, None),
+        (EvaluationState.AI_PROCESSING, "enq_other"),
+    ],
+)
+async def test_receive_evaluation_failure_after_confirm_or_stale_changes_nothing(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    mocker: MockerFixture,
+    evaluation_state: EvaluationState,
+    transaction_id: str | None,
+) -> None:
+    repository.find_dispatch_by_result_key_for_update.return_value = _evaluation_dispatch(
+        mocker, evaluation_state
+    )
+
+    response = await service.receive_evaluation_failure(
+        AiEvaluationFailureRequest(result_key=_RESULT_KEY, transaction_id=transaction_id)
+    )
+
+    assert response.state == (5 if evaluation_state == EvaluationState.AI_CONFIRM else 2)
+    repository.update_evaluation_state.assert_not_awaited()
+
+
+async def test_receive_evaluation_failure_unknown_result_raises_not_found(
+    service: AiSummaryService, repository: AsyncMock
+) -> None:
+    repository.find_dispatch_by_result_key_for_update.return_value = None
+
+    with pytest.raises(AiCallbackResultNotFoundError):
+        await service.receive_evaluation_failure(AiEvaluationFailureRequest(result_key="x"))

@@ -4,21 +4,25 @@ from datetime import UTC, datetime
 
 from tortoise.transactions import in_transaction
 
-from app.ai_summaries.repository import AiSummaryRepository
+from app.ai_summaries.repository import AiSummaryRepository, EvaluationRowData
 from app.db.models import (
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
+    CheckupResultEvaluation,
     CheckupResultSummary,
 )
 from app.enums.checkup_results import (
     DispatchStateType,
+    EvaluationLevel,
     EvaluationState,
     SummaryKind,
     SummaryState,
 )
+from tests.factories.checkup_items import create_small_checkup
 from tests.factories.checkup_results import (
     create_checkup_result_detail,
     create_checkup_result_dispatch,
+    create_checkup_result_evaluation,
 )
 
 
@@ -165,3 +169,56 @@ async def test_create_evaluation_state_log_marks_evaluation_type() -> None:
         "AI_FAILURE",
         None,
     )
+
+
+async def test_replace_evaluations_deletes_old_rows_and_keeps_other_dispatch() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    other = await create_checkup_result_evaluation()
+    await create_checkup_result_evaluation(dispatch=dispatch)
+    small_checkup = await create_small_checkup(code="CH7")
+
+    await AiSummaryRepository().replace_evaluations(
+        dispatch.id,
+        [EvaluationRowData(small_checkup.id, None, "35", None, None, "ai_unresolved")],
+    )
+
+    [row] = await CheckupResultEvaluation.filter(dispatch_id=dispatch.id)
+    assert (row.small_checkup_id, row.origin_value, row.fail_reason) == (
+        small_checkup.id,
+        "35",
+        "ai_unresolved",
+    )
+    assert row.level is None
+    assert await CheckupResultEvaluation.filter(id=other.id).exists()
+
+
+async def test_find_evaluations_returns_rows_with_small_checkup_in_order() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    first = await create_checkup_result_evaluation(dispatch=dispatch, level=EvaluationLevel.LOW)
+    second = await create_checkup_result_evaluation(dispatch=dispatch)
+    await create_checkup_result_evaluation()
+
+    rows = await AiSummaryRepository().find_evaluations(dispatch.id)
+
+    assert [row.id for row in rows] == [first.id, second.id]
+    assert rows[0].small_checkup.code == (await first.small_checkup).code
+
+
+async def test_find_small_checkup_ids_by_codes_leaves_out_unknown() -> None:
+    small_checkup = await create_small_checkup(code="CH8")
+
+    found = await AiSummaryRepository().find_small_checkup_ids_by_codes(["CH8", "CH999"])
+
+    assert found == {"CH8": small_checkup.id}
+
+
+async def test_update_evaluation_state_keeps_edited_time_and_transaction_id() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    await CheckupResultDispatch.filter(id=dispatch.id).update(evaluation_transaction_id="enq_1")
+
+    await AiSummaryRepository().update_evaluation_state(dispatch.id, EvaluationState.AI_SUCCESS)
+
+    await dispatch.refresh_from_db()
+    assert dispatch.evaluation_state == EvaluationState.AI_SUCCESS
+    assert dispatch.evaluation_transaction_id == "enq_1"
+    assert dispatch.evaluation_edited_at is None

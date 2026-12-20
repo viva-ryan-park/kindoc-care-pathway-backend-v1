@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from app.accounts.router import router as accounts_router
+from app.ai_summaries.router import evaluation_callback_router as ai_evaluation_callback_router
 from app.ai_summaries.router import regeneration_router as ai_summary_regeneration_router
 from app.ai_summaries.router import router as ai_summaries_router
 from app.auth.router import router as auth_router
@@ -43,3 +44,4 @@ api_router.include_router(follow_up_reports_router)
 api_router.include_router(follow_up_preview_token_router)
 api_router.include_router(ai_summary_regeneration_router)
 api_router.include_router(ai_summaries_router)
+api_router.include_router(ai_evaluation_callback_router)
