@@ -6,7 +6,12 @@ from app.db.models import (
     CheckupResultDispatchStateLog,
     CheckupResultSummary,
 )
-from app.enums.checkup_results import DispatchStateType, SummaryKind, SummaryState
+from app.enums.checkup_results import (
+    DispatchStateType,
+    EvaluationState,
+    SummaryKind,
+    SummaryState,
+)
 
 
 class AiSummaryRepository:
@@ -65,6 +70,28 @@ class AiSummaryRepository:
             summary_state=summary_state,
             transaction_id=transaction_id,
             ai_requested_at=requested_at,
+        )
+
+    async def update_evaluation_requested(
+        self, dispatch_id: int, *, evaluation_state: EvaluationState, transaction_id: str
+    ) -> None:
+        """AI 서버에 보낸 결과로 유소견 상태와 유소견 요청 번호를 바꾼다.
+
+        시스템 처리라 evaluation_edited_at 은 바꾸지 않는다 (기존과 같음).
+        """
+        await CheckupResultDispatch.filter(id=dispatch_id).update(
+            evaluation_state=evaluation_state, evaluation_transaction_id=transaction_id
+        )
+
+    async def create_evaluation_state_log(
+        self, dispatch_id: int, state: EvaluationState, account_id: int | None
+    ) -> None:
+        """유소견 상태 이력 한 줄. 변경자가 없으면 시스템이다."""
+        await CheckupResultDispatchStateLog.create(
+            dispatch_id=dispatch_id,
+            account_id=account_id,
+            state_type=DispatchStateType.EVALUATION,
+            state=state,
         )
 
     async def create_summary_state_log(

@@ -22,6 +22,8 @@ from app.enums.checkup_centers import CenterAccessScope
 from app.enums.checkup_items import SmallCheckupValueType
 from app.enums.checkup_results import (
     CheckupType,
+    DispatchStateType,
+    EvaluationState,
     ReservationType,
     SendState,
     SummaryKind,
@@ -87,9 +89,19 @@ async def _registered(client: AsyncClient, headers: dict[str, str], **fields: An
 
 
 async def _state_logs(dispatch_id: int) -> list[tuple[str, str, int | None]]:
-    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서."""
-    logs = await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch_id).order_by("id")
+    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서. 유소견 이력은 따로 본다."""
+    logs = await CheckupResultDispatchStateLog.filter(
+        dispatch_id=dispatch_id, state_type__not=DispatchStateType.EVALUATION
+    ).order_by("id")
     return [(log.state_type, log.state, log.account_id) for log in logs]
+
+
+async def _evaluation_logs(dispatch_id: int) -> list[tuple[str, int | None]]:
+    """유소견 상태 이력 (상태, 바꾼 계정). 남긴 순서."""
+    logs = await CheckupResultDispatchStateLog.filter(
+        dispatch_id=dispatch_id, state_type=DispatchStateType.EVALUATION
+    ).order_by("id")
+    return [(log.state, log.account_id) for log in logs]
 
 
 async def test_update_checkup_result_changes_all_and_returns_200(
@@ -347,6 +359,34 @@ async def test_update_checkup_result_ai_summary_returns_to_registered(
         "REGISTERED",
         "AI_SUMMARY_PROCESSING",
     ]
+
+
+@pytest.mark.parametrize(
+    "evaluation_state",
+    [EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT],
+)
+async def test_update_checkup_result_keeps_confirmed_evaluation(
+    client: AsyncClient, innerpink: FakeInnerpink, evaluation_state: EvaluationState
+) -> None:
+    # 유소견 확정 뒤는 AI 요청으로 덮지 않는다 (기존과 같음). 종합소견은 다시 요청한다
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    checkup_result_id = await _registered(client, headers)
+    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
+    first_transaction_id = dispatch.evaluation_transaction_id
+    await CheckupResultDispatch.filter(id=dispatch.id).update(evaluation_state=evaluation_state)
+
+    response = await client.put(f"{_URL}/{checkup_result_id}", json=_body(), headers=headers)
+
+    assert response.status_code == 200
+    await dispatch.refresh_from_db()
+    assert dispatch.summary_state == SummaryState.AI_SUMMARY_PROCESSING
+    assert dispatch.evaluation_state == evaluation_state
+    assert dispatch.evaluation_transaction_id == first_transaction_id
+    assert dispatch.transaction_id == innerpink.body()["transaction_id"]
+    # 등록 때 한 줄뿐이다
+    assert await _evaluation_logs(dispatch.id) == [("AI_PROCESSING", None)]
 
 
 async def test_update_checkup_result_confirmed_returns_409_and_saves_nothing(

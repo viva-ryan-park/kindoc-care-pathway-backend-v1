@@ -22,6 +22,7 @@ from app.enums.checkup_centers import CenterAccessScope
 from app.enums.checkup_items import SmallCheckupValueType
 from app.enums.checkup_results import (
     CheckupType,
+    DispatchStateType,
     EvaluationState,
     ReservationType,
     SummaryKind,
@@ -76,9 +77,19 @@ async def _given_hdl() -> None:
 
 
 async def _state_logs(dispatch_id: int) -> list[tuple[str, str, int | None]]:
-    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서."""
-    logs = await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch_id).order_by("id")
+    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서. 유소견 이력은 따로 본다."""
+    logs = await CheckupResultDispatchStateLog.filter(
+        dispatch_id=dispatch_id, state_type__not=DispatchStateType.EVALUATION
+    ).order_by("id")
     return [(log.state_type, log.state, log.account_id) for log in logs]
+
+
+async def _evaluation_logs(dispatch_id: int) -> list[tuple[str, int | None]]:
+    """유소견 상태 이력 (상태, 바꾼 계정). 남긴 순서."""
+    logs = await CheckupResultDispatchStateLog.filter(
+        dispatch_id=dispatch_id, state_type=DispatchStateType.EVALUATION
+    ).order_by("id")
+    return [(log.state, log.account_id) for log in logs]
 
 
 async def test_create_checkup_result_saves_all_and_returns_201(
@@ -132,7 +143,11 @@ async def test_create_checkup_result_saves_all_and_returns_201(
     assert dispatch.transaction_id == innerpink.body()["transaction_id"]
     assert dispatch.ai_requested_at is not None
     assert dispatch.send_state is None
-    assert dispatch.evaluation_state == EvaluationState.REGISTERED
+    # 유소견도 같은 요청으로 분류중이 되고, 같은 요청 번호를 남긴다 (변경자 없음)
+    assert dispatch.evaluation_state == EvaluationState.AI_PROCESSING
+    assert dispatch.evaluation_transaction_id == innerpink.body()["transaction_id"]
+    assert dispatch.evaluation_edited_at is None
+    assert await _evaluation_logs(dispatch.id) == [("AI_PROCESSING", None)]
     [summary] = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
     assert summary.summary == "이상 소견 없음"
     # 등록은 등록한 계정, AI 요청 결과는 시스템(변경자 없음)
@@ -398,6 +413,9 @@ async def test_create_checkup_result_ai_server_failure_returns_201_with_fail(
         "REGISTERED",
         "AI_SUMMARY_FAIL",
     ]
+    assert dispatch.evaluation_state == EvaluationState.AI_FAILURE
+    assert dispatch.evaluation_transaction_id == innerpink.body()["transaction_id"]
+    assert await _evaluation_logs(dispatch.id) == [("AI_FAILURE", None)]
 
 
 async def test_create_checkup_result_then_ai_callback_sets_success(

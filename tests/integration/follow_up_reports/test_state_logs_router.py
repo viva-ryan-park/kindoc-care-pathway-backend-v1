@@ -19,6 +19,7 @@ from app.enums.checkup_centers import CenterAccessScope
 from app.enums.checkup_results import (
     CheckupType,
     DispatchStateType,
+    EvaluationState,
     SendState,
     SummaryState,
 )
@@ -116,6 +117,19 @@ async def test_list_state_logs_shows_every_row_after_send_result(client: AsyncCl
         "CANCEL",
         "SUCCESS",
     ]
+
+
+async def test_list_state_logs_leaves_out_evaluation_logs(client: AsyncClient) -> None:
+    # 유소견 이력은 추적관찰 이력에 넣지 않는다 (기존과 같음: 기존은 다른 테이블)
+    admin = await create_account(account_role=AccountRole.ADMIN)
+    checkup_result, dispatch = await _given_result(await create_checkup_center())
+    summary = await _log(dispatch, DispatchStateType.SUMMARY, SummaryState.AI_SUMMARY_PROCESSING)
+    await _log(dispatch, DispatchStateType.EVALUATION, EvaluationState.AI_PROCESSING)
+    send = await _log(dispatch, DispatchStateType.SEND, SendState.WAIT, admin)
+
+    response = await _state_logs(client, await _headers(client, admin), checkup_result.id)
+
+    assert [item["id"] for item in response.json()["data"]] == [send.id, summary.id]
 
 
 async def test_list_state_logs_without_logs_returns_empty(client: AsyncClient) -> None:

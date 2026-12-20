@@ -37,7 +37,13 @@ from app.db.models import (
     SmallCheckupCriteria,
 )
 from app.enums.accounts import AccountRole
-from app.enums.checkup_results import CheckupType, SendState, SummaryKind, SummaryState
+from app.enums.checkup_results import (
+    CheckupType,
+    EvaluationState,
+    SendState,
+    SummaryKind,
+    SummaryState,
+)
 from app.integrations.innerpink.client import InnerpinkClient
 from app.integrations.innerpink.exceptions import InnerpinkNotFoundError, InnerpinkRequestError
 from app.integrations.innerpink.schemas import QueueCheckupDetail, QueueRequest
@@ -107,6 +113,7 @@ def _dispatch(
         checkup_result=checkup_result,
         target_phone="01012345678",
         summary_state=SummaryState.REGISTERED,
+        evaluation_state=EvaluationState.REGISTERED,
     )
     return dispatch
 
@@ -185,6 +192,13 @@ async def test_request_summary_create_enqueues_and_sets_processing(
     # 시스템이 바꾼 상태라 변경자가 없다
     repository.create_summary_state_log.assert_awaited_once_with(
         20, SummaryState.AI_SUMMARY_PROCESSING, None
+    )
+    # 유소견도 같은 요청 번호로 분류중이 된다
+    repository.update_evaluation_requested.assert_awaited_once_with(
+        20, evaluation_state=EvaluationState.AI_PROCESSING, transaction_id=sent.transaction_id
+    )
+    repository.create_evaluation_state_log.assert_awaited_once_with(
+        20, EvaluationState.AI_PROCESSING, None
     )
 
 
@@ -322,6 +336,14 @@ async def test_request_summary_enqueue_failure_sets_fail(
     repository.create_summary_state_log.assert_awaited_once_with(
         20, SummaryState.AI_SUMMARY_FAIL, None
     )
+    # 유소견은 분류실패. 요청 번호는 남겨 둔다
+    sent = _sent(innerpink_client.enqueue)
+    repository.update_evaluation_requested.assert_awaited_once_with(
+        20, evaluation_state=EvaluationState.AI_FAILURE, transaction_id=sent.transaction_id
+    )
+    repository.create_evaluation_state_log.assert_awaited_once_with(
+        20, EvaluationState.AI_FAILURE, None
+    )
 
 
 async def test_request_summary_update_re_enqueues(
@@ -387,6 +409,9 @@ async def test_request_summary_update_failure_sets_fail(
     assert state == SummaryState.AI_SUMMARY_FAIL
     if enqueue_error is None:
         innerpink_client.enqueue.assert_not_awaited()
+    assert repository.update_evaluation_requested.await_args.kwargs["evaluation_state"] == (
+        EvaluationState.AI_FAILURE
+    )
 
 
 async def test_request_summary_state_changed_while_sending_keeps_state(
@@ -409,6 +434,62 @@ async def test_request_summary_state_changed_while_sending_keeps_state(
     innerpink_client.enqueue.assert_awaited_once()
     repository.update_ai_requested.assert_not_awaited()
     repository.create_summary_state_log.assert_not_awaited()
+    # 유소견은 종합소견과 따로 바꾼다 (기존과 같음)
+    repository.update_evaluation_requested.assert_awaited_once()
+    repository.create_evaluation_state_log.assert_awaited_once_with(
+        20, EvaluationState.AI_PROCESSING, None
+    )
+
+
+@pytest.mark.parametrize(
+    "evaluation_state",
+    [
+        EvaluationState.REGISTERED,
+        EvaluationState.AI_PROCESSING,
+        EvaluationState.AI_SUCCESS,
+        EvaluationState.AI_FAILURE,
+    ],
+)
+async def test_request_summary_evaluation_before_confirm_sets_processing(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    mocker: MockerFixture,
+    evaluation_state: EvaluationState,
+) -> None:
+    dispatch = _dispatch(mocker)
+    dispatch.evaluation_state = evaluation_state
+    _given(repository, dispatch)
+
+    await service.request_summary(AiSummaryRequestData(checkup_result_id=10, is_update=True))
+
+    assert repository.update_evaluation_requested.await_args.kwargs["evaluation_state"] == (
+        EvaluationState.AI_PROCESSING
+    )
+
+
+@pytest.mark.parametrize(
+    "evaluation_state",
+    [EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT],
+)
+async def test_request_summary_confirmed_evaluation_keeps_state(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    mocker: MockerFixture,
+    evaluation_state: EvaluationState,
+) -> None:
+    dispatch = _dispatch(mocker)
+    dispatch.evaluation_state = evaluation_state
+    _given(repository, dispatch)
+
+    state = await service.request_summary(
+        AiSummaryRequestData(checkup_result_id=10, is_update=True)
+    )
+
+    # 확정 뒤 유소견은 덮지 않는다. 종합소견은 그대로 바꾼다
+    assert state == SummaryState.AI_SUMMARY_PROCESSING
+    repository.update_evaluation_requested.assert_not_awaited()
+    repository.create_evaluation_state_log.assert_not_awaited()
+    repository.update_ai_requested.assert_awaited_once()
 
 
 async def test_request_summary_unknown_result_sends_nothing(
@@ -423,6 +504,7 @@ async def test_request_summary_unknown_result_sends_nothing(
     assert state == SummaryState.REGISTERED
     innerpink_client.enqueue.assert_not_awaited()
     repository.update_ai_requested.assert_not_awaited()
+    repository.update_evaluation_requested.assert_not_awaited()
 
 
 async def test_request_summaries_error_in_one_continues_next(

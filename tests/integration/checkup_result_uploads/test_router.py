@@ -24,7 +24,12 @@ from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction
 from app.enums.checkup_centers import CenterAccessScope
 from app.enums.checkup_items import SmallCheckupValueType
-from app.enums.checkup_results import CheckupType, SummaryKind, SummaryState
+from app.enums.checkup_results import (
+    CheckupType,
+    DispatchStateType,
+    SummaryKind,
+    SummaryState,
+)
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.factories.checkup_items import create_small_checkup
@@ -47,9 +52,19 @@ async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
 
 
 async def _state_logs(dispatch_id: int) -> list[tuple[str, str, int | None]]:
-    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서."""
-    logs = await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch_id).order_by("id")
+    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서. 유소견 이력은 따로 본다."""
+    logs = await CheckupResultDispatchStateLog.filter(
+        dispatch_id=dispatch_id, state_type__not=DispatchStateType.EVALUATION
+    ).order_by("id")
     return [(log.state_type, log.state, log.account_id) for log in logs]
+
+
+async def _evaluation_logs(dispatch_id: int) -> list[tuple[str, int | None]]:
+    """유소견 상태 이력 (상태, 바꾼 계정). 남긴 순서."""
+    logs = await CheckupResultDispatchStateLog.filter(
+        dispatch_id=dispatch_id, state_type=DispatchStateType.EVALUATION
+    ).order_by("id")
+    return [(log.state, log.account_id) for log in logs]
 
 
 async def test_download_bulk_template_returns_xlsx_with_input_items(

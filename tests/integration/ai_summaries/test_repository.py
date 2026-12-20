@@ -10,7 +10,12 @@ from app.db.models import (
     CheckupResultDispatchStateLog,
     CheckupResultSummary,
 )
-from app.enums.checkup_results import DispatchStateType, SummaryKind, SummaryState
+from app.enums.checkup_results import (
+    DispatchStateType,
+    EvaluationState,
+    SummaryKind,
+    SummaryState,
+)
 from tests.factories.checkup_results import (
     create_checkup_result_detail,
     create_checkup_result_dispatch,
@@ -128,3 +133,35 @@ async def test_has_summary_checks_only_given_kind_of_dispatch() -> None:
 
     assert await repository.has_summary(dispatch.id, SummaryKind.AI_SECONDARY) is True
     assert await repository.has_summary(dispatch.id, SummaryKind.AI_PRIMARY) is False
+
+
+async def test_update_evaluation_requested_sets_state_and_id_without_edited_time() -> None:
+    dispatch = await create_checkup_result_dispatch()
+
+    await AiSummaryRepository().update_evaluation_requested(
+        dispatch.id, evaluation_state=EvaluationState.AI_PROCESSING, transaction_id="enq_1"
+    )
+
+    await dispatch.refresh_from_db()
+    assert (dispatch.evaluation_state, dispatch.evaluation_transaction_id) == (
+        EvaluationState.AI_PROCESSING,
+        "enq_1",
+    )
+    # 시스템 처리라 관리자 수정 시각은 그대로다
+    assert dispatch.evaluation_edited_at is None
+    assert dispatch.transaction_id is None
+
+
+async def test_create_evaluation_state_log_marks_evaluation_type() -> None:
+    dispatch = await create_checkup_result_dispatch()
+
+    await AiSummaryRepository().create_evaluation_state_log(
+        dispatch.id, EvaluationState.AI_FAILURE, None
+    )
+
+    [log] = await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch.id)
+    assert (log.state_type, log.state, log.account_id) == (
+        DispatchStateType.EVALUATION,
+        "AI_FAILURE",
+        None,
+    )

@@ -76,6 +76,12 @@ class EvaluationState(StrEnum):
     ALL_SENT = "ALL_SENT"
 
 
+# 유소견 확정 뒤 구간. 시스템(AI 요청·콜백)은 이 상태를 덮지 않는다 (기존과 같은 세 값).
+CONFIRMED_EVALUATION_STATES = frozenset(
+    {EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT}
+)
+
+
 class SummaryKind(StrEnum):
     """종합소견 한 줄이 어떤 소견인지. 기존 값은 하이픈(AI-PRIMARY)이었다."""
 

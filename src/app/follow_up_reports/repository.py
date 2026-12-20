@@ -80,9 +80,15 @@ class FollowUpReportRepository:
         ).select_related("checkup_result")
 
     async def find_state_logs(self, dispatch_id: int) -> list[CheckupResultDispatchStateLog]:
-        """진행 상태의 상태 이력 전부. 최신순이다. 바꾼 사람을 함께 읽는다."""
+        """종합소견·발송 상태 이력. 최신순이다. 바꾼 사람을 함께 읽는다.
+
+        유소견 이력은 넣지 않는다 (기존과 같음: 기존은 유소견 이력이 다른 테이블이었다).
+        """
         return (
-            await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch_id)
+            await CheckupResultDispatchStateLog.filter(
+                dispatch_id=dispatch_id,
+                state_type__in=[DispatchStateType.SUMMARY, DispatchStateType.SEND],
+            )
             .select_related("account")
             .order_by("-id")
         )

@@ -29,7 +29,14 @@ from app.ai_summaries.schemas import (
 from app.auth.schemas import CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
 from app.db.models import CheckupResultDetail, CheckupResultDispatch
-from app.enums.checkup_results import CheckupType, SendState, SummaryKind, SummaryState
+from app.enums.checkup_results import (
+    CONFIRMED_EVALUATION_STATES,
+    CheckupType,
+    EvaluationState,
+    SendState,
+    SummaryKind,
+    SummaryState,
+)
 from app.integrations.innerpink.client import InnerpinkClient
 from app.integrations.innerpink.exceptions import InnerpinkNotFoundError, InnerpinkRequestError
 from app.integrations.innerpink.schemas import QueueCheckupDetail, QueueRequest
@@ -198,6 +205,10 @@ class AiSummaryService:
         state = SummaryState.AI_SUMMARY_PROCESSING if is_sent else SummaryState.AI_SUMMARY_FAIL
         async with in_transaction():
             locked = await self.repository.get_dispatch_for_update(dispatch.id)
+            # 유소견은 같은 요청으로 함께 판정한다. 종합소견 상태와 따로 바꾼다 (기존과 같음)
+            await self._mark_evaluation_requested(
+                locked, request.checkup_result_id, is_sent, queue_request.transaction_id
+            )
             if locked.summary_state != SummaryState.REGISTERED:
                 logger.warning(
                     "ai_summary_state_kept",
@@ -214,6 +225,31 @@ class AiSummaryService:
             # 변경자 없음 = 시스템 (기존과 같음)
             await self.repository.create_summary_state_log(dispatch.id, state, None)
         return state
+
+    async def _mark_evaluation_requested(
+        self,
+        dispatch: CheckupResultDispatch,
+        checkup_result_id: int,
+        is_sent: bool,
+        transaction_id: str,
+    ) -> None:
+        """받으면 분류중, 못 보내면 분류실패. 유소견 요청 번호를 함께 남긴다 (2026-12-18 결정).
+
+        검토 확정·발송 중·모두 발송이면 바꾸지 않는다 (기존과 같음). 변경자 없음 = 시스템.
+        트랜잭션 안에서 잠근 진행 상태로 부른다.
+        """
+        if dispatch.evaluation_state in CONFIRMED_EVALUATION_STATES:
+            logger.warning(
+                "ai_evaluation_state_kept",
+                checkup_result_id=checkup_result_id,
+                evaluation_state=dispatch.evaluation_state,
+            )
+            return
+        state = EvaluationState.AI_PROCESSING if is_sent else EvaluationState.AI_FAILURE
+        await self.repository.update_evaluation_requested(
+            dispatch.id, evaluation_state=state, transaction_id=transaction_id
+        )
+        await self.repository.create_evaluation_state_log(dispatch.id, state, None)
 
     async def request_summaries(self, requests: list[AiSummaryRequestData]) -> None:
         """일괄 등록 뒤 백그라운드에서 한 건씩 보낸다 (기존과 같음). 실패해도 다음 건으로."""
