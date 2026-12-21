@@ -16,6 +16,7 @@ from app.integrations.innerpink.dependencies import get_innerpink_client, get_pr
 from app.integrations.innerpink.preview_tokens import PreviewTokenIssuer
 from app.integrations.msghub.dependencies import get_msghub_client
 from tests.rsa_test_keys import TEST_PREVIEW_PRIVATE_KEY
+from tests.totp_test_keys import TEST_TOTP_ENCRYPTION_KEY
 
 _MSGHUB_URL = "mysql://unit:unit@127.0.0.1:2/msg_hub"  # pragma: allowlist secret
 _CALLBACK_KEY = "unit-test-only-ai-callback-key-" + "0" * 40  # pragma: allowlist secret
@@ -40,6 +41,7 @@ def _settings(**overrides: Any) -> Settings:
         "ai_callback_api_key": SecretStr(_CALLBACK_KEY),
         "ai_user_key_secret": SecretStr("unit-test-only-ai-user-key-secret-" + "0" * 40),
         "innerpink_preview_jwt_private_key": SecretStr(TEST_PREVIEW_PRIVATE_KEY),
+        "totp_encryption_key": SecretStr(TEST_TOTP_ENCRYPTION_KEY),
         "msghub_database_url": SecretStr(_MSGHUB_URL),
         "adoc_web_url": "https://checkup.test",
     }
@@ -85,6 +87,7 @@ def test_settings_missing_ai_value_fails(name: str, monkeypatch: pytest.MonkeyPa
         "ai_callback_api_key": SecretStr(_CALLBACK_KEY),
         "ai_user_key_secret": SecretStr("unit-test-only-ai-user-key-secret-" + "0" * 40),
         "innerpink_preview_jwt_private_key": SecretStr(TEST_PREVIEW_PRIVATE_KEY),
+        "totp_encryption_key": SecretStr(TEST_TOTP_ENCRYPTION_KEY),
     }
     del values[name]
 
@@ -222,3 +225,30 @@ def test_build_tortoise_config_adds_msghub_without_migrations() -> None:
     }
     assert config["connections"]["msghub"]["credentials"]["database"] == "msg_hub"
     assert set(build_tortoise_config("mysql://a:b@127.0.0.1:1/main")["apps"]) == {"models"}
+
+
+@pytest.mark.parametrize("key", ["", "not-a-fernet-key", "0" * 44])
+def test_settings_invalid_totp_encryption_key_fails(key: str) -> None:
+    # 2차 인증 암호화 키가 비었거나 모양이 틀리면 앱이 뜨지 않는다 (보안 준수 기준 LG-04)
+    with pytest.raises(ValidationError, match="TOTP_ENCRYPTION_KEY"):
+        _settings(totp_encryption_key=SecretStr(key))
+
+
+def test_settings_missing_totp_encryption_key_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TOTP_ENCRYPTION_KEY", raising=False)
+    values: dict[str, Any] = {
+        "database_url": "mysql://unit:unit@127.0.0.1:1/unit",  # pragma: allowlist secret
+        "jwt_secret": SecretStr("unit-test-only-jwt-secret-" + "0" * 40),
+        "innerpink_base_url": "https://innerpink.test",
+        "innerpink_api_key": SecretStr("unit-test-only-innerpink-key"),
+        "ai_callback_api_key": SecretStr(_CALLBACK_KEY),
+        "ai_user_key_secret": SecretStr("unit-test-only-ai-user-key-secret-" + "0" * 40),
+        "innerpink_preview_jwt_private_key": SecretStr(TEST_PREVIEW_PRIVATE_KEY),
+    }
+
+    with pytest.raises(ValidationError, match="totp_encryption_key"):
+        Settings(_env_file=None, **values)
+
+
+def test_settings_totp_issuer_defaults_to_product_name() -> None:
+    assert _settings().totp_issuer == "Kindoc Care Pathway"

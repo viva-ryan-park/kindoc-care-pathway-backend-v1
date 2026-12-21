@@ -4,9 +4,10 @@ from datetime import time
 from functools import lru_cache
 from typing import Literal, Self
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.lib.encryption import is_valid_encryption_key
 from app.lib.rsa_keys import normalize_pem, validate_rsa_private_key
 
 type Environment = Literal["local", "dev", "qa", "prod", "test"]
@@ -33,6 +34,12 @@ class Settings(BaseSettings):
     # 토큰 서명 키 (64자 이상). 기본값을 두지 않는다. 값이 빠지면 앱이 시작할 때 실패한다.
     # HS512 는 키가 해시 길이(64바이트) 이상이어야 한다 (RFC 7518 3.2).
     jwt_secret: SecretStr = Field(min_length=64)
+    # 2차 인증 비밀값을 DB 에 암호화해 넣는 키 (보안 준수 기준 LG-04). 기본값이 없어 빠지면
+    # 앱이 뜨지 않는다. 키를 잃으면 모든 2차 인증을 다시 등록해야 한다.
+    # 운영 키는 시크릿 저장소에 둔다.
+    totp_encryption_key: SecretStr
+    # OTP 앱에 보이는 서비스 이름
+    totp_issuer: str = Field(default="Kindoc Care Pathway", min_length=1)
     # 토큰 유효 시간(초). 로그인 때는 액세스·리프레시 토큰 모두 1시간,
     # 토큰을 갱신할 때는 액세스·리프레시 토큰 모두 3시간이다.
     login_token_seconds: int = Field(default=3600, ge=1)
@@ -90,6 +97,15 @@ class Settings(BaseSettings):
     # 유소견 안내 알림톡을 보내는 시각 (KST). 모든 환경에서 고른 날 + 이 시각이다
     # (2026-12-21 결정, 운영 14:00). 기존은 운영이 아니면 등록한 때 + 5분이었다.
     evaluation_alimtalk_send_time: time = time(14, 0)
+
+    @field_validator("totp_encryption_key")
+    @classmethod
+    def _check_totp_encryption_key(cls, value: SecretStr) -> SecretStr:
+        """모양이 틀린 키로 뜨면 첫 2차 인증 등록 때에야 실패한다. 시작할 때 막는다."""
+        if not is_valid_encryption_key(value.get_secret_value()):
+            msg = "TOTP_ENCRYPTION_KEY 는 Fernet 키여야 한다 (.env.example 의 키 만들기 명령 참고)"
+            raise ValueError(msg)
+        return value
 
     @property
     def msghub_url(self) -> str | None:

@@ -20,6 +20,7 @@ from tortoise.utils import generate_schema_for_client
 from app.core.config import get_settings
 from app.db.config import MSGHUB_CONNECTION, build_tortoise_config
 from tests.rsa_test_keys import TEST_PREVIEW_PRIVATE_KEY
+from tests.totp_test_keys import TEST_TOTP_ENCRYPTION_KEY
 
 _MYSQL_IMAGE = "mysql:9.7.4"
 TEST_JWT_SECRET = (
@@ -56,6 +57,7 @@ async def app(database_url: str) -> AsyncIterator[FastAPI]:
     os.environ["AI_CALLBACK_API_KEY"] = TEST_AI_CALLBACK_API_KEY
     os.environ["AI_USER_KEY_SECRET"] = TEST_AI_USER_KEY_SECRET
     os.environ["INNERPINK_PREVIEW_JWT_PRIVATE_KEY"] = TEST_PREVIEW_PRIVATE_KEY
+    os.environ["TOTP_ENCRYPTION_KEY"] = TEST_TOTP_ENCRYPTION_KEY
     # 로컬 .env 는 Secure 를 끄므로, 운영과 같은 값으로 고정한다.
     os.environ["REFRESH_COOKIE_SECURE"] = "true"
     get_settings.cache_clear()
