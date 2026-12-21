@@ -811,3 +811,24 @@ async def test_list_accessible_centers_no_accessible_center_returns_empty_withou
 
     assert result == []
     repository.find_centers_by_ids.assert_not_awaited()
+
+
+async def test_find_center_names_returns_name_by_id(
+    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
+) -> None:
+    repository.find_centers_by_ids.return_value = [_center(mocker, id=7)]
+
+    result = await service.find_center_names([7, 8])
+
+    # 지워진 센터(8)는 빠진다
+    assert result == {7: "강남센터"}
+    repository.find_centers_by_ids.assert_awaited_once_with([7, 8])
+
+
+async def test_find_center_names_empty_ids_skips_query(
+    service: CheckupCenterService, repository: AsyncMock
+) -> None:
+    result = await service.find_center_names([])
+
+    assert result == {}
+    repository.find_centers_by_ids.assert_not_awaited()

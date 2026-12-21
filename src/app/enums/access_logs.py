@@ -10,3 +10,5 @@ class AccessAction(StrEnum):
     VIEW = "VIEW"
     # 목록을 파일로 내려받았다. detail 에 검색 조건과 줄 수.
     DOWNLOAD = "DOWNLOAD"
+    # 감사로그(변경 기록·열람 기록)를 조회했다. detail 에 어느 기록인지와 검색 조건.
+    LOG_VIEW = "LOG_VIEW"

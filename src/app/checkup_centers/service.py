@@ -70,6 +70,16 @@ class CheckupCenterService:
         center_id: int = center.id
         return center_id
 
+    async def find_center_names(self, center_ids: list[int]) -> dict[int, str]:
+        """센터 번호별 병원명. 다른 도메인이 번호만 가진 기록에 병원명을 붙일 때 쓴다.
+
+        지워진 센터는 빠진다. 빈 목록이면 조회하지 않는다.
+        """
+        if not center_ids:
+            return {}
+        centers = await self.repository.find_centers_by_ids(center_ids)
+        return {center.id: center.name_kor for center in centers}
+
     async def ensure_center_operating(self, center_id: int) -> None:
         """운영 중인 센터인지 확인한다. 다른 도메인이 센터를 고를 때 쓴다.
 
