@@ -9,6 +9,7 @@ from app.enums.checkup_results import (
     CheckupType,
     DispatchStateType,
     EvaluationLevel,
+    EvaluationSendStatus,
     EvaluationState,
     ReservationType,
     SendState,
@@ -237,6 +238,51 @@ class CheckupResultEvaluation(Model, BaseMixin):
 
     class Meta:
         table = "checkup_result_evaluations"
+
+
+class CheckupResultEvaluationSendSchedule(Model, BaseMixin):
+    """유소견 안내 발송 예약 (기존 checkup_result_dispatches__evaluation_send_schedules 와 같은 칸).
+
+    한 줄이 발송 시도 한 번이다. 줄은 RESERVED 에서 한 번만 바뀌고 덮어쓰지 않는다. 날짜를 바꾸면
+    옛 줄을 CANCEL 로 닫고 새 줄을 만든다. 그래서 쌓인 줄이 곧 이력이고, 검사항목마다 가장 나중
+    줄이 지금 상태다 (기존과 같음).
+    """
+
+    dispatch: fields.ForeignKeyRelation[CheckupResultDispatch] = fields.ForeignKeyField(
+        "models.CheckupResultDispatch",
+        related_name="evaluation_send_schedules",
+        on_delete=fields.CASCADE,
+        description="진행 상태 한 줄",
+    )
+    dispatch_id: int
+    # 판정 결과 줄이 아니라 소분류를 가리킨다. 판정 결과는 AI 콜백마다 지우고 새로 넣는다.
+    small_checkup: fields.ForeignKeyRelation[SmallCheckup] = fields.ForeignKeyField(
+        "models.SmallCheckup",
+        related_name="checkup_result_evaluation_send_schedules",
+        on_delete=fields.RESTRICT,
+        description="안내할 검사항목(소분류)",
+    )
+    small_checkup_id: int
+    account: fields.ForeignKeyNullableRelation[Account] = fields.ForeignKeyField(
+        "models.Account",
+        related_name="checkup_result_evaluation_send_schedules",
+        null=True,
+        on_delete=fields.SET_NULL,
+        description="예약한 사람. 시스템 처리면 비어 있다",
+    )
+    account_id: int | None
+    send_date = fields.DateField(description="발송일 (KST)")
+    status = fields.CharEnumField(
+        EvaluationSendStatus,
+        max_length=10,
+        default=EvaluationSendStatus.RESERVED,
+        description="예약 상태",
+    )
+
+    class Meta:
+        table = "checkup_result_evaluation_send_schedules"
+        # 발송할 예약 찾기, 결과 한 건의 검사항목별 줄 찾기 (기존과 같음)
+        indexes = (("status", "send_date"), ("dispatch_id", "small_checkup_id"))
 
 
 class CheckupResultDispatchStateLog(Model, BaseMixin):

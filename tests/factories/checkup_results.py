@@ -9,9 +9,15 @@ from app.db.models import (
     CheckupResultDetail,
     CheckupResultDispatch,
     CheckupResultEvaluation,
+    CheckupResultEvaluationSendSchedule,
     SmallCheckup,
 )
-from app.enums.checkup_results import CheckupType, EvaluationLevel, ReservationType
+from app.enums.checkup_results import (
+    CheckupType,
+    EvaluationLevel,
+    EvaluationSendStatus,
+    ReservationType,
+)
 from tests.factories.checkup_centers import create_checkup_center
 from tests.factories.checkup_items import create_small_checkup, create_small_checkup_criteria
 
@@ -68,4 +74,20 @@ async def create_checkup_result_evaluation(
         origin_value="160",
         ai_ref_value="100 미만",
         ai_ref_unit="mg/dL",
+    )
+
+
+async def create_checkup_result_evaluation_send_schedule(
+    *,
+    dispatch: CheckupResultDispatch | None = None,
+    small_checkup: SmallCheckup | None = None,
+    send_date: date = date(2026, 12, 24),
+    status: EvaluationSendStatus = EvaluationSendStatus.RESERVED,
+) -> CheckupResultEvaluationSendSchedule:
+    """DB 에 저장한다 (통합 테스트용). 진행 상태·소분류를 주지 않으면 새로 만든다."""
+    return await CheckupResultEvaluationSendSchedule.create(
+        dispatch=dispatch or await create_checkup_result_dispatch(),
+        small_checkup=small_checkup or await create_small_checkup(),
+        send_date=send_date,
+        status=status,
     )

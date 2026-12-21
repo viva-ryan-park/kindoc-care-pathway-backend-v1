@@ -18,12 +18,14 @@ from app.db.models import (
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
     CheckupResultEvaluation,
+    CheckupResultEvaluationSendSchedule,
     CheckupResultSummary,
     SmallCheckup,
 )
 from app.enums.checkup_results import (
     CheckupType,
     DispatchStateType,
+    EvaluationSendStatus,
     EvaluationState,
     ReservationType,
     SummaryKind,
@@ -31,11 +33,13 @@ from app.enums.checkup_results import (
 )
 from tests.factories.accounts import create_account
 from tests.factories.checkup_centers import create_checkup_center
+from tests.factories.checkup_items import create_small_checkup
 from tests.factories.checkup_results import (
     create_checkup_result,
     create_checkup_result_detail,
     create_checkup_result_dispatch,
     create_checkup_result_evaluation,
+    create_checkup_result_evaluation_send_schedule,
 )
 
 _EDITED_AT = datetime(2026, 12, 17, 3, 4, 5, tzinfo=UTC)
@@ -148,6 +152,57 @@ async def test_state_log_keeps_evaluation_state() -> None:
 
     [log] = await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch.id)
     assert (log.state_type, log.state) == (DispatchStateType.EVALUATION, "AI_PROCESSING")
+
+
+async def test_delete_checkup_result_deletes_evaluation_send_schedules() -> None:
+    schedule = await create_checkup_result_evaluation_send_schedule()
+    dispatch = await schedule.dispatch
+
+    await CheckupResult.filter(id=dispatch.checkup_result_id).delete()
+
+    assert await CheckupResultEvaluationSendSchedule.all().count() == 0
+
+
+async def test_delete_small_checkup_with_send_schedule_raises_error() -> None:
+    # 발송 예약이 가리키는 소분류는 지울 수 없다 (기존과 같음)
+    schedule = await create_checkup_result_evaluation_send_schedule()
+
+    with pytest.raises((IntegrityError, OperationalError)):
+        await SmallCheckup.filter(id=schedule.small_checkup_id).delete()
+
+
+async def test_delete_account_keeps_send_schedule_without_account() -> None:
+    account = await create_account()
+    schedule = await create_checkup_result_evaluation_send_schedule()
+    await CheckupResultEvaluationSendSchedule.filter(id=schedule.id).update(account_id=account.id)
+
+    await Account.filter(id=account.id).delete()
+
+    saved = await CheckupResultEvaluationSendSchedule.get(id=schedule.id)
+    assert saved.account_id is None
+
+
+async def test_send_schedule_keeps_status_name() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    small_checkup = await create_small_checkup()
+
+    await CheckupResultEvaluationSendSchedule.create(
+        dispatch=dispatch, small_checkup=small_checkup, send_date=date(2026, 12, 24)
+    )
+    await create_checkup_result_evaluation_send_schedule(
+        dispatch=dispatch, small_checkup=small_checkup, status=EvaluationSendStatus.CANCEL
+    )
+
+    # 상태를 주지 않으면 예약이다. 같은 검사항목에 줄이 여러 개 쌓일 수 있다
+    rows = await CheckupResultEvaluationSendSchedule.filter(dispatch_id=dispatch.id).order_by("id")
+    assert [row.status for row in rows] == [
+        EvaluationSendStatus.RESERVED,
+        EvaluationSendStatus.CANCEL,
+    ]
+    raw = await connections.get("default").execute_query_dict(
+        "SELECT status FROM checkup_result_evaluation_send_schedules ORDER BY id"
+    )
+    assert [r["status"] for r in raw] == ["RESERVED", "CANCEL"]
 
 
 async def test_delete_center_with_checkup_result_raises_error() -> None:
