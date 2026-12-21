@@ -80,6 +80,7 @@ class CheckupResultCreateData:
     center_id: int
     checkup_type: CheckupType
     checkup_date: datetime
+    identity_key: str
 
 
 @dataclass(frozen=True)

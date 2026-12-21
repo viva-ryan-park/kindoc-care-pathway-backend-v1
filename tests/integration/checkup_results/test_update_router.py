@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 
+from app.checkup_results.service import build_identity_key
 from app.db.models import (
     Account,
     AuditLog,
@@ -147,6 +148,15 @@ async def test_update_checkup_result_changes_all_and_returns_200(
     assert checkup_result.checkup_type == CheckupType.NATIONAL
     # 2026-12-05 0시 KST
     assert checkup_result.checkup_date == datetime(2026, 12, 4, 15, tzinfo=UTC)
+    # 같은 결과 판단 값은 고친 값으로 다시 만든다
+    assert checkup_result.identity_key == build_identity_key(
+        target_name="김철수",
+        target_gender=2,
+        target_birthday=date(1990, 3, 4),
+        target_phone="01099998888",
+        center_id=other_center.id,
+        checkup_date=datetime(2026, 12, 4, 15, tzinfo=UTC),
+    )
     details = await CheckupResultDetail.filter(checkup_result_id=checkup_result_id)
     assert [(detail.value, detail.small_checkup_criteria_id) for detail in details] == [
         ("10.5", None)

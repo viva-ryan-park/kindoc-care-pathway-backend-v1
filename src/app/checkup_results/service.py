@@ -1,6 +1,8 @@
+import hashlib
+import json
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime, time
+from datetime import UTC, date, datetime, time
 
 from tortoise.transactions import in_transaction
 
@@ -387,7 +389,44 @@ def _result_data(prepared: _PreparedResult) -> CheckupResultCreateData:
         center_id=prepared.center_id,
         checkup_type=data.checkup_type,
         checkup_date=prepared.checkup_date,
+        identity_key=build_identity_key(
+            target_name=data.target_name,
+            target_gender=data.target_gender,
+            target_birthday=data.target_birthday,
+            target_phone=data.target_phone,
+            center_id=prepared.center_id,
+            checkup_date=prepared.checkup_date,
+        ),
     )
+
+
+def build_identity_key(
+    *,
+    target_name: str,
+    target_gender: int,
+    target_birthday: date,
+    target_phone: str,
+    center_id: int,
+    checkup_date: datetime,
+) -> str:
+    """같은 결과 판단 값. 같은 결과를 찾는 조건(수검자·센터·검진일)과 같은 칸으로 만든다.
+
+    칸 사이가 섞이지 않게 JSON 배열로 이어 SHA-256 을 낸다. 검진일은 UTC 로 맞춘다.
+    만드는 법을 바꾸면 이미 저장한 값과 달라지므로, 바꿀 때는 마이그레이션으로 다시 채운다.
+    """
+    text = json.dumps(
+        [
+            target_name,
+            target_gender,
+            target_birthday.isoformat(),
+            target_phone,
+            center_id,
+            checkup_date.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S"),
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def _dispatch_data(

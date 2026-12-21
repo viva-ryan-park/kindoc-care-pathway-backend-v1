@@ -6,6 +6,7 @@ from uuid import UUID
 
 from httpx import AsyncClient
 
+from app.checkup_results.service import build_identity_key
 from app.db.models import (
     Account,
     AuditLog,
@@ -126,6 +127,14 @@ async def test_create_checkup_result_saves_all_and_returns_201(
     assert checkup_result.checkup_type == CheckupType.TOTAL
     # 2026-12-01 0시 KST
     assert checkup_result.checkup_date == datetime(2026, 11, 30, 15, tzinfo=UTC)
+    assert checkup_result.identity_key == build_identity_key(
+        target_name="홍길동",
+        target_gender=1,
+        target_birthday=date(1980, 1, 2),
+        target_phone="01012345678",
+        center_id=center.id,
+        checkup_date=datetime(2026, 11, 30, 15, tzinfo=UTC),
+    )
     [detail] = await CheckupResultDetail.filter(checkup_result_id=checkup_result.id)
     assert detail.small_checkup_id == small_checkup.id
     assert detail.small_checkup_criteria_id == criteria.id

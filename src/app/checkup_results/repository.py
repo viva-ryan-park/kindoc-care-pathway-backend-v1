@@ -65,6 +65,7 @@ class CheckupResultRepository:
             center_id=data.center_id,
             checkup_type=data.checkup_type,
             checkup_date=data.checkup_date,
+            identity_key=data.identity_key,
         )
 
     async def create_checkup_result_details(
@@ -155,6 +156,7 @@ class CheckupResultRepository:
             center_id=data.center_id,
             checkup_type=data.checkup_type,
             checkup_date=data.checkup_date,
+            identity_key=data.identity_key,
         )
 
     async def update_checkup_type(self, checkup_result_id: int, checkup_type: CheckupType) -> None:

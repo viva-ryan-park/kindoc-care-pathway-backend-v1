@@ -1,5 +1,7 @@
 """CheckupResultService 단위 테스트 — repository·센터 service 를 mock 으로 바꿔 규칙만 본다."""
 
+import hashlib
+import importlib
 from contextlib import nullcontext
 from datetime import UTC, date, datetime
 from typing import Any
@@ -40,12 +42,13 @@ from app.checkup_results.schemas import (
     CheckupResultValueData,
     WalkInCheckupResultData,
 )
-from app.checkup_results.service import CheckupResultService
+from app.checkup_results.service import CheckupResultService, build_identity_key
 from app.db.models import CheckupResult, CheckupResultDispatch, SmallCheckup, SmallCheckupCriteria
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.enums.checkup_items import SmallCheckupValueType
 from app.enums.checkup_results import CheckupType, SendState, SummaryKind, SummaryState
+from app.lib.timezones import KST
 
 _ADMIN = CurrentAccount(
     id=1,
@@ -62,6 +65,10 @@ _HOSPITAL_USER = _ADMIN.model_copy(
 _CLIENT = ClientInfo(ip_address="203.0.113.5", user_agent="Chrome/1")
 # 2026-12-01 0시 KST
 _CHECKUP_DATE = datetime(2026, 11, 30, 15, tzinfo=UTC)
+# 등록 요청(홍길동, 남, 1980-01-02, 01012345678, 센터 7, 검진일)의 같은 결과 판단 값
+_IDENTITY_KEY = hashlib.sha256(
+    '["홍길동",1,"1980-01-02","01012345678",7,"2026-11-30T15:00:00"]'.encode()
+).hexdigest()
 
 
 @pytest.fixture
@@ -240,6 +247,7 @@ async def test_create_checkup_result_saves_result_details_dispatch_and_audit(
             center_id=7,
             checkup_type=CheckupType.TOTAL,
             checkup_date=_CHECKUP_DATE,
+            identity_key=_IDENTITY_KEY,
         ),
         result_key=ANY,
     )
@@ -536,6 +544,7 @@ async def test_save_bulk_checkup_result_new_creates_and_records_bulk_source(
             center_id=7,
             checkup_type=CheckupType.RECRUIT,
             checkup_date=_CHECKUP_DATE,
+            identity_key=_IDENTITY_KEY,
         ),
         result_key=ANY,
     )
@@ -647,3 +656,54 @@ async def test_save_bulk_checkup_result_runs_same_checks_as_single(
         )
 
     repository.find_duplicate_checkup_result_id.assert_not_awaited()
+
+
+_IDENTITY: dict[str, Any] = {
+    "target_name": "홍길동",
+    "target_gender": 1,
+    "target_birthday": date(1980, 1, 2),
+    "target_phone": "01012345678",
+    "center_id": 7,
+    "checkup_date": _CHECKUP_DATE,
+}
+
+
+def test_build_identity_key_returns_sha256_of_identity_fields() -> None:
+    assert build_identity_key(**_IDENTITY) == _IDENTITY_KEY
+
+
+def test_build_identity_key_same_instant_in_kst_returns_same_key() -> None:
+    kst_date = _CHECKUP_DATE.astimezone(KST)
+
+    assert build_identity_key(**{**_IDENTITY, "checkup_date": kst_date}) == _IDENTITY_KEY
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("target_name", "김철수"),
+        ("target_gender", 2),
+        ("target_birthday", date(1980, 1, 3)),
+        ("target_phone", "01099998888"),
+        ("center_id", 8),
+        ("checkup_date", datetime(2026, 12, 1, 15, tzinfo=UTC)),
+    ],
+)
+def test_build_identity_key_one_field_differs_returns_other_key(field: str, value: object) -> None:
+    assert build_identity_key(**{**_IDENTITY, field: value}) != _IDENTITY_KEY
+
+
+def test_fill_identity_key_migration_returns_same_key_as_service() -> None:
+    # 마이그레이션은 계산을 옮겨 적어 둔다. 이미 있는 행과 새 행의 값이 같아야 한다.
+    migration = importlib.import_module("migrations.0014_fill_identity_key")
+    row = {
+        "target_name": "홍길동",
+        "target_gender": 1,
+        "target_birthday": date(1980, 1, 2),
+        "target_phone": "01012345678",
+        "center_id": 7,
+        # DB 에서 읽은 시각은 시간대 없는 UTC 다
+        "checkup_date": _CHECKUP_DATE.replace(tzinfo=None),
+    }
+
+    assert migration.build_identity_key(row) == _IDENTITY_KEY

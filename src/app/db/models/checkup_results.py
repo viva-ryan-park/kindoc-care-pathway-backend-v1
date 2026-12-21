@@ -47,6 +47,13 @@ class CheckupResult(Model, BaseMixin):
         unique=True,
         description="검진 결과 키 (UUID v4). AI 서버 요청·콜백 주소에 쓴다",
     )
+    # 같은 결과인지 가르는 값 (2026-12-21 결정). 연락처가 진행 상태 테이블에 있어
+    # 여러 칸에 고유 제약을 걸 수 없으므로, 판단에 쓰는 값을 한 칸에 모은다.
+    identity_key = fields.CharField(
+        max_length=64,
+        null=True,
+        description="같은 결과 판단 값. 이름·성별·생년월일·연락처·센터·검진일의 SHA-256",
+    )
 
     class Meta:
         table = "checkup_results"
