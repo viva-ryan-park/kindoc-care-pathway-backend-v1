@@ -30,3 +30,37 @@ class EvaluationItemNotFoundError(BadRequestError):
 
     code = "EVALUATION_ITEM_NOT_FOUND"
     message = "판정 항목에 없는 검사항목 코드입니다."
+
+
+class EvaluationNotFoundError(NotFoundError):
+    """이 검진 결과에 AI 가 판정한 그 번호가 없다 (기존과 같음, 기존은 400).
+
+    재분류로 갈린 옛 판정 번호도 여기서 막는다. 오래된 화면의 요청이 다른 항목에 붙지 않게 한다.
+    """
+
+    code = "EVALUATION_NOT_FOUND"
+    message = "유소견 판정을 찾을 수 없습니다."
+
+
+class EvaluationNotSchedulableError(ConflictError):
+    """검토 확정·발송 중·모두 발송에서만 발송일을 정한다 (기존과 같음, 기존은 400).
+
+    details 에 지금 유소견 상태를 담는다.
+    """
+
+    code = "EVALUATION_NOT_SCHEDULABLE"
+    message = "검토 확정한 유소견만 발송일을 지정할 수 있습니다."
+
+
+class EvaluationSendNotReservedError(ConflictError):
+    """예약 중인 발송만 취소한다. 성공·실패로 끝난 줄은 취소하지 않는다 (기존과 같음, 기존 400)."""
+
+    code = "EVALUATION_SEND_NOT_RESERVED"
+    message = "취소할 발송 예약이 없습니다."
+
+
+class EvaluationSendDateError(BadRequestError):
+    """가장 이른 발송일보다 앞선 날이다 (기존과 같음). details 에 가장 이른 날을 담는다."""
+
+    code = "EVALUATION_SEND_DATE_INVALID"
+    message = "고를 수 없는 발송일입니다."

@@ -189,6 +189,20 @@ class EvaluationConfirmRequest(RequestSchema):
     )
 
 
+class EvaluationSendScheduleRequest(RequestSchema):
+    send_date: date = Field(
+        description="발송일 (KST). 운영은 내일부터, 그 밖의 환경은 오늘부터. 지난 날은 안 된다"
+    )
+
+
+class EvaluationSendScheduleResponse(Schema):
+    evaluation_id: int = Field(description="판정 번호")
+    send_date: date = Field(description="발송일. 취소면 취소한 예약의 발송일")
+    send_state: EvaluationSendStatus = Field(
+        description="예약 상태. 지정이면 RESERVED, 취소면 CANCEL"
+    )
+
+
 @dataclass(frozen=True)
 class EvaluationListFilter:
     """service → repository 전달용. 유소견 상태는 목록에만 걸고 건수에는 걸지 않아 따로 넘긴다."""

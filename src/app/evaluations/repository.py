@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from fastapi_pagination import Page
 from tortoise.expressions import Case, Q, RawSQL, Subquery, When
@@ -15,6 +15,7 @@ from app.enums.checkup_results import (
     DispatchStateType,
     EvaluationLevel,
     EvaluationListDateType,
+    EvaluationSendStatus,
     EvaluationState,
 )
 from app.evaluations.schemas import EvaluationListFilter
@@ -154,6 +155,58 @@ class EvaluationRepository:
             await CheckupResultEvaluation.filter(dispatch_id__in=dispatch_ids, level__isnull=False)
             .select_related("small_checkup__middle_checkup", "small_checkup__large_checkup")
             .order_by("id")
+        )
+
+    async def find_judged_evaluation(
+        self, dispatch_id: int, evaluation_id: int
+    ) -> CheckupResultEvaluation | None:
+        """그 진행 상태에서 AI 가 판정한 판정 하나. 다른 결과의 번호나 옛 번호면 None."""
+        return await CheckupResultEvaluation.get_or_none(
+            id=evaluation_id, dispatch_id=dispatch_id, level__isnull=False
+        )
+
+    async def find_reserved_send_schedule(
+        self, dispatch_id: int, small_checkup_id: int
+    ) -> CheckupResultEvaluationSendSchedule | None:
+        """검사항목의 예약 중인 줄. 없으면 None."""
+        return (
+            await CheckupResultEvaluationSendSchedule.filter(
+                dispatch_id=dispatch_id,
+                small_checkup_id=small_checkup_id,
+                status=EvaluationSendStatus.RESERVED,
+            )
+            .order_by("-id")
+            .first()
+        )
+
+    async def reserve_send_schedule(
+        self, dispatch_id: int, small_checkup_id: int, send_date: date, account_id: int
+    ) -> CheckupResultEvaluationSendSchedule:
+        """예약 중인 줄을 취소하고 새 예약 줄을 만든다 (기존과 같음). 트랜잭션 안에서 부른다.
+
+        한 줄이 예약 한 번이고 쌓인 줄이 곧 발송 이력이라, 날짜를 바꿔도 줄을 고치지 않는다.
+        """
+        await self.cancel_send_schedules(dispatch_id, small_checkup_id)
+        return await CheckupResultEvaluationSendSchedule.create(
+            dispatch_id=dispatch_id,
+            small_checkup_id=small_checkup_id,
+            account_id=account_id,
+            send_date=send_date,
+            status=EvaluationSendStatus.RESERVED,
+        )
+
+    async def cancel_send_schedules(self, dispatch_id: int, small_checkup_id: int) -> None:
+        """검사항목의 예약 중인 줄을 취소로 끝낸다. updated_at 이 곧 취소 시각이다."""
+        await CheckupResultEvaluationSendSchedule.filter(
+            dispatch_id=dispatch_id,
+            small_checkup_id=small_checkup_id,
+            status=EvaluationSendStatus.RESERVED,
+        ).update(status=EvaluationSendStatus.CANCEL, updated_at=datetime.now(UTC))
+
+    async def mark_evaluation_edited(self, dispatch_id: int) -> None:
+        """발송일을 바꾼 시각을 유소견 수정 시각에 남긴다. 작성자는 바꾸지 않는다 (기존과 같음)."""
+        await CheckupResultDispatch.filter(id=dispatch_id).update(
+            evaluation_edited_at=datetime.now(UTC)
         )
 
     async def find_send_schedules(

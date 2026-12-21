@@ -11,6 +11,8 @@ from app.evaluations.schemas import (
     EvaluationDetailResponse,
     EvaluationListQuery,
     EvaluationListResponse,
+    EvaluationSendScheduleRequest,
+    EvaluationSendScheduleResponse,
     EvaluationStateLogItem,
 )
 from app.evaluations.service import EvaluationService
@@ -117,3 +119,58 @@ async def confirm_evaluation(
     - 409 EVALUATION_NOT_CONFIRMABLE: 확정할 수 없는 유소견 상태
     """
     return ok(await service.confirm_evaluation(checkup_result_id, request, current_account))
+
+
+@checkup_result_router.post(
+    "/{checkupResultId}/evaluations/{evaluationId}/send-schedule",
+    response_model=ApiResponse[EvaluationSendScheduleResponse],
+    status_code=status.HTTP_200_OK,
+    summary="유소견 발송일 지정·변경",
+)
+async def set_evaluation_send_schedule(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId", description="검진 결과 번호")],
+    evaluation_id: Annotated[int, Path(alias="evaluationId", description="판정 번호")],
+    request: EvaluationSendScheduleRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[EvaluationService, Depends(get_evaluation_service)],
+) -> ApiResponse[EvaluationSendScheduleResponse]:
+    """판정 하나의 발송일을 지정한다. 예약 중이면 그 예약을 취소하고 새로 예약한다.
+
+    검토 확정·발송 중·모두 발송에서 정한다. 운영은 내일부터, 그 밖의 환경은 오늘부터 고른다.
+    정한 뒤 유소견 상태를 다시 정한다 (예약 없음 검토 확정, 판정 항목 모두 성공 모두 발송,
+    그 밖 발송 중).
+
+    - 400 EVALUATION_SEND_DATE_INVALID: 고를 수 없는 날 (details 에 가장 이른 날)
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
+    - 404 EVALUATION_NOT_FOUND: 이 결과에 없는 판정 (재분류로 바뀐 옛 번호 포함)
+    - 409 EVALUATION_NOT_SCHEDULABLE: 검토 확정 전
+    """
+    return ok(
+        await service.set_send_schedule(checkup_result_id, evaluation_id, request, current_account)
+    )
+
+
+@checkup_result_router.post(
+    "/{checkupResultId}/evaluations/{evaluationId}/send-schedule/cancel",
+    response_model=ApiResponse[EvaluationSendScheduleResponse],
+    status_code=status.HTTP_200_OK,
+    summary="유소견 발송 예약 취소",
+)
+async def cancel_evaluation_send_schedule(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId", description="검진 결과 번호")],
+    evaluation_id: Annotated[int, Path(alias="evaluationId", description="판정 번호")],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[EvaluationService, Depends(get_evaluation_service)],
+) -> ApiResponse[EvaluationSendScheduleResponse]:
+    """판정 하나의 예약 중인 발송을 취소한다. 성공·실패로 끝난 발송은 취소하지 않는다.
+
+    취소한 뒤 유소견 상태를 다시 정한다.
+
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
+    - 404 EVALUATION_NOT_FOUND: 이 결과에 없는 판정
+    - 409 EVALUATION_NOT_SCHEDULABLE: 검토 확정 전
+    - 409 EVALUATION_SEND_NOT_RESERVED: 예약 중인 발송이 없음
+    """
+    return ok(await service.cancel_send_schedule(checkup_result_id, evaluation_id, current_account))

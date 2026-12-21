@@ -1,6 +1,6 @@
 from collections import Counter
 from collections.abc import Iterable
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from loguru import logger
 from tortoise.transactions import in_transaction
@@ -25,6 +25,10 @@ from app.evaluations.exceptions import (
     CheckupResultNotFoundError,
     EvaluationItemNotFoundError,
     EvaluationNotConfirmableError,
+    EvaluationNotFoundError,
+    EvaluationNotSchedulableError,
+    EvaluationSendDateError,
+    EvaluationSendNotReservedError,
 )
 from app.evaluations.repository import EvaluationRepository
 from app.evaluations.schemas import (
@@ -39,6 +43,8 @@ from app.evaluations.schemas import (
     EvaluationListResponse,
     EvaluationSendCount,
     EvaluationSendInfo,
+    EvaluationSendScheduleRequest,
+    EvaluationSendScheduleResponse,
     EvaluationStateLogChanger,
     EvaluationStateLogItem,
 )
@@ -57,6 +63,11 @@ CONFIRMABLE_EVALUATION_STATES = frozenset(
     }
 )
 
+# 발송일을 정할 수 있는 상태. 검토 확정 뒤에만 발송 대상이다 (기존과 같음).
+SCHEDULABLE_EVALUATION_STATES = frozenset(
+    {EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT}
+)
+
 
 class EvaluationService:
     """유소견 현황."""
@@ -66,10 +77,14 @@ class EvaluationService:
         repository: EvaluationRepository,
         center_service: CheckupCenterService,
         access_log_service: AccessLogService,
+        *,
+        allows_same_day_send: bool = False,
     ) -> None:
         self.repository = repository
         self.center_service = center_service
         self.access_log_service = access_log_service
+        # 운영은 내일부터 발송일을 고른다. 다른 환경은 오늘도 고른다 (기존과 같음)
+        self.allows_same_day_send = allows_same_day_send
 
     async def list_evaluations(
         self, query: EvaluationListQuery, account: CurrentAccount, client: ClientInfo
@@ -207,6 +222,116 @@ class EvaluationService:
             evaluation_state=evaluation_state,
         )
         return await self._detail_response(dispatch.id, evaluation_state)
+
+    async def set_send_schedule(
+        self,
+        checkup_result_id: int,
+        evaluation_id: int,
+        request: EvaluationSendScheduleRequest,
+        account: CurrentAccount,
+    ) -> EvaluationSendScheduleResponse:
+        """판정 하나의 발송일을 지정하거나 바꾼다 (기존과 같음).
+
+        예약 중인 줄이 있으면 취소하고 새 줄을 만든다. 성공한 뒤에도 다시 지정할 수 있다.
+        그 뒤 유소견 상태를 다시 정해 바뀌면 이력을 남기고, 유소견 수정 시각을 채운다.
+        진행 상태를 잠가 한 항목에 예약 중인 줄이 둘 생기지 않게 한다.
+
+        - 가장 이른 날보다 앞선 날: EvaluationSendDateError (400)
+        - 없는 결과: CheckupResultNotFoundError (404)
+        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
+        - 검토 확정 전: EvaluationNotSchedulableError (409)
+        - 이 결과에 없는 판정: EvaluationNotFoundError (404)
+        """
+        earliest = self._earliest_send_date()
+        if request.send_date < earliest:
+            raise EvaluationSendDateError(details=[{"earliestSendDate": earliest.isoformat()}])
+        async with in_transaction():
+            dispatch, evaluation = await self._find_schedulable_evaluation(
+                checkup_result_id, evaluation_id, account
+            )
+            schedule = await self.repository.reserve_send_schedule(
+                dispatch.id, evaluation.small_checkup_id, request.send_date, account.id
+            )
+            await self._sync_send_state(dispatch, account)
+        logger.info(
+            "evaluation_send_scheduled",
+            checkup_result_id=checkup_result_id,
+            evaluation_id=evaluation_id,
+            account_id=account.id,
+        )
+        return EvaluationSendScheduleResponse(
+            evaluation_id=evaluation.id, send_date=schedule.send_date, send_state=schedule.status
+        )
+
+    async def cancel_send_schedule(
+        self, checkup_result_id: int, evaluation_id: int, account: CurrentAccount
+    ) -> EvaluationSendScheduleResponse:
+        """판정 하나의 예약 중인 발송을 취소한다 (기존과 같음).
+
+        줄은 남아 이력이 된다. 그 뒤 유소견 상태를 다시 정하고 유소견 수정 시각을 채운다.
+
+        - 없는 결과: CheckupResultNotFoundError (404)
+        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
+        - 검토 확정 전: EvaluationNotSchedulableError (409)
+        - 이 결과에 없는 판정: EvaluationNotFoundError (404)
+        - 예약 중인 줄이 없음: EvaluationSendNotReservedError (409)
+        """
+        async with in_transaction():
+            dispatch, evaluation = await self._find_schedulable_evaluation(
+                checkup_result_id, evaluation_id, account
+            )
+            reserved = await self.repository.find_reserved_send_schedule(
+                dispatch.id, evaluation.small_checkup_id
+            )
+            if reserved is None:
+                raise EvaluationSendNotReservedError(details=[{"evaluationId": evaluation_id}])
+            await self.repository.cancel_send_schedules(dispatch.id, evaluation.small_checkup_id)
+            await self._sync_send_state(dispatch, account)
+        logger.info(
+            "evaluation_send_cancelled",
+            checkup_result_id=checkup_result_id,
+            evaluation_id=evaluation_id,
+            account_id=account.id,
+        )
+        return EvaluationSendScheduleResponse(
+            evaluation_id=evaluation.id,
+            send_date=reserved.send_date,
+            send_state=EvaluationSendStatus.CANCEL,
+        )
+
+    def _earliest_send_date(self) -> date:
+        today = datetime.now(KST).date()
+        return today if self.allows_same_day_send else today + timedelta(days=1)
+
+    async def _find_schedulable_evaluation(
+        self, checkup_result_id: int, evaluation_id: int, account: CurrentAccount
+    ) -> tuple[CheckupResultDispatch, CheckupResultEvaluation]:
+        """잠근 진행 상태와 판정. 트랜잭션 안에서 부른다."""
+        dispatch, _ = await self._check_access_of(
+            await self.repository.find_dispatch_for_update(checkup_result_id), account
+        )
+        if dispatch.evaluation_state not in SCHEDULABLE_EVALUATION_STATES:
+            raise EvaluationNotSchedulableError(
+                details=[{"evaluationState": dispatch.evaluation_state}]
+            )
+        evaluation = await self.repository.find_judged_evaluation(dispatch.id, evaluation_id)
+        if evaluation is None:
+            raise EvaluationNotFoundError(details=[{"evaluationId": evaluation_id}])
+        return dispatch, evaluation
+
+    async def _sync_send_state(
+        self, dispatch: CheckupResultDispatch, account: CurrentAccount
+    ) -> None:
+        """예약을 바꾼 뒤 유소견 상태를 다시 정하고 유소견 수정 시각을 채운다."""
+        evaluations = await self.repository.find_judged_evaluations([dispatch.id])
+        schedules = await self.repository.find_send_schedules([dispatch.id])
+        evaluation_state = derive_evaluation_state(
+            latest_send_schedules(schedules),
+            {evaluation.small_checkup_id for evaluation in evaluations},
+        )
+        if evaluation_state != dispatch.evaluation_state:
+            await self.repository.change_evaluation_state(dispatch.id, evaluation_state, account.id)
+        await self.repository.mark_evaluation_edited(dispatch.id)
 
     async def _detail_response(
         self, dispatch_id: int, evaluation_state: EvaluationState

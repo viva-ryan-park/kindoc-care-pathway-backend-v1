@@ -6,6 +6,7 @@ from app.db.models import (
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
     CheckupResultEvaluation,
+    CheckupResultEvaluationSendSchedule,
 )
 from app.enums.checkup_results import (
     DispatchStateType,
@@ -175,3 +176,50 @@ async def test_update_evaluation_level_changes_level_only() -> None:
         evaluation.ai_ref_value,
     )
     assert saved.updated_at > evaluation.updated_at
+
+
+async def test_cancel_send_schedules_closes_reserved_only_with_cancel_time() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    small_checkup = await create_small_checkup()
+    sent = await create_checkup_result_evaluation_send_schedule(
+        dispatch=dispatch, small_checkup=small_checkup, status=EvaluationSendStatus.SUCCESS
+    )
+    reserved = await create_checkup_result_evaluation_send_schedule(
+        dispatch=dispatch, small_checkup=small_checkup
+    )
+    other_item = await create_checkup_result_evaluation_send_schedule(dispatch=dispatch)
+
+    await _repository.cancel_send_schedules(dispatch.id, small_checkup.id)
+
+    rows = {
+        row.id: row
+        for row in await CheckupResultEvaluationSendSchedule.filter(dispatch_id=dispatch.id)
+    }
+    assert [rows[row.id].status for row in (sent, reserved, other_item)] == [
+        EvaluationSendStatus.SUCCESS,
+        EvaluationSendStatus.CANCEL,
+        EvaluationSendStatus.RESERVED,
+    ]
+    # 취소 시각이 상세의 "상태가 바뀐 시각"이다
+    assert rows[reserved.id].updated_at > reserved.updated_at
+
+
+async def test_find_reserved_send_schedule_reads_reserved_row() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    small_checkup = await create_small_checkup()
+    await create_checkup_result_evaluation_send_schedule(
+        dispatch=dispatch, small_checkup=small_checkup, status=EvaluationSendStatus.CANCEL
+    )
+    reserved = await create_checkup_result_evaluation_send_schedule(
+        dispatch=dispatch, small_checkup=small_checkup
+    )
+    done = await create_small_checkup()
+    await create_checkup_result_evaluation_send_schedule(
+        dispatch=dispatch, small_checkup=done, status=EvaluationSendStatus.SUCCESS
+    )
+
+    found = await _repository.find_reserved_send_schedule(dispatch.id, small_checkup.id)
+
+    assert found is not None
+    assert found.id == reserved.id
+    assert await _repository.find_reserved_send_schedule(dispatch.id, done.id) is None

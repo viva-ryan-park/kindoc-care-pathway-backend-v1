@@ -19,12 +19,14 @@ from app.enums.checkup_results import (
     EvaluationSendStatus,
     EvaluationState,
 )
+from app.evaluations.exceptions import EvaluationSendDateError
 from app.evaluations.repository import EvaluationRepository
 from app.evaluations.schemas import (
     EvaluationListFilter,
     EvaluationListQuery,
     EvaluationSendCount,
     EvaluationSendInfo,
+    EvaluationSendScheduleRequest,
 )
 from app.evaluations.service import (
     EvaluationService,
@@ -235,3 +237,17 @@ def test_derive_evaluation_state_otherwise_is_sending(
     latest: dict[int, CheckupResultEvaluationSendSchedule],
 ) -> None:
     assert derive_evaluation_state(latest, {1, 2}) == EvaluationState.SENDING
+
+
+async def test_set_send_schedule_in_prod_rejects_today(
+    service: EvaluationService, repository: AsyncMock
+) -> None:
+    # 운영(당일 지정 안 됨)은 내일부터다 (기존과 같음)
+    today = datetime.now(KST).date()
+    request = EvaluationSendScheduleRequest.model_validate({"send_date": today}, by_name=True)
+
+    with pytest.raises(EvaluationSendDateError) as raised:
+        await service.set_send_schedule(10, 1, request, _HOSPITAL_USER)
+
+    assert raised.value.details == [{"earliestSendDate": (today + timedelta(days=1)).isoformat()}]
+    repository.find_dispatch_for_update.assert_not_awaited()
