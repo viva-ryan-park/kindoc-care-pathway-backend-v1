@@ -48,7 +48,6 @@ class CheckupResultListQuery(PageQuery):
     )
     summary_state: SummaryState | None = Field(default=None, description="이 종합소견 상태만")
     checkup_type: CheckupType | None = Field(default=None, description="이 검진 타입만")
-    resv_type: ReservationType | None = Field(default=None, description="이 예약 방식만")
     center_codes: list[_CenterCode] | None = Field(
         default=None, description="이 병원코드들의 센터만. 병원 담당자는 범위 안에서만 본다"
     )
@@ -98,7 +97,6 @@ class CheckupResultListFilter:
     end_at: datetime
     search: str | None
     checkup_type: CheckupType | None
-    resv_type: ReservationType | None
     center_codes: list[str] | None
     # None 이면 모든 센터 (관리자)
     center_ids: list[int] | None

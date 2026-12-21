@@ -50,7 +50,6 @@ class CheckupResultListService:
             end_at=kst_day_range(end_date)[1],
             search=query.search,
             checkup_type=query.checkup_type,
-            resv_type=query.resv_type,
             center_codes=query.center_codes,
             center_ids=await self.center_service.find_accessible_center_ids(account),
         )

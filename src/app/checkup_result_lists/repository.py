@@ -89,6 +89,4 @@ def _filtered_dispatches(list_filter: CheckupResultListFilter) -> QuerySet[Check
         )
     if list_filter.checkup_type is not None:
         queryset = queryset.filter(checkup_result__checkup_type=list_filter.checkup_type)
-    if list_filter.resv_type is not None:
-        queryset = queryset.filter(resv_type=list_filter.resv_type)
     return queryset

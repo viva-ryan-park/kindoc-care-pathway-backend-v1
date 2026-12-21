@@ -222,23 +222,30 @@ async def test_list_checkup_results_search_by_name_or_birthday(client: AsyncClie
     assert by_name["summaryStateCounts"]["REGISTERED"] == 1
 
 
-async def test_list_checkup_results_filters_type_resv_type_and_center_codes(
+async def test_list_checkup_results_filters_type_and_center_codes(
     client: AsyncClient,
 ) -> None:
     gangnam = await create_checkup_center(code="H00007")
     seocho = await create_checkup_center(code="H00008")
     recruit = await _given_result(gangnam, checkup_type=CheckupType.RECRUIT)
-    adoc = await _given_result(gangnam, resv_type=ReservationType.ADOC)
     other_center = await _given_result(seocho)
     headers = await _admin_headers(client)
 
     by_type = await _list(client, headers, checkupType="RECRUIT")
-    by_resv_type = await _list(client, headers, resvType="ADOC")
     by_centers = await _list(client, headers, centerCodes=["H00008"])
 
     assert _ids(by_type) == [recruit.id]
-    assert _ids(by_resv_type) == [adoc.id]
     assert _ids(by_centers) == [other_center.id]
+
+
+async def test_list_checkup_results_resv_type_query_returns_400(client: AsyncClient) -> None:
+    # 예약 방식 조회 조건은 받지 않는다. 모르는 쿼리 이름처럼 거절한다
+    headers = await _admin_headers(client)
+
+    response = await client.get(_URL, params={"resvType": "ADOC"}, headers=headers)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
 async def test_list_checkup_results_admin_sees_not_operating_center(client: AsyncClient) -> None:

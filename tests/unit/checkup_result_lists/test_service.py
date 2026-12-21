@@ -132,7 +132,6 @@ async def test_list_checkup_results_builds_filter_from_query_and_scope(
         search="길동",
         summary_state=SummaryState.SUMMARY_CONFIRM,
         checkup_type=CheckupType.RECRUIT,
-        resv_type=ReservationType.WALK_IN,
         center_codes=["H00007"],
     )
 
@@ -145,7 +144,6 @@ async def test_list_checkup_results_builds_filter_from_query_and_scope(
         end_at=datetime(2026, 12, 3, 15, tzinfo=UTC),
         search="길동",
         checkup_type=CheckupType.RECRUIT,
-        resv_type=ReservationType.WALK_IN,
         center_codes=["H00007"],
         center_ids=[7, 8],
     )
@@ -249,7 +247,6 @@ async def test_list_checkup_results_records_search_with_used_period(
                 "search": "길동",
                 "summaryState": None,
                 "checkupType": None,
-                "resvType": None,
                 "centerCodes": ["H00007"],
             },
             ip_address="203.0.113.5",
