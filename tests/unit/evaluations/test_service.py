@@ -1,5 +1,6 @@
 """EvaluationService 단위 테스트 — repository·센터 service 를 mock 으로 바꿔 규칙만 본다."""
 
+from contextlib import nullcontext
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
@@ -11,7 +12,15 @@ from app.access_logs.schemas import AccessEntry
 from app.access_logs.service import AccessLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
-from app.db.models import CheckupResultEvaluationSendSchedule
+from app.db.models import (
+    CheckupCenter,
+    CheckupResult,
+    CheckupResultDispatch,
+    CheckupResultEvaluation,
+    CheckupResultEvaluationSendSchedule,
+    Notification,
+    SmallCheckup,
+)
 from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
 from app.enums.checkup_results import (
@@ -19,7 +28,10 @@ from app.enums.checkup_results import (
     EvaluationSendStatus,
     EvaluationState,
 )
-from app.evaluations.exceptions import EvaluationSendDateError
+from app.evaluations.exceptions import (
+    EvaluationSendDateError,
+    EvaluationSendMsgHubFailedError,
+)
 from app.evaluations.repository import EvaluationRepository
 from app.evaluations.schemas import (
     EvaluationFilterQuery,
@@ -35,6 +47,8 @@ from app.evaluations.service import (
     summarize_send_schedules,
     write_evaluation_csv,
 )
+from app.integrations.msghub.client import MsgHubClient
+from app.integrations.msghub.exceptions import MsgHubRequestError
 from app.lib.timezones import KST
 
 _HOSPITAL_USER = CurrentAccount(
@@ -76,10 +90,31 @@ def access_log_service(mocker: MockerFixture) -> AsyncMock:
 
 
 @pytest.fixture
+def msghub_client(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(MsgHubClient, instance=True)
+    mock.enabled = True
+    mock.delete_pending.return_value = 1
+    return mock
+
+
+@pytest.fixture
 def service(
-    repository: AsyncMock, center_service: AsyncMock, access_log_service: AsyncMock
+    mocker: MockerFixture,
+    repository: AsyncMock,
+    center_service: AsyncMock,
+    access_log_service: AsyncMock,
+    msghub_client: AsyncMock,
 ) -> EvaluationService:
-    return EvaluationService(repository, center_service, access_log_service)
+    mocker.patch("app.evaluations.service.in_transaction", return_value=nullcontext())
+    return EvaluationService(
+        repository,
+        center_service,
+        access_log_service,
+        msghub_client,
+        environment="test",
+        allows_same_day_send=False,
+        adoc_web_url="https://adoc.test/",
+    )
 
 
 def _list_query(**fields: Any) -> EvaluationListQuery:
@@ -288,3 +323,141 @@ async def test_download_evaluations_without_state_asks_four_states(
         AccessAction.DOWNLOAD,
         0,
     )
+
+
+def _given_reservable(
+    mocker: MockerFixture, repository: AsyncMock, *, previous: bool = False
+) -> None:
+    """예약할 수 있는 결과 하나. previous 면 예약 중인 옛 줄(번호 5)이 있다."""
+    center = mocker.Mock(spec=CheckupCenter, code="H00007", name_kor="KMI 강남", tel="0212345678")
+    checkup_result = mocker.Mock(
+        spec=CheckupResult,
+        center=center,
+        center_id=7,
+        target_name="홍길동",
+        checkup_date=datetime(2026, 12, 1, tzinfo=UTC),
+    )
+    repository.find_dispatch_for_update.return_value = mocker.Mock(
+        spec=CheckupResultDispatch,
+        id=1,
+        checkup_result=checkup_result,
+        evaluation_state=EvaluationState.AI_CONFIRM,
+        target_phone="01012345678",
+        is_third_party=True,
+    )
+    small_checkup = mocker.Mock(spec=SmallCheckup)
+    # Mock 의 name 인자는 Mock 자신의 이름이라 따로 넣는다
+    small_checkup.name = "공복혈당"
+    repository.find_judged_evaluation.return_value = mocker.Mock(
+        spec=CheckupResultEvaluation, id=1, small_checkup_id=3, small_checkup=small_checkup
+    )
+    repository.find_reserved_send_schedule.return_value = (
+        CheckupResultEvaluationSendSchedule(id=5, send_date=date(2026, 12, 30))
+        if previous
+        else None
+    )
+    repository.reserve_send_schedule.return_value = CheckupResultEvaluationSendSchedule(
+        id=6, send_date=date(2026, 12, 31), status=EvaluationSendStatus.RESERVED
+    )
+    repository.find_notification.return_value = Notification(template_code="EVAL_SEND")
+
+
+def _request() -> EvaluationSendScheduleRequest:
+    return EvaluationSendScheduleRequest.model_validate(
+        {"send_date": datetime.now(KST).date() + timedelta(days=3)}, by_name=True
+    )
+
+
+async def test_set_send_schedule_register_error_returns_502(
+    mocker: MockerFixture,
+    service: EvaluationService,
+    repository: AsyncMock,
+    msghub_client: AsyncMock,
+) -> None:
+    _given_reservable(mocker, repository)
+    msghub_client.register.side_effect = MsgHubRequestError("register")
+
+    with pytest.raises(EvaluationSendMsgHubFailedError):
+        await service.set_send_schedule(10, 1, _request(), _HOSPITAL_USER)
+
+    msghub_client.delete_pending.assert_not_awaited()
+
+
+async def test_set_send_schedule_delete_error_undoes_new_row(
+    mocker: MockerFixture,
+    service: EvaluationService,
+    repository: AsyncMock,
+    msghub_client: AsyncMock,
+) -> None:
+    # 옛 줄을 지우지 못하면 방금 넣은 새 줄을 지워 둘이 함께 나가지 않게 한다
+    _given_reservable(mocker, repository, previous=True)
+    msghub_client.delete_pending.side_effect = [MsgHubRequestError("delete"), 1]
+
+    with pytest.raises(EvaluationSendMsgHubFailedError):
+        await service.set_send_schedule(10, 1, _request(), _HOSPITAL_USER)
+
+    assert [call.args[0] for call in msghub_client.delete_pending.await_args_list] == [
+        ["evs-test-5"],
+        ["evs-test-6"],
+    ]
+
+
+async def test_set_send_schedule_undo_error_keeps_original_error(
+    mocker: MockerFixture,
+    service: EvaluationService,
+    repository: AsyncMock,
+    msghub_client: AsyncMock,
+) -> None:
+    _given_reservable(mocker, repository, previous=True)
+    msghub_client.delete_pending.side_effect = MsgHubRequestError("delete")
+
+    with pytest.raises(EvaluationSendMsgHubFailedError):
+        await service.set_send_schedule(10, 1, _request(), _HOSPITAL_USER)
+
+    assert msghub_client.delete_pending.await_count == 2
+
+
+async def test_set_send_schedule_template_without_code_returns_502(
+    mocker: MockerFixture,
+    service: EvaluationService,
+    repository: AsyncMock,
+    msghub_client: AsyncMock,
+) -> None:
+    _given_reservable(mocker, repository)
+    repository.find_notification.return_value = Notification(template_code="")
+
+    with pytest.raises(EvaluationSendMsgHubFailedError):
+        await service.set_send_schedule(10, 1, _request(), _HOSPITAL_USER)
+
+    msghub_client.register.assert_not_awaited()
+
+
+async def test_set_send_schedule_disabled_msghub_skips_alimtalk(
+    mocker: MockerFixture,
+    service: EvaluationService,
+    repository: AsyncMock,
+    msghub_client: AsyncMock,
+) -> None:
+    # 로컬처럼 접속 정보가 없으면 예약만 한다
+    _given_reservable(mocker, repository, previous=True)
+    msghub_client.enabled = False
+
+    await service.set_send_schedule(10, 1, _request(), _HOSPITAL_USER)
+
+    repository.find_notification.assert_not_awaited()
+    msghub_client.register.assert_not_awaited()
+
+
+async def test_cancel_send_schedule_delete_error_returns_502(
+    mocker: MockerFixture,
+    service: EvaluationService,
+    repository: AsyncMock,
+    msghub_client: AsyncMock,
+) -> None:
+    _given_reservable(mocker, repository, previous=True)
+    msghub_client.delete_pending.side_effect = MsgHubRequestError("delete")
+
+    with pytest.raises(EvaluationSendMsgHubFailedError):
+        await service.cancel_send_schedule(10, 1, _HOSPITAL_USER)
+
+    repository.cancel_send_schedules.assert_not_awaited()

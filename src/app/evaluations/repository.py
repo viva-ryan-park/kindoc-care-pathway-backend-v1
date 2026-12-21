@@ -10,6 +10,7 @@ from app.db.models import (
     CheckupResultDispatchStateLog,
     CheckupResultEvaluation,
     CheckupResultEvaluationSendSchedule,
+    Notification,
     SmallCheckup,
 )
 from app.enums.checkup_results import (
@@ -83,7 +84,7 @@ class EvaluationRepository:
         """유소견 상태를 바꾸기 전에 진행 상태와 검진 결과를 잠그고 읽는다 (트랜잭션 안)."""
         return (
             await CheckupResultDispatch.select_for_update()
-            .select_related("checkup_result")
+            .select_related("checkup_result__center")
             .get_or_none(checkup_result_id=checkup_result_id)
         )
 
@@ -167,7 +168,7 @@ class EvaluationRepository:
         """그 진행 상태에서 AI 가 판정한 판정 하나. 다른 결과의 번호나 옛 번호면 None."""
         return await CheckupResultEvaluation.get_or_none(
             id=evaluation_id, dispatch_id=dispatch_id, level__isnull=False
-        )
+        ).select_related("small_checkup")
 
     async def find_reserved_send_schedule(
         self, dispatch_id: int, small_checkup_id: int
@@ -197,6 +198,17 @@ class EvaluationRepository:
             account_id=account_id,
             send_date=send_date,
             status=EvaluationSendStatus.RESERVED,
+        )
+
+    async def find_notification(self, msg_type: str, send_type: str) -> Notification | None:
+        """알림 메시지 한 행 (기존과 같은 msg_type·send_type). 여럿이면 마지막에 넣은 행.
+
+        기존은 여럿이면 오류로 멈춘다. 템플릿을 바꿔 새 행을 넣으면 그 행을 쓴다 (2026-12-21 결정).
+        """
+        return (
+            await Notification.filter(msg_type=msg_type, send_type=send_type)
+            .order_by("-id")
+            .first()
         )
 
     async def cancel_send_schedules(self, dispatch_id: int, small_checkup_id: int) -> None:

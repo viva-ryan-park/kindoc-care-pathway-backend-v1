@@ -63,6 +63,7 @@ async def app(database_url: str) -> AsyncIterator[FastAPI]:
     # 메시지허브는 같은 테스트 DB 를 쓴다. 우리 테이블이 아니라 마이그레이션이 없어,
     # UMS_MSG 만 모델에서 바로 만든다 (실제 msg_hub DB 에는 붙지 않는다).
     os.environ["MSGHUB_DATABASE_URL"] = database_url
+    os.environ["ADOC_WEB_URL"] = "https://adoc.test"
     get_settings.cache_clear()
     await migrate(config=build_tortoise_config(database_url))
     await Tortoise.close_connections()

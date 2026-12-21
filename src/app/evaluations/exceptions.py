@@ -1,4 +1,10 @@
-from app.core.exceptions import BadRequestError, ConflictError, ForbiddenError, NotFoundError
+from app.core.exceptions import (
+    BadGatewayError,
+    BadRequestError,
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+)
 
 
 class CheckupResultNotFoundError(NotFoundError):
@@ -64,3 +70,23 @@ class EvaluationSendDateError(BadRequestError):
 
     code = "EVALUATION_SEND_DATE_INVALID"
     message = "고를 수 없는 발송일입니다."
+
+
+class EvaluationSendAlreadyProcessingError(ConflictError):
+    """메시지허브가 이미 가져간 발송이라 바꾸거나 취소할 수 없다 (2026-12-21 결정).
+
+    details 에 판정 번호를 담는다.
+    """
+
+    code = "EVALUATION_SEND_ALREADY_PROCESSING"
+    message = "이미 발송 처리 중이라 바꾸거나 취소할 수 없습니다."
+
+
+class EvaluationSendMsgHubFailedError(BadGatewayError):
+    """메시지허브에 넣거나 지우지 못했다. 알림톡 템플릿이 없을 때도 같다 (2026-12-21 결정).
+
+    예약은 바뀌지 않는다.
+    """
+
+    code = "EVALUATION_SEND_MSGHUB_FAILED"
+    message = "알림톡 발송 등록에 실패했습니다. 잠시 뒤 다시 시도해 주세요."
