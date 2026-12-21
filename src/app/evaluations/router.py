@@ -7,6 +7,7 @@ from app.auth.schemas import ClientInfo, CurrentAccount
 from app.core.responses import ApiResponse, ok
 from app.evaluations.dependencies import get_evaluation_service
 from app.evaluations.schemas import (
+    EvaluationConfirmRequest,
     EvaluationDetailResponse,
     EvaluationListQuery,
     EvaluationListResponse,
@@ -90,3 +91,29 @@ async def list_evaluation_state_logs(
     - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
     """
     return ok(await service.list_state_logs(checkup_result_id, current_account))
+
+
+@checkup_result_router.post(
+    "/{checkupResultId}/evaluation",
+    response_model=ApiResponse[EvaluationDetailResponse],
+    status_code=status.HTTP_200_OK,
+    summary="유소견 판정 수정·검토 확정",
+)
+async def confirm_evaluation(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId", description="검진 결과 번호")],
+    request: EvaluationConfirmRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[EvaluationService, Depends(get_evaluation_service)],
+) -> ApiResponse[EvaluationDetailResponse]:
+    """보낸 항목의 판정 등급을 고치고 검토 확정한다. 응답은 판정 조회와 같은 모양이다.
+
+    분류 성공·검토 확정·발송 중·모두 발송에서 확정한다. 확정한 계정이 작성자가 되고,
+    확정할 때마다 상태 이력을 남긴다. 발송 예약이 있으면 확정 뒤 그 예약에 맞춰
+    발송 중·모두 발송으로 다시 정한다.
+
+    - 400 EVALUATION_ITEM_NOT_FOUND: 판정 항목에 없는 소분류 코드
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
+    - 409 EVALUATION_NOT_CONFIRMABLE: 확정할 수 없는 유소견 상태
+    """
+    return ok(await service.confirm_evaluation(checkup_result_id, request, current_account))

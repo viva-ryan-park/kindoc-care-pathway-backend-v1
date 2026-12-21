@@ -2,6 +2,9 @@ from collections import Counter
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 
+from loguru import logger
+from tortoise.transactions import in_transaction
+
 from app.access_logs.schemas import AccessEntry
 from app.access_logs.service import AccessLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
@@ -20,9 +23,12 @@ from app.enums.checkup_results import EvaluationLevel, EvaluationSendStatus, Eva
 from app.evaluations.exceptions import (
     CheckupResultAccessDeniedError,
     CheckupResultNotFoundError,
+    EvaluationItemNotFoundError,
+    EvaluationNotConfirmableError,
 )
 from app.evaluations.repository import EvaluationRepository
 from app.evaluations.schemas import (
+    EvaluationConfirmRequest,
     EvaluationDetailItem,
     EvaluationDetailResponse,
     EvaluationItemSendInfo,
@@ -40,6 +46,16 @@ from app.lib.timezones import KST, kst_day_range, to_kst
 
 # 목록 기간을 주지 않았을 때 (기존과 같음)
 _DEFAULT_LIST_DAYS = 90
+
+# 검토 확정할 수 있는 상태. 확정한 뒤 다시 확정해도 된다 (기존과 같음).
+CONFIRMABLE_EVALUATION_STATES = frozenset(
+    {
+        EvaluationState.AI_SUCCESS,
+        EvaluationState.AI_CONFIRM,
+        EvaluationState.SENDING,
+        EvaluationState.ALL_SENT,
+    }
+)
 
 
 class EvaluationService:
@@ -127,9 +143,7 @@ class EvaluationService:
         - 다룰 수 없는 센터: CheckupResultAccessDeniedError (403)
         """
         dispatch = await self._find_accessible_dispatch(checkup_result_id, account)
-        evaluations = await self.repository.find_judged_evaluations([dispatch.id])
-        latest = latest_send_schedules(await self.repository.find_send_schedules([dispatch.id]))
-        last_log = await self.repository.find_latest_evaluation_state_log(dispatch.id)
+        response = await self._detail_response(dispatch.id, dispatch.evaluation_state)
         await self.access_log_service.record(
             AccessEntry(
                 action=AccessAction.VIEW,
@@ -139,6 +153,67 @@ class EvaluationService:
                 user_agent=client.user_agent,
             )
         )
+        return response
+
+    async def confirm_evaluation(
+        self, checkup_result_id: int, request: EvaluationConfirmRequest, account: CurrentAccount
+    ) -> EvaluationDetailResponse:
+        """판정 등급을 고치고 검토 확정한다. 한 트랜잭션이다 (기존과 같음).
+
+        보낸 항목의 등급만 고친다. 확정한 계정이 작성자가 되고 유소견 수정 시각을 채운다.
+        확정할 때마다 검토 확정 이력을 남긴다. 그 뒤 발송 예약을 보고 상태를 다시 정해,
+        바뀌면 이력을 한 줄 더 남긴다 (기존과 같음). 응답은 판정 조회와 같은 모양이다.
+
+        - 없는 결과: CheckupResultNotFoundError (404)
+        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
+        - 확정할 수 없는 상태: EvaluationNotConfirmableError (409). 잠근 뒤 보므로
+          그 사이 재분류로 바뀐 상태도 여기서 막는다.
+        - 판정 항목에 없는 소분류 코드: EvaluationItemNotFoundError (400)
+        """
+        async with in_transaction():
+            dispatch = await self.repository.find_dispatch_for_update(checkup_result_id)
+            dispatch, _ = await self._check_access_of(dispatch, account)
+            if dispatch.evaluation_state not in CONFIRMABLE_EVALUATION_STATES:
+                raise EvaluationNotConfirmableError(
+                    details=[{"evaluationState": dispatch.evaluation_state}]
+                )
+            evaluations = await self.repository.find_judged_evaluations([dispatch.id])
+            by_code = {evaluation.small_checkup.code: evaluation for evaluation in evaluations}
+            unknown = [
+                {"smallCheckupCode": value.small_checkup_code}
+                for value in request.edit_values
+                if value.small_checkup_code not in by_code
+            ]
+            if unknown:
+                raise EvaluationItemNotFoundError(details=unknown)
+            for value in request.edit_values:
+                await self.repository.update_evaluation_level(
+                    by_code[value.small_checkup_code].id, value.level
+                )
+            await self.repository.confirm_evaluation(dispatch.id, account.id)
+            schedules = await self.repository.find_send_schedules([dispatch.id])
+            evaluation_state = derive_evaluation_state(
+                latest_send_schedules(schedules),
+                {evaluation.small_checkup_id for evaluation in evaluations},
+            )
+            if evaluation_state != EvaluationState.AI_CONFIRM:
+                await self.repository.change_evaluation_state(
+                    dispatch.id, evaluation_state, account.id
+                )
+        logger.info(
+            "evaluation_confirmed",
+            checkup_result_id=checkup_result_id,
+            account_id=account.id,
+            evaluation_state=evaluation_state,
+        )
+        return await self._detail_response(dispatch.id, evaluation_state)
+
+    async def _detail_response(
+        self, dispatch_id: int, evaluation_state: EvaluationState
+    ) -> EvaluationDetailResponse:
+        evaluations = await self.repository.find_judged_evaluations([dispatch_id])
+        latest = latest_send_schedules(await self.repository.find_send_schedules([dispatch_id]))
+        last_log = await self.repository.find_latest_evaluation_state_log(dispatch_id)
         return EvaluationDetailResponse(
             items=[
                 EvaluationDetailItem(
@@ -148,7 +223,7 @@ class EvaluationService:
                 )
                 for evaluation in evaluations
             ],
-            evaluation_state=dispatch.evaluation_state,
+            evaluation_state=evaluation_state,
             state_last_edited_at=None if last_log is None else last_log.created_at,
         )
 
@@ -179,7 +254,13 @@ class EvaluationService:
         self, checkup_result_id: int, account: CurrentAccount
     ) -> tuple[CheckupResultDispatch, list[int] | None]:
         """없으면 404, 다룰 수 없는 센터면 403. 다룰 수 있는 센터 번호(관리자는 None)도 준다."""
-        dispatch = await self.repository.find_dispatch(checkup_result_id)
+        return await self._check_access_of(
+            await self.repository.find_dispatch(checkup_result_id), account
+        )
+
+    async def _check_access_of(
+        self, dispatch: CheckupResultDispatch | None, account: CurrentAccount
+    ) -> tuple[CheckupResultDispatch, list[int] | None]:
         if dispatch is None:
             raise CheckupResultNotFoundError()
         accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
@@ -189,6 +270,27 @@ class EvaluationService:
         ):
             raise CheckupResultAccessDeniedError()
         return dispatch, accessible_center_ids
+
+
+def derive_evaluation_state(
+    latest: dict[int, CheckupResultEvaluationSendSchedule], judged_small_checkup_ids: set[int]
+) -> EvaluationState:
+    """발송 예약으로 정하는 확정 이후의 유소견 상태 (2026-12-21 결정).
+
+    - 예약한 적이 없으면 검토 확정
+    - 판정한 항목 모두의 가장 나중 예약 줄이 성공이면 모두 발송
+    - 그 밖(미지정 항목이 하나라도 있음, 예약·실패·취소)은 발송 중
+    기존과 다름: 기존은 예약 줄이 있는 항목만 보고 모두 발송을 정했다.
+    """
+    if not latest:
+        return EvaluationState.AI_CONFIRM
+    if all(
+        small_checkup_id in latest
+        and latest[small_checkup_id].status == EvaluationSendStatus.SUCCESS
+        for small_checkup_id in judged_small_checkup_ids
+    ):
+        return EvaluationState.ALL_SENT
+    return EvaluationState.SENDING
 
 
 def latest_send_schedules(

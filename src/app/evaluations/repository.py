@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from fastapi_pagination import Page
 from tortoise.expressions import Case, Q, RawSQL, Subquery, When
 from tortoise.queryset import QuerySet
@@ -69,6 +71,51 @@ class EvaluationRepository:
         return await CheckupResultDispatch.get_or_none(
             checkup_result_id=checkup_result_id
         ).select_related("checkup_result")
+
+    async def find_dispatch_for_update(
+        self, checkup_result_id: int
+    ) -> CheckupResultDispatch | None:
+        """유소견 상태를 바꾸기 전에 진행 상태와 검진 결과를 잠그고 읽는다 (트랜잭션 안)."""
+        return (
+            await CheckupResultDispatch.select_for_update()
+            .select_related("checkup_result")
+            .get_or_none(checkup_result_id=checkup_result_id)
+        )
+
+    async def update_evaluation_level(self, evaluation_id: int, level: EvaluationLevel) -> None:
+        """판정 등급만 고친다. 결과 값·참고치는 고치지 않는다 (기존과 같음)."""
+        await CheckupResultEvaluation.filter(id=evaluation_id).update(
+            level=level, updated_at=datetime.now(UTC)
+        )
+
+    async def confirm_evaluation(self, dispatch_id: int, account_id: int) -> None:
+        """검토 확정. 확정한 계정이 작성자가 되고 유소견 수정 시각을 채운다 (기존과 같음).
+
+        트랜잭션 안에서 부른다. 이력은 change_evaluation_state 처럼 함께 남긴다.
+        """
+        await CheckupResultDispatch.filter(id=dispatch_id).update(
+            evaluation_state=EvaluationState.AI_CONFIRM,
+            account_id=account_id,
+            evaluation_edited_at=datetime.now(UTC),
+        )
+        await self._create_state_log(dispatch_id, EvaluationState.AI_CONFIRM, account_id)
+
+    async def change_evaluation_state(
+        self, dispatch_id: int, state: EvaluationState, account_id: int | None
+    ) -> None:
+        """유소견 상태를 바꾸고 이력 한 줄을 남긴다. 변경자가 없으면 시스템이다."""
+        await CheckupResultDispatch.filter(id=dispatch_id).update(evaluation_state=state)
+        await self._create_state_log(dispatch_id, state, account_id)
+
+    async def _create_state_log(
+        self, dispatch_id: int, state: EvaluationState, account_id: int | None
+    ) -> None:
+        await CheckupResultDispatchStateLog.create(
+            dispatch_id=dispatch_id,
+            account_id=account_id,
+            state_type=DispatchStateType.EVALUATION,
+            state=state,
+        )
 
     async def find_latest_evaluation_state_log(
         self, dispatch_id: int

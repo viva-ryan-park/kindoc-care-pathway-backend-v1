@@ -2,7 +2,11 @@
 
 from datetime import UTC, datetime
 
-from app.db.models import CheckupResultDispatchStateLog
+from app.db.models import (
+    CheckupResultDispatch,
+    CheckupResultDispatchStateLog,
+    CheckupResultEvaluation,
+)
 from app.enums.checkup_results import (
     DispatchStateType,
     EvaluationLevel,
@@ -136,3 +140,38 @@ async def test_find_evaluation_state_logs_reads_changer_newest_first() -> None:
     assert [row.id for row in rows] == [second.id, first.id]
     assert rows[0].account is not None
     assert rows[0].account.name == account.name
+
+
+async def test_change_evaluation_state_keeps_writer_and_logs() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    account = await create_account()
+
+    await _repository.change_evaluation_state(dispatch.id, EvaluationState.SENDING, account.id)
+
+    saved = await CheckupResultDispatch.get(id=dispatch.id)
+    # 상태만 바꾼다. 작성자·유소견 수정 시각은 확정이 정한다
+    assert (saved.evaluation_state, saved.account_id, saved.evaluation_edited_at) == (
+        EvaluationState.SENDING,
+        None,
+        None,
+    )
+    log = await CheckupResultDispatchStateLog.get(dispatch_id=dispatch.id)
+    assert (log.state_type, log.state, log.account_id) == (
+        DispatchStateType.EVALUATION,
+        "SENDING",
+        account.id,
+    )
+
+
+async def test_update_evaluation_level_changes_level_only() -> None:
+    evaluation = await create_checkup_result_evaluation(level=EvaluationLevel.HIGH)
+
+    await _repository.update_evaluation_level(evaluation.id, EvaluationLevel.LOW)
+
+    saved = await CheckupResultEvaluation.get(id=evaluation.id)
+    assert (saved.level, saved.origin_value, saved.ai_ref_value) == (
+        EvaluationLevel.LOW,
+        evaluation.origin_value,
+        evaluation.ai_ref_value,
+    )
+    assert saved.updated_at > evaluation.updated_at

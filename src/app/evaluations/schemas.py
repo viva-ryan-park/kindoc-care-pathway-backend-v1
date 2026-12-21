@@ -7,7 +7,7 @@ from pydantic import Field, StringConstraints, model_validator
 from app.core.constants import MAX_PAGE_SIZE
 from app.core.pagination import PageQuery
 from app.core.responses import PageData
-from app.core.schemas import KstDatetime, Schema
+from app.core.schemas import KstDatetime, RequestSchema, Schema
 from app.enums.checkup_results import (
     CheckupType,
     EvaluationLevel,
@@ -175,6 +175,17 @@ class EvaluationStateLogItem(Schema):
     changed_at: KstDatetime = Field(description="바꾼 시각")
     changer: EvaluationStateLogChanger | None = Field(
         description="바꾼 사람. 시스템 처리이거나 병원 담당자에게 가린 사람이면 null"
+    )
+
+
+class EvaluationEditValue(RequestSchema):
+    small_checkup_code: _SmallCheckupCode = Field(description="판정 항목의 소분류 코드")
+    level: EvaluationLevel = Field(description="고칠 판정 등급")
+
+
+class EvaluationConfirmRequest(RequestSchema):
+    edit_values: list[EvaluationEditValue] = Field(
+        description="함께 고칠 판정 등급. 보낸 항목만 고치고, 빈 목록이면 확정만 한다"
     )
 
 

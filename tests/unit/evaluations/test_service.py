@@ -26,7 +26,11 @@ from app.evaluations.schemas import (
     EvaluationSendCount,
     EvaluationSendInfo,
 )
-from app.evaluations.service import EvaluationService, summarize_send_schedules
+from app.evaluations.service import (
+    EvaluationService,
+    derive_evaluation_state,
+    summarize_send_schedules,
+)
 from app.lib.timezones import KST
 
 _HOSPITAL_USER = CurrentAccount(
@@ -197,3 +201,37 @@ def test_summarize_send_schedules_unset_is_never_negative() -> None:
     assert summary.send_count == EvaluationSendCount(
         reserved=0, success=2, fail=0, cancel=0, unset=0
     )
+
+
+def _latest(
+    *rows: tuple[int, EvaluationSendStatus],
+) -> dict[int, CheckupResultEvaluationSendSchedule]:
+    return {
+        small_checkup_id: _schedule(small_checkup_id, status) for small_checkup_id, status in rows
+    }
+
+
+def test_derive_evaluation_state_without_schedules_is_confirm() -> None:
+    assert derive_evaluation_state({}, {1, 2}) == EvaluationState.AI_CONFIRM
+
+
+def test_derive_evaluation_state_all_judged_success_is_all_sent() -> None:
+    latest = _latest((1, EvaluationSendStatus.SUCCESS), (2, EvaluationSendStatus.SUCCESS))
+
+    assert derive_evaluation_state(latest, {1, 2}) == EvaluationState.ALL_SENT
+
+
+@pytest.mark.parametrize(
+    "latest",
+    [
+        # 미지정 항목이 하나라도 있으면 발송 중 (2026-12-21 결정, 기존은 모두 발송)
+        _latest((1, EvaluationSendStatus.SUCCESS)),
+        _latest((1, EvaluationSendStatus.SUCCESS), (2, EvaluationSendStatus.FAIL)),
+        _latest((1, EvaluationSendStatus.CANCEL), (2, EvaluationSendStatus.CANCEL)),
+        _latest((1, EvaluationSendStatus.RESERVED), (2, EvaluationSendStatus.SUCCESS)),
+    ],
+)
+def test_derive_evaluation_state_otherwise_is_sending(
+    latest: dict[int, CheckupResultEvaluationSendSchedule],
+) -> None:
+    assert derive_evaluation_state(latest, {1, 2}) == EvaluationState.SENDING
