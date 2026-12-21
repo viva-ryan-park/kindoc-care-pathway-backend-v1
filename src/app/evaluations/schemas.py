@@ -12,6 +12,7 @@ from app.enums.checkup_results import (
     CheckupType,
     EvaluationLevel,
     EvaluationListDateType,
+    EvaluationSendAction,
     EvaluationSendStatus,
     EvaluationState,
     ReservationType,
@@ -200,6 +201,22 @@ class EvaluationSendScheduleResponse(Schema):
     send_date: date = Field(description="발송일. 취소면 취소한 예약의 발송일")
     send_state: EvaluationSendStatus = Field(
         description="예약 상태. 지정이면 RESERVED, 취소면 CANCEL"
+    )
+
+
+class EvaluationSendScheduleLogItem(Schema):
+    """발송 예약 이력 한 줄. 저장한 줄이 아니라 사건이다 (기존과 같음)."""
+
+    small_checkup_code: str = Field(description="소분류 코드")
+    small_checkup_name: str = Field(description="소분류 이름")
+    action: EvaluationSendAction = Field(
+        description="사건. 등록 REGISTERED, 발송 성공 SENT, 발송 실패 FAILED, 취소 CANCELLED"
+    )
+    send_date: date = Field(description="그 예약의 발송일 (KST)")
+    occurred_at: KstDatetime = Field(description="사건이 일어난 시각")
+    registrant: EvaluationStateLogChanger | None = Field(
+        description="등록한 사람. 등록 사건에만 넣는다. 시스템 등록이거나 "
+        "병원 담당자에게 가린 사람이면 null"
     )
 
 

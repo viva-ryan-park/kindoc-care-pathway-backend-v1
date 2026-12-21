@@ -209,6 +209,16 @@ class EvaluationRepository:
             evaluation_edited_at=datetime.now(UTC)
         )
 
+    async def find_send_schedules_with_registrant(
+        self, dispatch_id: int
+    ) -> list[CheckupResultEvaluationSendSchedule]:
+        """발송 예약 줄을 소분류·등록한 사람과 함께 읽는다. 먼저 만든 줄부터."""
+        return (
+            await CheckupResultEvaluationSendSchedule.filter(dispatch_id=dispatch_id)
+            .select_related("small_checkup", "account")
+            .order_by("id")
+        )
+
     async def find_send_schedules(
         self, dispatch_ids: list[int]
     ) -> list[CheckupResultEvaluationSendSchedule]:

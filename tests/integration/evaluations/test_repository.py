@@ -223,3 +223,19 @@ async def test_find_reserved_send_schedule_reads_reserved_row() -> None:
     assert found is not None
     assert found.id == reserved.id
     assert await _repository.find_reserved_send_schedule(dispatch.id, done.id) is None
+
+
+async def test_find_send_schedules_with_registrant_reads_relations() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    account = await create_account()
+    first = await create_checkup_result_evaluation_send_schedule(dispatch=dispatch)
+    await CheckupResultEvaluationSendSchedule.filter(id=first.id).update(account_id=account.id)
+    second = await create_checkup_result_evaluation_send_schedule(dispatch=dispatch)
+    await create_checkup_result_evaluation_send_schedule()
+
+    rows = await _repository.find_send_schedules_with_registrant(dispatch.id)
+
+    assert [row.id for row in rows] == [first.id, second.id]
+    assert rows[0].account is not None
+    assert (rows[0].account.name, rows[1].account) == (account.name, None)
+    assert rows[0].small_checkup.name == "HDL 콜레스테롤"

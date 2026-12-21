@@ -19,7 +19,12 @@ from app.db.models import (
 )
 from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
-from app.enums.checkup_results import EvaluationLevel, EvaluationSendStatus, EvaluationState
+from app.enums.checkup_results import (
+    EvaluationLevel,
+    EvaluationSendAction,
+    EvaluationSendStatus,
+    EvaluationState,
+)
 from app.evaluations.exceptions import (
     CheckupResultAccessDeniedError,
     CheckupResultNotFoundError,
@@ -43,6 +48,7 @@ from app.evaluations.schemas import (
     EvaluationListResponse,
     EvaluationSendCount,
     EvaluationSendInfo,
+    EvaluationSendScheduleLogItem,
     EvaluationSendScheduleRequest,
     EvaluationSendScheduleResponse,
     EvaluationStateLogChanger,
@@ -368,6 +374,29 @@ class EvaluationService:
         logs = await self.repository.find_evaluation_state_logs(dispatch.id)
         return [_to_state_log_item(log, accessible_center_ids) for log in logs]
 
+    async def list_send_schedule_logs(
+        self, checkup_result_id: int, account: CurrentAccount
+    ) -> list[EvaluationSendScheduleLogItem]:
+        """발송 예약 이력. 예약 줄 하나를 등록 사건과 끝난 사건으로 펼쳐 최신순으로 준다.
+
+        등록한 사람은 등록 사건에만 넣고, 상태 이력과 같은 규칙으로 가린다 (기존과 같음).
+        수검자 개인정보가 없어 열람 기록은 남기지 않는다.
+
+        - 없는 결과: CheckupResultNotFoundError (404)
+        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
+        """
+        dispatch, accessible_center_ids = await self._check_access(checkup_result_id, account)
+        schedules = await self.repository.find_send_schedules_with_registrant(dispatch.id)
+        events = [
+            event
+            for schedule in schedules
+            for event in _expand_send_schedule_events(
+                schedule, _visible_changer(schedule.account, accessible_center_ids)
+            )
+        ]
+        # 시각이 같으면 먼저 펼친 사건이 앞이다 (기존과 같음)
+        return sorted(events, key=lambda event: event.occurred_at, reverse=True)
+
     async def _find_accessible_dispatch(
         self, checkup_result_id: int, account: CurrentAccount
     ) -> CheckupResultDispatch:
@@ -533,3 +562,45 @@ def _visible_changer(
     if account.account_role == AccountRole.USER and account.center_id in accessible_center_ids:
         return account
     return None
+
+
+# 끝난 예약 줄의 사건. 예약 중인 줄은 등록 사건만 있다.
+_CLOSING_ACTIONS = {
+    EvaluationSendStatus.SUCCESS: EvaluationSendAction.SENT,
+    EvaluationSendStatus.FAIL: EvaluationSendAction.FAILED,
+    EvaluationSendStatus.CANCEL: EvaluationSendAction.CANCELLED,
+}
+
+
+def _expand_send_schedule_events(
+    schedule: CheckupResultEvaluationSendSchedule, registrant: Account | None
+) -> list[EvaluationSendScheduleLogItem]:
+    """예약 줄 하나를 사건으로 펼친다. created_at 이 등록 시각, updated_at 이 끝난 시각이다."""
+    small_checkup = schedule.small_checkup
+    events = [
+        EvaluationSendScheduleLogItem(
+            small_checkup_code=small_checkup.code,
+            small_checkup_name=small_checkup.name,
+            action=EvaluationSendAction.REGISTERED,
+            send_date=schedule.send_date,
+            occurred_at=schedule.created_at,
+            registrant=(
+                EvaluationStateLogChanger(id=registrant.id, name=registrant.name)
+                if registrant
+                else None
+            ),
+        )
+    ]
+    closing_action = _CLOSING_ACTIONS.get(EvaluationSendStatus(schedule.status))
+    if closing_action is not None:
+        events.append(
+            EvaluationSendScheduleLogItem(
+                small_checkup_code=small_checkup.code,
+                small_checkup_name=small_checkup.name,
+                action=closing_action,
+                send_date=schedule.send_date,
+                occurred_at=schedule.updated_at,
+                registrant=None,
+            )
+        )
+    return events

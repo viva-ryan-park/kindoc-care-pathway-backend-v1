@@ -163,6 +163,22 @@ class FollowUpSendState(StrEnum):
     CANCEL = "CANCEL"
 
 
+class EvaluationSendAction(StrEnum):
+    """유소견 발송 예약 이력의 사건 (기존과 같은 값).
+
+    예약 줄 하나가 등록 사건과 끝난 사건 둘로 펼쳐지므로 예약 상태와 값이 다르다.
+    """
+
+    # 등록
+    REGISTERED = "REGISTERED"
+    # 발송 성공
+    SENT = "SENT"
+    # 발송 실패
+    FAILED = "FAILED"
+    # 취소 (날짜를 바꿔도 옛 예약은 취소로 남는다)
+    CANCELLED = "CANCELLED"
+
+
 class EvaluationListDateType(StrEnum):
     """유소견 현황 목록 기간의 기준 (기존 화면의 두 값과 같음)."""
 

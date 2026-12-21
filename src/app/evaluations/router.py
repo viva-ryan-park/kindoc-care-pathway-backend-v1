@@ -11,6 +11,7 @@ from app.evaluations.schemas import (
     EvaluationDetailResponse,
     EvaluationListQuery,
     EvaluationListResponse,
+    EvaluationSendScheduleLogItem,
     EvaluationSendScheduleRequest,
     EvaluationSendScheduleResponse,
     EvaluationStateLogItem,
@@ -174,3 +175,26 @@ async def cancel_evaluation_send_schedule(
     - 409 EVALUATION_SEND_NOT_RESERVED: 예약 중인 발송이 없음
     """
     return ok(await service.cancel_send_schedule(checkup_result_id, evaluation_id, current_account))
+
+
+@checkup_result_router.get(
+    "/{checkupResultId}/evaluation/send-schedule-logs",
+    response_model=ApiResponse[list[EvaluationSendScheduleLogItem]],
+    status_code=status.HTTP_200_OK,
+    summary="유소견 발송 예약 이력",
+)
+async def list_evaluation_send_schedule_logs(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId", description="검진 결과 번호")],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[EvaluationService, Depends(get_evaluation_service)],
+) -> ApiResponse[list[EvaluationSendScheduleLogItem]]:
+    """예약 한 번을 등록 사건과 끝난 사건(발송 성공·실패·취소)으로 펼친 이력. 최신순이다.
+
+    날짜를 바꾸면 옛 예약의 취소와 새 예약의 등록 두 줄로 남는다.
+    등록한 사람은 등록 사건에만 넣는다. 병원 담당자가 보면 다룰 수 있는 센터의
+    병원 담당자가 아닌 등록자(관리자 등)는 null 이다. 열람 기록은 남기지 않는다.
+
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
+    """
+    return ok(await service.list_send_schedule_logs(checkup_result_id, current_account))
