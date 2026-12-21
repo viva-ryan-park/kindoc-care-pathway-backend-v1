@@ -27,6 +27,7 @@ from app.follow_up_reports.exceptions import (
 )
 from app.follow_up_reports.repository import FollowUpReportRepository
 from app.follow_up_reports.schemas import (
+    ClinicalEvidenceTokenResponse,
     FollowUpReportListFilter,
     FollowUpReportListItem,
     FollowUpReportListQuery,
@@ -196,6 +197,18 @@ class FollowUpReportService:
             "preview_token_issued", checkup_result_id=checkup_result_id, account_id=account.id
         )
         return PreviewTokenResponse(token=token, examinee_id=dispatch.checkup_result.result_key)
+
+    def issue_clinical_evidence_token(
+        self, account: CurrentAccount
+    ) -> ClinicalEvidenceTokenResponse:
+        """임상근거 보고서 토큰. 검진 결과 없이 부른 계정으로 만든다 (2026-12-21 결정).
+
+        내용은 미리보기 토큰과 같다. 관리자·병원 담당자 모두 받는다.
+        """
+        token = self.preview_token_issuer.issue(account.user_key, _preview_user_type(account))
+        # 토큰 값은 남기지 않는다. 번호만
+        logger.info("clinical_evidence_token_issued", account_id=account.id)
+        return ClinicalEvidenceTokenResponse(token=token)
 
     async def _check_access(
         self, dispatch: CheckupResultDispatch | None, account: CurrentAccount

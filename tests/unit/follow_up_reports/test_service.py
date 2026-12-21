@@ -371,3 +371,12 @@ async def test_issue_preview_token_other_center_returns_403(
 
     center_service.find_accessible_center_ids.assert_awaited_once_with(_HOSPITAL_USER)
     preview_token_issuer.issue.assert_not_called()
+
+
+def test_issue_clinical_evidence_token_uses_caller(
+    service: FollowUpReportService, preview_token_issuer: Mock
+) -> None:
+    response = service.issue_clinical_evidence_token(_HOSPITAL_USER)
+
+    assert response.token == "preview-token"
+    preview_token_issuer.issue.assert_called_once_with(_HOSPITAL_USER.user_key, "HOSPITAL")

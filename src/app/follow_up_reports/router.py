@@ -7,6 +7,7 @@ from app.auth.schemas import ClientInfo, CurrentAccount
 from app.core.responses import ApiResponse, ok
 from app.follow_up_reports.dependencies import get_follow_up_report_service
 from app.follow_up_reports.schemas import (
+    ClinicalEvidenceTokenResponse,
     FollowUpReportListQuery,
     FollowUpReportListResponse,
     FollowUpStateLogItem,
@@ -141,3 +142,25 @@ async def issue_preview_token(
     - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
     """
     return ok(await service.issue_preview_token(checkup_result_id, current_account))
+
+
+# 임상근거 보고서는 검진 결과 하나에 묶이지 않는다. 토큰만 준다 (2026-12-21 결정).
+clinical_evidence_router = APIRouter(prefix="/clinical-evidence-reports", tags=["임상근거 보고서"])
+
+
+@clinical_evidence_router.post(
+    "/token",
+    response_model=ApiResponse[ClinicalEvidenceTokenResponse],
+    status_code=status.HTTP_200_OK,
+    summary="임상근거 보고서 토큰 발급",
+)
+async def issue_clinical_evidence_token(
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[FollowUpReportService, Depends(get_follow_up_report_service)],
+) -> ApiResponse[ClinicalEvidenceTokenResponse]:
+    """임상근거 보고서 페이지를 열 때 주소에 싣는 토큰. 본문은 없다.
+
+    토큰은 부른 계정으로 만들고 10초 뒤 만료된다. 내용은 미리보기 토큰과 같다.
+    웹은 열 때마다 새로 받아 `{임상근거 보고서 주소}?at={token}&au={계정 userKey}` 를 만든다.
+    """
+    return ok(service.issue_clinical_evidence_token(current_account))
