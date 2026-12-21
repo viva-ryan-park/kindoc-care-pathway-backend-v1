@@ -3,6 +3,7 @@
 import pytest
 from tortoise.transactions import in_transaction
 
+from app.db.config import DEFAULT_CONNECTION
 from app.db.models import SmallCheckup, SmallCheckupCriteria
 from app.enums.checkup_items import SmallCheckupValueType
 from app.small_checkups.repository import SmallCheckupRepository
@@ -200,7 +201,7 @@ async def test_get_small_checkup_for_update_returns_row_or_none() -> None:
     small = await create_small_checkup()
     repository = SmallCheckupRepository()
 
-    async with in_transaction():
+    async with in_transaction(DEFAULT_CONNECTION):
         found = await repository.get_small_checkup_for_update(small.id)
         missing = await repository.get_small_checkup_for_update(999999)
 

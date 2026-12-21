@@ -39,6 +39,7 @@ from app.auth.schemas import (
 )
 from app.core.config import Settings
 from app.core.exceptions import ApiError
+from app.db.config import DEFAULT_CONNECTION
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditReason, AuditTargetType
 from app.enums.login_locks import LoginLockScope
@@ -122,7 +123,7 @@ class AuthService:
             raise DuplicateSessionError()
 
         tokens = self._issue_login_tokens(account.user_key)
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             await self.account_service.record_login(
                 account.id,
                 refresh_token_hash=tokens.refresh_token_hash,
@@ -332,7 +333,7 @@ class AuthService:
 
         감사 기록은 리프레시 토큰 비우기와 함께 저장된다.
         """
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             await self.account_service.clear_refresh_token(account.id)
             await self.audit_service.record(
                 AuditEntry(
@@ -377,7 +378,7 @@ class AuthService:
             raise PasswordReusedError()
 
         tokens = self._issue_login_tokens(account.user_key)
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             await self.account_service.change_password(
                 account.id,
                 request.new_password,

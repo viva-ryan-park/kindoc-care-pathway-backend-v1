@@ -42,6 +42,7 @@ from app.checkup_centers.service import CheckupCenterService
 from app.core.config import Settings
 from app.core.pagination import to_page_response
 from app.core.responses import PageResponse
+from app.db.config import DEFAULT_CONNECTION
 from app.db.models import Account
 from app.enums.accounts import AccessService
 from app.enums.audit_logs import AuditAction, AuditReason, AuditTargetType
@@ -114,7 +115,7 @@ class AccountService:
             is_password_change_required=is_password_change_required,
         )
         try:
-            async with in_transaction():
+            async with in_transaction(DEFAULT_CONNECTION):
                 account = await self.repository.create_account(data)
                 await self.audit_service.record(
                     AuditEntry(
@@ -183,7 +184,7 @@ class AccountService:
         - 내 계정의 롤·계정 관리 권한·사용 여부를 바꿈: OwnAccountChangeNotAllowedError (422)
         - 새로 고른 센터가 운영하지 않음: CenterNotOperatingError (422)
         """
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             target = await self.repository.get_account(account_id)
             if target is None:
                 raise AccountNotFoundError()
@@ -406,7 +407,7 @@ class AccountService:
         - 없는 계정: AccountNotFoundError (404)
         - 내 계정: OwnAccountChangeNotAllowedError (422)
         """
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             target = await self.repository.get_account(account_id)
             if target is None:
                 raise AccountNotFoundError()
@@ -440,7 +441,7 @@ class AccountService:
 
         - 없는 계정: AccountNotFoundError (404)
         """
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             target = await self.repository.get_account(account_id)
             if target is None:
                 raise AccountNotFoundError()
@@ -461,7 +462,7 @@ class AccountService:
         - 계정 관리 권한이 없음: AccountNotManagerError
         - 지금 또는 최근 비밀번호와 같음: AccountPasswordReusedError
         """
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             target = await self.repository.get_account_by_email(email)
             if target is None:
                 raise AccountNotFoundError()

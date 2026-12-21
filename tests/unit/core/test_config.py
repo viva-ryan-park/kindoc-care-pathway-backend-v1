@@ -1,6 +1,7 @@
 """설정 검증. .env 를 읽지 않고 필요한 값만 넣는다."""
 
 import base64
+from datetime import time
 from typing import Any
 
 import pytest
@@ -9,11 +10,14 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from pydantic import SecretStr, ValidationError
 
 from app.core.config import Settings
+from app.db.config import build_tortoise_config
 from app.integrations.innerpink.client import InnerpinkClient
 from app.integrations.innerpink.dependencies import get_innerpink_client, get_preview_token_issuer
 from app.integrations.innerpink.preview_tokens import PreviewTokenIssuer
+from app.integrations.msghub.dependencies import get_msghub_client
 from tests.rsa_test_keys import TEST_PREVIEW_PRIVATE_KEY
 
+_MSGHUB_URL = "mysql://unit:unit@127.0.0.1:2/msg_hub"  # pragma: allowlist secret
 _CALLBACK_KEY = "unit-test-only-ai-callback-key-" + "0" * 40  # pragma: allowlist secret
 # RSA 가 아닌 개인 키 (시험 때 새로 만든다)
 _EC_PRIVATE_KEY = (
@@ -36,6 +40,8 @@ def _settings(**overrides: Any) -> Settings:
         "ai_callback_api_key": SecretStr(_CALLBACK_KEY),
         "ai_user_key_secret": SecretStr("unit-test-only-ai-user-key-secret-" + "0" * 40),
         "innerpink_preview_jwt_private_key": SecretStr(TEST_PREVIEW_PRIVATE_KEY),
+        "msghub_database_url": SecretStr(_MSGHUB_URL),
+        "adoc_web_url": "https://checkup.test",
     }
     return Settings(_env_file=None, **(values | overrides))
 
@@ -163,3 +169,56 @@ def test_get_preview_token_issuer_builds_from_settings() -> None:
     issuer = get_preview_token_issuer(_settings())
 
     assert isinstance(issuer, PreviewTokenIssuer)
+
+
+@pytest.mark.parametrize("environment", ["dev", "qa", "prod"])
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [("msghub_database_url", "MSGHUB_DATABASE_URL"), ("adoc_web_url", "ADOC_WEB_URL")],
+)
+def test_settings_missing_msghub_value_outside_local_fails(
+    environment: str, name: str, message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        _settings(environment=environment, **{name: None})
+
+
+@pytest.mark.parametrize("environment", ["local", "test"])
+def test_settings_without_msghub_in_local_is_allowed(environment: str) -> None:
+    settings = _settings(environment=environment, msghub_database_url=None, adoc_web_url=None)
+
+    assert (settings.msghub_url, settings.adoc_web_url) == (None, None)
+
+
+def test_settings_msghub_defaults_match_decision() -> None:
+    settings = _settings()
+
+    assert (settings.msghub_url, settings.evaluation_alimtalk_send_time) == (
+        _MSGHUB_URL,
+        time(14, 0),
+    )
+
+
+def test_settings_msghub_error_hides_url() -> None:
+    with pytest.raises(ValidationError) as error:
+        _settings(environment="prod", adoc_web_url=None)
+
+    assert "unit:unit" not in str(error.value)
+
+
+@pytest.mark.parametrize(("url", "enabled"), [(_MSGHUB_URL, True), (None, False)])
+def test_get_msghub_client_is_enabled_only_with_url(url: str | None, enabled: bool) -> None:
+    client = get_msghub_client(_settings(environment="local", msghub_database_url=url))
+
+    assert client.enabled is enabled
+
+
+def test_build_tortoise_config_adds_msghub_without_migrations() -> None:
+    config = build_tortoise_config("mysql://a:b@127.0.0.1:1/main", _MSGHUB_URL)
+
+    assert config["apps"]["msghub"] == {
+        "models": ["app.integrations.msghub.models"],
+        "default_connection": "msghub",
+    }
+    assert config["connections"]["msghub"]["credentials"]["database"] == "msg_hub"
+    assert set(build_tortoise_config("mysql://a:b@127.0.0.1:1/main")["apps"]) == {"models"}

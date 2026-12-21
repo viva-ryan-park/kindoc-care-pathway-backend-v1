@@ -35,6 +35,7 @@ from app.checkup_results.schemas import (
     CheckupResultValueData,
     WalkInCheckupResultData,
 )
+from app.db.config import DEFAULT_CONNECTION
 from app.db.models import CheckupResult, CheckupResultDispatch
 from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.enums.checkup_results import ReservationType, SummaryKind, SummaryState
@@ -80,7 +81,7 @@ class CheckupResultService:
         - 수검자·센터·검진일이 같은 결과가 있음: CheckupResultDuplicatedError (409)
         """
         prepared = await self._prepare(_walk_in_data(request), account)
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             duplicate_id = await self._find_duplicate_id(prepared)
             if duplicate_id is not None:
                 raise CheckupResultDuplicatedError(details=[{"checkupResultId": duplicate_id}])
@@ -110,7 +111,7 @@ class CheckupResultService:
         - 소견확정이거나 발송 상태가 있으면: CheckupResultLockedError (409)
         """
         prepared = await self._prepare(data, account)
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             duplicate_id = await self._find_duplicate_id(prepared)
             if duplicate_id is None:
                 checkup_result_id, _ = await self._create(prepared, account)
@@ -143,7 +144,7 @@ class CheckupResultService:
         - 발송 상태가 있음: CheckupResultSentError (409)
         - 고친 결과가 다른 결과와 겹침: CheckupResultDuplicatedError (409)
         """
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             dispatch = await self.repository.find_dispatch_for_update(checkup_result_id)
             if dispatch is None:
                 raise CheckupResultNotFoundError()

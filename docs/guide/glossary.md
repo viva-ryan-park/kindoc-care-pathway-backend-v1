@@ -129,7 +129,8 @@ DB 구조 변경(테이블 추가, 컬럼 추가 등)을 **파일로 기록하�
 여러 DB 작업을 **전부 성공하거나 전부 취소되게** 묶는 것. 예: "주문 생성 + 쿠폰 사용 처리" 중
 쿠폰 처리가 실패하면 주문 생성도 없던 일이 되어야 한다.
 
-**이 프로젝트에서는** service 에서 `async with in_transaction():` 으로 연다. repository 는 열지 않는다.
+**이 프로젝트에서는** service 에서 `async with in_transaction(DEFAULT_CONNECTION):` 으로 연다. repository 는 열지 않는다.
+연결 이름을 주는 것은 메시지허브 DB 연결이 함께 있기 때문이다.
 
 <a id="fk-join"></a>
 ### FK, 조인

@@ -1,5 +1,6 @@
 """앱 설정. 환경 변수와 .env 에서 읽는다 — 다른 곳에서 os.environ 을 직접 읽지 않는다."""
 
+from datetime import time
 from functools import lru_cache
 from typing import Literal, Self
 
@@ -80,6 +81,36 @@ class Settings(BaseSettings):
     innerpink_preview_jwt_private_key: SecretStr
     # 미리보기 토큰 유효 시간(초). 웹이 미리보기를 열 때마다 새로 받는다 (기존과 같음, 10초).
     innerpink_preview_token_seconds: int = Field(default=10, ge=1)
+
+    # 메시지허브(LG U+) msg_hub DB 접속 주소. 개발·QA·운영은 필수, 로컬·테스트는 없으면
+    # 알림톡을 메시지허브에 넣지 않고 건너뛴다 (2026-12-21 결정). 비밀번호가 들어 있다.
+    msghub_database_url: SecretStr | None = None
+    # 알림톡 링크에 쓰는 착한의사 웹 주소 (기존 ADOC_WEB_URL). 개발·QA·운영은 필수.
+    adoc_web_url: str | None = None
+    # 유소견 안내 알림톡을 보내는 시각 (KST). 모든 환경에서 고른 날 + 이 시각이다
+    # (2026-12-21 결정, 운영 14:00). 기존은 운영이 아니면 등록한 때 + 5분이었다.
+    evaluation_alimtalk_send_time: time = time(14, 0)
+
+    @property
+    def msghub_url(self) -> str | None:
+        """메시지허브 접속 주소 (없으면 None)."""
+        if self.msghub_database_url is None:
+            return None
+        return self.msghub_database_url.get_secret_value()
+
+    @model_validator(mode="after")
+    def _require_msghub_outside_local(self) -> Self:
+        """개발·QA·운영에서 메시지허브 접속 주소나 착한의사 웹 주소가 없으면 시작하지 않는다.
+
+        설정 누락을 발송일이 아니라 배포할 때 알기 위해서다 (2026-12-21 결정).
+        """
+        if self.environment in ("local", "test"):
+            return self
+        if self.msghub_database_url is None:
+            raise ValueError("MSGHUB_DATABASE_URL 은 개발·QA·운영에서 필수다")
+        if not self.adoc_web_url:
+            raise ValueError("ADOC_WEB_URL 은 개발·QA·운영에서 필수다")
+        return self
 
     @model_validator(mode="after")
     def _load_preview_private_key(self) -> Self:

@@ -38,6 +38,7 @@ from app.ai_summaries.schemas import (
 )
 from app.auth.schemas import CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
+from app.db.config import DEFAULT_CONNECTION
 from app.db.models import CheckupResultDetail, CheckupResultDispatch, CheckupResultEvaluation
 from app.enums.checkup_results import (
     CONFIRMED_EVALUATION_STATES,
@@ -162,7 +163,7 @@ class AiSummaryService:
             raise AiSummaryRequestFailedError(
                 details=[{"checkupResultId": checkup_result_id}]
             ) from error
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             locked = await self.repository.get_dispatch_for_update(dispatch.id)
             if locked.summary_state == SummaryState.SUMMARY_CONFIRM:
                 # 보내는 사이에 종합소견을 확정했다. 확정을 덮지 않는다.
@@ -206,7 +207,7 @@ class AiSummaryService:
             raise AiEvaluationRequestFailedError(
                 details=[{"checkupResultId": checkup_result_id}]
             ) from error
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             locked = await self.repository.get_dispatch_for_update(dispatch.id)
             # 보내는 사이에 유소견을 확정했다. 확정을 덮지 않는다.
             _ensure_evaluation_regenerable(locked.evaluation_state)
@@ -292,7 +293,7 @@ class AiSummaryService:
         queue_request = self._queue_request(dispatch, details, new_transaction_id(prefix))
         is_sent = await self._send(queue_request, request.is_update)
         state = SummaryState.AI_SUMMARY_PROCESSING if is_sent else SummaryState.AI_SUMMARY_FAIL
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             locked = await self.repository.get_dispatch_for_update(dispatch.id)
             # 유소견은 같은 요청으로 함께 판정한다. 종합소견 상태와 따로 바꾼다 (기존과 같음)
             await self._mark_evaluation_requested(
@@ -370,7 +371,7 @@ class AiSummaryService:
         self, result_key: str, kind: SummaryKind | None, summary: str | None
     ) -> AiSummaryCallbackResponse:
         saved_summary: str | None = None
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             dispatch = await self.repository.find_dispatch_by_result_key_for_update(result_key)
             if dispatch is None:
                 raise AiCallbackResultNotFoundError(f"검진결과 KEY: {result_key}")
@@ -420,7 +421,7 @@ class AiSummaryService:
         result_key = request.result_key
         # 같은 소검사 코드가 두 번 오면 마지막 것만 남긴다 (기존과 같음)
         item_by_code = {item.small_checkup_code: item for item in request.evaluations}
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             dispatch = await self._find_evaluation_dispatch(result_key)
             if not _is_latest_evaluation(dispatch, request.transaction_id):
                 return _evaluation_response(result_key, dispatch.evaluation_state, None)
@@ -474,7 +475,7 @@ class AiSummaryService:
         없는 결과·최신이 아닌 요청 번호·확정 뒤는 성공 콜백과 같이 다룬다.
         """
         result_key = request.result_key
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             dispatch = await self._find_evaluation_dispatch(result_key)
             if not _is_latest_evaluation(dispatch, request.transaction_id):
                 return _evaluation_response(result_key, dispatch.evaluation_state, None)

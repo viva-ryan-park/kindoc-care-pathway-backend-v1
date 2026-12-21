@@ -27,6 +27,7 @@ from app.checkup_centers.schemas import (
 )
 from app.core.pagination import to_page_response
 from app.core.responses import PageResponse
+from app.db.config import DEFAULT_CONNECTION
 from app.db.models import CheckupCenter
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditTargetType
@@ -135,7 +136,7 @@ class CheckupCenterService:
         """
         actor = account_actor(account)
         try:
-            async with in_transaction():
+            async with in_transaction(DEFAULT_CONNECTION):
                 hospital_category_id = await self._hospital_category_id(request.category)
                 group_id = await self._group_id(request.is_group, request.group_name, actor, client)
                 if await self.repository.exists_checkup_center_code(request.code):
@@ -177,7 +178,7 @@ class CheckupCenterService:
         """
         actor = account_actor(account)
         try:
-            async with in_transaction():
+            async with in_transaction(DEFAULT_CONNECTION):
                 center = await self.repository.get_checkup_center(center_id)
                 if center is None:
                     raise CheckupCenterNotFoundError()
@@ -220,7 +221,7 @@ class CheckupCenterService:
         - 계정이 붙은 센터: CenterInUseError (409)
         """
         try:
-            async with in_transaction():
+            async with in_transaction(DEFAULT_CONNECTION):
                 center = await self.repository.get_checkup_center(center_id)
                 if center is None:
                     raise CheckupCenterNotFoundError()

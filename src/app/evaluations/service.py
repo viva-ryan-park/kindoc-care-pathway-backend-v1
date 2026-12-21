@@ -12,6 +12,7 @@ from app.access_logs.service import AccessLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
 from app.core.responses import PageData
+from app.db.config import DEFAULT_CONNECTION
 from app.db.models import (
     Account,
     CheckupResultDispatch,
@@ -307,7 +308,7 @@ class EvaluationService:
           그 사이 재분류로 바뀐 상태도 여기서 막는다.
         - 판정 항목에 없는 소분류 코드: EvaluationItemNotFoundError (400)
         """
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             dispatch = await self.repository.find_dispatch_for_update(checkup_result_id)
             dispatch, _ = await self._check_access_of(dispatch, account)
             if dispatch.evaluation_state not in CONFIRMABLE_EVALUATION_STATES:
@@ -367,7 +368,7 @@ class EvaluationService:
         earliest = self._earliest_send_date()
         if request.send_date < earliest:
             raise EvaluationSendDateError(details=[{"earliestSendDate": earliest.isoformat()}])
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             dispatch, evaluation = await self._find_schedulable_evaluation(
                 checkup_result_id, evaluation_id, account
             )
@@ -398,7 +399,7 @@ class EvaluationService:
         - 이 결과에 없는 판정: EvaluationNotFoundError (404)
         - 예약 중인 줄이 없음: EvaluationSendNotReservedError (409)
         """
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             dispatch, evaluation = await self._find_schedulable_evaluation(
                 checkup_result_id, evaluation_id, account
             )

@@ -27,6 +27,7 @@ from app.checkup_items.schemas import (
     MiddleCheckupTreeItem,
     MiddleCheckupUpdateRequest,
 )
+from app.db.config import DEFAULT_CONNECTION
 from app.db.models import LargeCheckup, MiddleCheckup
 from app.enums.audit_logs import AuditAction, AuditTargetType
 
@@ -68,7 +69,7 @@ class CheckupItemService:
         - 이미 있는 코드: LargeCheckupCodeDuplicatedError (409)
         """
         try:
-            async with in_transaction():
+            async with in_transaction(DEFAULT_CONNECTION):
                 if await self.repository.exists_large_checkup_code(request.code):
                     raise LargeCheckupCodeDuplicatedError()
                 data = LargeCheckupCreateData(code=request.code, name=request.name)
@@ -99,7 +100,7 @@ class CheckupItemService:
 
         - 없는 대분류: LargeCheckupNotFoundError (404)
         """
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             large_checkup = await self.repository.get_large_checkup(large_checkup_id)
             if large_checkup is None:
                 raise LargeCheckupNotFoundError()
@@ -130,7 +131,7 @@ class CheckupItemService:
         - 이미 있는 코드: MiddleCheckupCodeDuplicatedError (409)
         """
         try:
-            async with in_transaction():
+            async with in_transaction(DEFAULT_CONNECTION):
                 await self._ensure_large_checkup(request.large_checkup_id)
                 if await self.repository.exists_middle_checkup_code(request.code):
                     raise MiddleCheckupCodeDuplicatedError()
@@ -173,7 +174,7 @@ class CheckupItemService:
         - 없는 중분류: MiddleCheckupNotFoundError (404)
         - 옮길 대분류가 없음: LargeCheckupNotFoundError (404)
         """
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             middle_checkup = await self.repository.get_middle_checkup(middle_checkup_id)
             if middle_checkup is None:
                 raise MiddleCheckupNotFoundError()

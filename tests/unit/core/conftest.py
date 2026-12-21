@@ -32,6 +32,9 @@ _BASE_ENV = {
     "AI_USER_KEY_SECRET": "unit-test-only-user-key-secret-" + "0" * 40,  # pragma: allowlist secret
     "AI_CALLBACK_API_KEY": "unit-test-only-ai-callback-key-" + "0" * 40,  # pragma: allowlist secret
     "INNERPINK_PREVIEW_JWT_PRIVATE_KEY": TEST_PREVIEW_PRIVATE_KEY,
+    # 개발·운영으로 앱을 만들 때 필수 값. 연결하지 않는다
+    "MSGHUB_DATABASE_URL": "mysql://unit:unit@127.0.0.1:2/msg_hub",  # pragma: allowlist secret
+    "ADOC_WEB_URL": "https://checkup.invalid",
 }
 
 

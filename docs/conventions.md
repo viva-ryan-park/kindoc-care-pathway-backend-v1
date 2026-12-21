@@ -294,7 +294,7 @@ class OrderService:
         self.coupon_service = coupon_service
 
     async def create_order(self, request: OrderCreateRequest) -> OrderResponse:
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             order = await self.repository.create_order(...)
             await self.coupon_service.use_coupon(request.coupon_id, order_id=order.id)
         return OrderResponse.model_validate(order)
@@ -660,8 +660,10 @@ service:
   생성된 파일은 손으로 고치지 않는다. 데이터 변환이 필요하면 `RunPython`/`RunSQL` 마이그레이션을 따로 만든다.
   있는 테이블에 외래키 칸을 추가하면 외래키 제약도 `RunSQL` 마이그레이션으로 따로 건다 (ADR 0003).
   이유: Tortoise 의 MySQL `AddField` 는 칸만 만들고 제약을 오류 없이 빠뜨린다.
-- [트랜잭션](guide/glossary.md#transaction)은 service 에서 `in_transaction()` 으로 연다. repository 는 트랜잭션을 열지 않는다.
+- [트랜잭션](guide/glossary.md#transaction)은 service 에서 `in_transaction(DEFAULT_CONNECTION)` 으로 연다. repository 는 트랜잭션을 열지 않는다.
   이유: "주문 생성 + 쿠폰 사용"처럼 무엇을 한 묶음으로 할지는 업무 규칙이다. repository 는 그 묶음을 모른다.
+- 트랜잭션에는 우리 DB 연결 이름 `DEFAULT_CONNECTION`(`app/db/config.py`)을 준다.
+  이유: 메시지허브(msg_hub) 연결이 함께 있어, 이름 없이 열면 Tortoise 가 어느 DB 인지 몰라 실패한다 (기존 adoc-backend 도 이름을 준다).
 
 ### 9.1 시간
 

@@ -10,6 +10,7 @@ from tortoise.transactions import in_transaction
 
 from app.checkup_results.repository import CheckupResultRepository
 from app.checkup_results.schemas import CheckupResultDispatchCreateData
+from app.db.config import DEFAULT_CONNECTION
 from app.db.models import (
     Account,
     CheckupCenter,
@@ -300,7 +301,7 @@ async def _find_duplicate(checkup_result: CheckupResult, **changes: Any) -> int 
 async def test_get_dispatch_for_update_returns_dispatch_of_result() -> None:
     dispatch = await create_checkup_result_dispatch()
 
-    async with in_transaction():
+    async with in_transaction(DEFAULT_CONNECTION):
         found = await CheckupResultRepository().get_dispatch_for_update(dispatch.checkup_result_id)
 
     assert found.id == dispatch.id

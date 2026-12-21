@@ -9,6 +9,7 @@ from app.access_logs.service import AccessLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
 from app.core.responses import PageData
+from app.db.config import DEFAULT_CONNECTION
 from app.db.models import Account, CheckupResultDispatch, CheckupResultDispatchStateLog
 from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
@@ -133,7 +134,7 @@ class FollowUpReportService:
         - 종합소견 확정 전: FollowUpSendNotAvailableError (409, details 에 번호)
         """
         checkup_result_ids = list(dict.fromkeys(request.checkup_result_ids))
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             dispatches = await self.repository.find_dispatches_for_update(checkup_result_ids)
             found = {dispatch.checkup_result_id for dispatch in dispatches}
             if missing := [id_ for id_ in checkup_result_ids if id_ not in found]:
@@ -169,7 +170,7 @@ class FollowUpReportService:
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
         - 발송예약이 아님: FollowUpSendNotReservedError (409)
         """
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             dispatches = await self.repository.find_dispatches_for_update([checkup_result_id])
             dispatch, _ = await self._check_access(dispatches[0] if dispatches else None, account)
             if dispatch.send_state != SendState.WAIT:

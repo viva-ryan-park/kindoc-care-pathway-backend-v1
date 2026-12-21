@@ -62,7 +62,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     테이블은 만들지 않는다 (generate_schemas 금지). 스키마 변경은 마이그레이션으로만 한다.
     """
-    config = build_tortoise_config(get_settings().database_url)
+    settings = get_settings()
+    config = build_tortoise_config(settings.database_url, settings.msghub_url)
     async with RegisterTortoise(app, config=config):
         yield
 

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from tortoise.transactions import in_transaction
 
 from app.ai_summaries.repository import AiSummaryRepository, EvaluationRowData
+from app.db.config import DEFAULT_CONNECTION
 from app.db.models import (
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
@@ -96,7 +97,7 @@ async def test_find_dispatch_by_result_key_for_update_finds_by_key() -> None:
     checkup_result = await dispatch.checkup_result
     repository = AiSummaryRepository()
 
-    async with in_transaction():
+    async with in_transaction(DEFAULT_CONNECTION):
         found = await repository.find_dispatch_by_result_key_for_update(checkup_result.result_key)
         missing = await repository.find_dispatch_by_result_key_for_update("no-such-key")
 

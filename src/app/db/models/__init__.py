@@ -25,6 +25,7 @@ from app.db.models.checkup_results import (
     CheckupResultSummary,
 )
 from app.db.models.login_locks import LoginFailure, LoginLock
+from app.db.models.notifications import Notification
 
 __all__ = [
     "AccessLog",
@@ -45,6 +46,7 @@ __all__ = [
     "LoginFailure",
     "LoginLock",
     "MiddleCheckup",
+    "Notification",
     "PasswordHistory",
     "SmallCheckup",
     "SmallCheckupCriteria",

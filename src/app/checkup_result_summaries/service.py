@@ -15,6 +15,7 @@ from app.checkup_result_summaries.schemas import (
     SummaryConfirmRequest,
     SummaryStateResponse,
 )
+from app.db.config import DEFAULT_CONNECTION
 from app.db.models import CheckupResultDispatch
 from app.enums.checkup_results import SummaryState
 
@@ -39,7 +40,7 @@ class CheckupResultSummaryService:
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
         - 발송 상태가 있음: SummaryConfirmSentError (409)
         """
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             dispatch = await self._find_dispatch(checkup_result_id, account)
             if dispatch.send_state is not None:
                 raise SummaryConfirmSentError(details=[{"checkupResultId": checkup_result_id}])
@@ -64,7 +65,7 @@ class CheckupResultSummaryService:
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
         - 종합소견 확정 상태가 아님: SummaryNotConfirmedError (409)
         """
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             dispatch = await self._find_dispatch(checkup_result_id, account)
             if dispatch.summary_state != SummaryState.SUMMARY_CONFIRM:
                 raise SummaryNotConfirmedError(details=[{"checkupResultId": checkup_result_id}])

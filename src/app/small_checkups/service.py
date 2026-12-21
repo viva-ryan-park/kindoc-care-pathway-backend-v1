@@ -7,6 +7,7 @@ from app.audit_logs.schemas import AuditActor, AuditEntry, account_actor
 from app.audit_logs.service import AuditLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_items.service import CheckupItemService
+from app.db.config import DEFAULT_CONNECTION
 from app.db.models import SmallCheckup, SmallCheckupCriteria
 from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.small_checkups.exceptions import (
@@ -94,7 +95,7 @@ class SmallCheckupService:
         - 이미 있는 코드: SmallCheckupCodeDuplicatedError (409)
         """
         try:
-            async with in_transaction():
+            async with in_transaction(DEFAULT_CONNECTION):
                 middle_checkup = await self.checkup_item_service.get_middle_checkup(
                     request.middle_checkup_id
                 )
@@ -141,7 +142,7 @@ class SmallCheckupService:
         - 옮길 중분류가 없음: MiddleCheckupNotFoundError (404)
         - 판정 항목의 분류 말고 다른 칸을 바꿈: SmallCheckupEvaluationLockedError (422)
         """
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             small_checkup = await self.repository.get_small_checkup(small_checkup_id)
             if small_checkup is None:
                 raise SmallCheckupNotFoundError()
@@ -189,7 +190,7 @@ class SmallCheckupService:
         - 최소가 최대보다 큼: SmallCheckupCriteriaRangeInvalidError (422)
         """
         values = request.model_dump(by_alias=False)
-        async with in_transaction():
+        async with in_transaction(DEFAULT_CONNECTION):
             small_checkup = await self.repository.get_small_checkup_for_update(small_checkup_id)
             if small_checkup is None:
                 raise SmallCheckupNotFoundError()
