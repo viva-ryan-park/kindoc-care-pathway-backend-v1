@@ -69,6 +69,11 @@ class AuditAction(StrEnum):
     CHECKUP_RESULT_CREATED = "CHECKUP_RESULT_CREATED"
     # 일괄 등록이 같은 결과를 덮어씀. 남기는 값은 CHECKUP_RESULT_CREATED 와 같다.
     CHECKUP_RESULT_UPDATED = "CHECKUP_RESULT_UPDATED"
+    # 대상은 메모(CHECKUP_RESULT_MEMO). 메모 글은 건강정보가 들어갈 수 있어 남기지 않는다.
+    # after_value 에 검진 결과 번호·작성 구분.
+    CHECKUP_RESULT_MEMO_CREATED = "CHECKUP_RESULT_MEMO_CREATED"
+    # before_value 에 검진 결과 번호·작성 구분. 메모 행은 지워지므로 이 기록만 남는다.
+    CHECKUP_RESULT_MEMO_DELETED = "CHECKUP_RESULT_MEMO_DELETED"
 
 
 class AuditTargetType(StrEnum):
@@ -81,6 +86,7 @@ class AuditTargetType(StrEnum):
     MIDDLE_CHECKUP = "MIDDLE_CHECKUP"
     SMALL_CHECKUP = "SMALL_CHECKUP"
     CHECKUP_RESULT = "CHECKUP_RESULT"
+    CHECKUP_RESULT_MEMO = "CHECKUP_RESULT_MEMO"
 
 
 class AuditReason(StrEnum):

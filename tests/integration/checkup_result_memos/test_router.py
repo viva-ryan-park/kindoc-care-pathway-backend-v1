@@ -3,9 +3,12 @@
 from typing import Any
 
 from httpx import AsyncClient
+from pytest_mock import MockerFixture
 
-from app.db.models import AccessLog, Account, CheckupResultDispatch, CheckupResultMemo
+from app.audit_logs.service import AuditLogService
+from app.db.models import AccessLog, Account, AuditLog, CheckupResultDispatch, CheckupResultMemo
 from app.enums.accounts import AccountRole
+from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.enums.checkup_results import MemoWriterType
 from app.lib.timezones import to_kst
 from tests.factories.accounts import PASSWORD, create_account
@@ -232,3 +235,77 @@ async def test_memos_no_token_returns_401(client: AsyncClient) -> None:
     deleted = await client.delete("/api/v1/checkup-results/1/memos/1")
 
     assert (listed.status_code, created.status_code, deleted.status_code) == (401, 401, 401)
+
+
+async def test_create_memo_records_audit_log_without_memo_text(client: AsyncClient) -> None:
+    user, dispatch = await _hospital_dispatch()
+
+    response = await client.post(
+        _url(dispatch), headers=await _headers(client, user), json={"memo": "재검 안내함"}
+    )
+
+    assert response.status_code == 200, response.text
+    saved = await CheckupResultMemo.get(dispatch_id=dispatch.id)
+    log = await AuditLog.get(target_type=AuditTargetType.CHECKUP_RESULT_MEMO)
+    assert (log.action, log.target_id, log.actor_account_id, log.center_id) == (
+        AuditAction.CHECKUP_RESULT_MEMO_CREATED,
+        str(saved.id),
+        user.id,
+        user.center_id,
+    )
+    assert log.after_value == {
+        "checkup_result_id": dispatch.checkup_result_id,
+        "writer_type": "HOSPITAL",
+    }
+    assert log.before_value is None
+
+
+async def test_delete_memo_records_audit_log_without_memo_text(client: AsyncClient) -> None:
+    admin = await create_account(account_role=AccountRole.ADMIN)
+    dispatch = await create_checkup_result_dispatch()
+    mine = await create_checkup_result_memo(dispatch=dispatch, account=admin)
+
+    response = await client.delete(_url(dispatch, mine.id), headers=await _headers(client, admin))
+
+    assert response.status_code == 200, response.text
+    log = await AuditLog.get(target_type=AuditTargetType.CHECKUP_RESULT_MEMO)
+    assert (log.action, log.target_id, log.actor_account_id) == (
+        AuditAction.CHECKUP_RESULT_MEMO_DELETED,
+        str(mine.id),
+        admin.id,
+    )
+    assert log.before_value == {
+        "checkup_result_id": dispatch.checkup_result_id,
+        "writer_type": "ADMIN",
+    }
+    assert log.after_value is None
+
+
+async def test_create_memo_audit_failure_saves_no_memo(
+    client: AsyncClient, mocker: MockerFixture
+) -> None:
+    user, dispatch = await _hospital_dispatch()
+    headers = await _headers(client, user)
+    # 감사 기록이 실패하면 메모도 저장하지 않는다 (같은 트랜잭션).
+    mocker.patch.object(AuditLogService, "record", side_effect=RuntimeError("audit failed"))
+
+    response = await client.post(_url(dispatch), headers=headers, json={"memo": "재검 안내함"})
+
+    assert response.status_code == 500
+    assert await CheckupResultMemo.filter(dispatch_id=dispatch.id).count() == 0
+
+
+async def test_delete_memo_audit_failure_keeps_memo(
+    client: AsyncClient, mocker: MockerFixture
+) -> None:
+    admin = await create_account(account_role=AccountRole.ADMIN)
+    dispatch = await create_checkup_result_dispatch()
+    mine = await create_checkup_result_memo(dispatch=dispatch, account=admin)
+    headers = await _headers(client, admin)
+    # 감사 기록이 실패하면 메모도 지우지 않는다 (같은 트랜잭션).
+    mocker.patch.object(AuditLogService, "record", side_effect=RuntimeError("audit failed"))
+
+    response = await client.delete(_url(dispatch, mine.id), headers=headers)
+
+    assert response.status_code == 500
+    assert await CheckupResultMemo.filter(id=mine.id).exists()

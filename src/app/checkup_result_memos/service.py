@@ -1,6 +1,11 @@
-from loguru import logger
+from typing import Any
 
-from app.auth.schemas import CurrentAccount
+from loguru import logger
+from tortoise.transactions import in_transaction
+
+from app.audit_logs.schemas import AuditEntry, account_actor
+from app.audit_logs.service import AuditLogService
+from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
 from app.checkup_result_memos.exceptions import (
     CheckupResultAccessDeniedError,
@@ -18,17 +23,23 @@ from app.checkup_result_memos.schemas import (
     MemoListResponse,
 )
 from app.core.responses import PageData
+from app.db.config import DEFAULT_CONNECTION
 from app.db.models import Account, CheckupResultDispatch, CheckupResultMemo
 from app.enums.accounts import AccountRole
+from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.enums.checkup_results import MemoWriterType
 
 
 class CheckupResultMemoService:
     def __init__(
-        self, repository: CheckupResultMemoRepository, center_service: CheckupCenterService
+        self,
+        repository: CheckupResultMemoRepository,
+        center_service: CheckupCenterService,
+        audit_service: AuditLogService,
     ) -> None:
         self.repository = repository
         self.center_service = center_service
+        self.audit_service = audit_service
 
     async def list_memos(
         self, checkup_result_id: int, query: MemoListQuery, account: CurrentAccount
@@ -48,23 +59,41 @@ class CheckupResultMemoService:
         return await self._list(dispatch.id, writer_type, query)
 
     async def create_memo(
-        self, checkup_result_id: int, request: MemoCreateRequest, account: CurrentAccount
+        self,
+        checkup_result_id: int,
+        request: MemoCreateRequest,
+        account: CurrentAccount,
+        client: ClientInfo,
     ) -> MemoListResponse:
         """메모를 쓴다. 작성 구분은 계정 역할로 정하고, 그 구분의 첫 페이지를 준다 (기존과 같음).
+
+        감사 기록을 같은 트랜잭션에 남긴다. 기록이 실패하면 메모도 저장하지 않는다.
 
         - 없는 결과: CheckupResultNotFoundError (404)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
         """
         dispatch = await self._find_accessible_dispatch(checkup_result_id, account)
         writer_type = _writer_type(account.account_role)
-        await self.repository.create_memo(dispatch.id, account.id, writer_type, request.memo)
+        async with in_transaction(DEFAULT_CONNECTION):
+            memo = await self.repository.create_memo(
+                dispatch.id, account.id, writer_type, request.memo
+            )
+            await self._record(
+                AuditAction.CHECKUP_RESULT_MEMO_CREATED,
+                memo.id,
+                account,
+                client,
+                after_value=_audit_values(checkup_result_id, writer_type),
+            )
         logger.info("memo_created", checkup_result_id=checkup_result_id, account_id=account.id)
         return await self._list(dispatch.id, writer_type, _first_page())
 
     async def delete_memo(
-        self, checkup_result_id: int, memo_id: int, account: CurrentAccount
+        self, checkup_result_id: int, memo_id: int, account: CurrentAccount, client: ClientInfo
     ) -> MemoListResponse:
         """자기가 쓴 메모를 지우고, 자기 작성 구분의 첫 페이지를 준다.
+
+        감사 기록을 같은 트랜잭션에 남긴다. 기록이 실패하면 메모도 지우지 않는다.
 
         - 없는 결과: CheckupResultNotFoundError (404)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
@@ -77,7 +106,15 @@ class CheckupResultMemoService:
             raise MemoNotFoundError(details=[{"memoId": memo_id}])
         if memo.account_id != account.id:
             raise MemoDeleteDeniedError(details=[{"memoId": memo_id}])
-        await self.repository.delete_memo(memo_id)
+        async with in_transaction(DEFAULT_CONNECTION):
+            await self.repository.delete_memo(memo_id)
+            await self._record(
+                AuditAction.CHECKUP_RESULT_MEMO_DELETED,
+                memo_id,
+                account,
+                client,
+                before_value=_audit_values(checkup_result_id, MemoWriterType(memo.writer_type)),
+            )
         logger.info("memo_deleted", checkup_result_id=checkup_result_id, account_id=account.id)
         return await self._list(dispatch.id, _writer_type(account.account_role), _first_page())
 
@@ -90,6 +127,29 @@ class CheckupResultMemoService:
             page_data=PageData(
                 page=page.page, pages=page.pages, size=page.size, total=page.total or 0
             ),
+        )
+
+    async def _record(
+        self,
+        action: AuditAction,
+        memo_id: int,
+        account: CurrentAccount,
+        client: ClientInfo,
+        *,
+        before_value: dict[str, Any] | None = None,
+        after_value: dict[str, Any] | None = None,
+    ) -> None:
+        await self.audit_service.record(
+            AuditEntry(
+                action=action,
+                actor=account_actor(account),
+                target_type=AuditTargetType.CHECKUP_RESULT_MEMO,
+                target_id=str(memo_id),
+                before_value=before_value,
+                after_value=after_value,
+                ip_address=client.ip_address,
+                user_agent=client.user_agent,
+            )
         )
 
     async def _find_accessible_dispatch(
@@ -106,6 +166,11 @@ class CheckupResultMemoService:
         ):
             raise CheckupResultAccessDeniedError()
         return dispatch
+
+
+def _audit_values(checkup_result_id: int, writer_type: MemoWriterType) -> dict[str, Any]:
+    """감사 기록 값. 메모 글은 건강정보가 들어갈 수 있어 넣지 않는다."""
+    return {"checkup_result_id": checkup_result_id, "writer_type": writer_type.value}
 
 
 def _writer_type(account_role: AccountRole) -> MemoWriterType:

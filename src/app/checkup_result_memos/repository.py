@@ -25,8 +25,8 @@ class CheckupResultMemoRepository:
 
     async def create_memo(
         self, dispatch_id: int, account_id: int, writer_type: MemoWriterType, memo: str
-    ) -> None:
-        await CheckupResultMemo.create(
+    ) -> CheckupResultMemo:
+        return await CheckupResultMemo.create(
             dispatch_id=dispatch_id, account_id=account_id, writer_type=writer_type, memo=memo
         )
 

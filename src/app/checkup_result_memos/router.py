@@ -2,8 +2,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, status
 
-from app.auth.dependencies import get_current_account
-from app.auth.schemas import CurrentAccount
+from app.auth.dependencies import get_client_info, get_current_account
+from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_result_memos.dependencies import get_checkup_result_memo_service
 from app.checkup_result_memos.schemas import MemoCreateRequest, MemoListQuery, MemoListResponse
 from app.checkup_result_memos.service import CheckupResultMemoService
@@ -46,6 +46,7 @@ async def create_memo(
     checkup_result_id: _CheckupResultId,
     request: MemoCreateRequest,
     current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
     service: Annotated[CheckupResultMemoService, Depends(get_checkup_result_memo_service)],
 ) -> ApiResponse[MemoListResponse]:
     """메모를 쓴다. 작성 구분은 계정 역할로 정하고(관리자 ADMIN, 병원 담당자 HOSPITAL),
@@ -54,7 +55,7 @@ async def create_memo(
     - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
     - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
     """
-    return ok(await service.create_memo(checkup_result_id, request, current_account))
+    return ok(await service.create_memo(checkup_result_id, request, current_account, client))
 
 
 @router.delete(
@@ -67,6 +68,7 @@ async def delete_memo(
     checkup_result_id: _CheckupResultId,
     memo_id: Annotated[int, Path(alias="memoId", description="메모 번호")],
     current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
     service: Annotated[CheckupResultMemoService, Depends(get_checkup_result_memo_service)],
 ) -> ApiResponse[MemoListResponse]:
     """자기가 쓴 메모를 지우고, 자기 작성 구분의 첫 페이지를 준다.
@@ -76,4 +78,4 @@ async def delete_memo(
     - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
     - 403 MEMO_DELETE_DENIED: 남이 쓴 메모
     """
-    return ok(await service.delete_memo(checkup_result_id, memo_id, current_account))
+    return ok(await service.delete_memo(checkup_result_id, memo_id, current_account, client))
