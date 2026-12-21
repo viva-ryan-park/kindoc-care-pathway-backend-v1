@@ -6,6 +6,7 @@ from app.accounts.router import router as accounts_router
 from app.ai_summaries.router import evaluation_callback_router as ai_evaluation_callback_router
 from app.ai_summaries.router import regeneration_router as ai_summary_regeneration_router
 from app.ai_summaries.router import router as ai_summaries_router
+from app.audit_log_lists.router import access_log_router
 from app.audit_log_lists.router import router as audit_log_lists_router
 from app.auth.router import router as auth_router
 from app.checkup_centers.router import accessible_center_router, center_group_router
@@ -29,6 +30,7 @@ api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(auth_router)
 api_router.include_router(accounts_router)
 api_router.include_router(audit_log_lists_router)
+api_router.include_router(access_log_router)
 # 고정 경로 /checkup-centers/accessible 이 /{centerId} 보다 먼저 맞아야 한다.
 api_router.include_router(accessible_center_router)
 api_router.include_router(checkup_centers_router)

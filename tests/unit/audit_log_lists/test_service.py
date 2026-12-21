@@ -10,11 +10,16 @@ from pytest_mock import MockerFixture
 from app.access_logs.schemas import AccessEntry
 from app.access_logs.service import AccessLogService
 from app.audit_log_lists.repository import AuditLogListRepository
-from app.audit_log_lists.schemas import AuditLogListFilter, AuditLogListQuery
+from app.audit_log_lists.schemas import (
+    AccessLogListFilter,
+    AccessLogListQuery,
+    AuditLogListFilter,
+    AuditLogListQuery,
+)
 from app.audit_log_lists.service import AuditLogListService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
-from app.db.models import AuditLog
+from app.db.models import AccessLog, AuditLog
 from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
@@ -214,3 +219,114 @@ async def test_list_audit_logs_maps_all_fields_and_center_name(
         "requestId": "req-1",
     }
     assert response.page_data.total == 3
+
+
+def _access_log(mocker: MockerFixture, *, id: int, center_id: int | None) -> AccessLog:
+    log: AccessLog = mocker.Mock(
+        spec=AccessLog,
+        id=id,
+        created_at=datetime(2026, 12, 21, 2, tzinfo=UTC),
+        account_id=3,
+        account=mocker.Mock(spec=["name"]),
+        actor_type=AuditActorType.USER,
+        center_id=center_id,
+        action=AccessAction.VIEW,
+        checkup_result_id=9001,
+        detail=None,
+        ip_address="203.0.113.7",
+        user_agent="Chrome/1",
+        request_id="req-2",
+    )
+    log.account.name = "이담당"
+    return log
+
+
+async def test_list_access_logs_builds_filter_and_records_log_view(
+    service: AuditLogListService,
+    repository: AsyncMock,
+    access_log_service: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    repository.find_access_logs_paged.return_value = mocker.Mock(
+        items=[], page=1, pages=0, size=20, total=0
+    )
+    query = AccessLogListQuery.model_validate(
+        {
+            "start_date": date(2026, 12, 1),
+            "end_date": date(2026, 12, 3),
+            "center_id": 7,
+            "account_id": 3,
+            "action": AccessAction.VIEW,
+            "checkup_result_id": 9001,
+        },
+        by_name=True,
+    )
+
+    await service.list_access_logs(query, _ADMIN, _CLIENT)
+
+    repository.find_access_logs_paged.assert_awaited_once_with(
+        AccessLogListFilter(
+            start_at=datetime(2026, 11, 30, 15, tzinfo=UTC),
+            end_at=datetime(2026, 12, 3, 15, tzinfo=UTC),
+            center_id=7,
+            account_id=3,
+            action=AccessAction.VIEW,
+            checkup_result_id=9001,
+        ),
+        query,
+    )
+    access_log_service.record.assert_awaited_once_with(
+        AccessEntry(
+            action=AccessAction.LOG_VIEW,
+            account=_ADMIN,
+            detail={
+                "log": "ACCESS",
+                "page": 1,
+                "size": 20,
+                "startDate": "2026-12-01",
+                "endDate": "2026-12-03",
+                "centerId": 7,
+                "accountId": 3,
+                "action": "VIEW",
+                "checkupResultId": 9001,
+            },
+            ip_address="203.0.113.5",
+            user_agent="Chrome/1",
+        )
+    )
+
+
+async def test_list_access_logs_maps_all_fields_and_names(
+    service: AuditLogListService,
+    repository: AsyncMock,
+    center_service: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    repository.find_access_logs_paged.return_value = mocker.Mock(
+        items=[_access_log(mocker, id=2, center_id=7), _access_log(mocker, id=1, center_id=None)],
+        page=1,
+        pages=1,
+        size=20,
+        total=2,
+    )
+    center_service.find_center_names.return_value = {7: "강남센터"}
+
+    response = await service.list_access_logs(AccessLogListQuery(), _ADMIN, _CLIENT)
+
+    center_service.find_center_names.assert_awaited_once_with([7])
+    assert response.items[1].center_name is None
+    assert response.items[0].model_dump(mode="json", by_alias=True) == {
+        "id": 2,
+        "createdAt": "2026-12-21T11:00:00+09:00",
+        "accountId": 3,
+        "accountName": "이담당",
+        "actorType": "USER",
+        "centerId": 7,
+        "centerName": "강남센터",
+        "action": "VIEW",
+        "checkupResultId": 9001,
+        "detail": None,
+        "ipAddress": "203.0.113.7",
+        "userAgent": "Chrome/1",
+        "requestId": "req-2",
+    }
