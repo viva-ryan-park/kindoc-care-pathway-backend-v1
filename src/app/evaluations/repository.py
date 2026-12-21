@@ -211,6 +211,23 @@ class EvaluationRepository:
             .first()
         )
 
+    async def find_reserved_send_schedules(
+        self, dispatch_ids: list[int]
+    ) -> list[CheckupResultEvaluationSendSchedule]:
+        """진행 상태들의 예약 중인 줄."""
+        if not dispatch_ids:
+            return []
+        return await CheckupResultEvaluationSendSchedule.filter(
+            dispatch_id__in=dispatch_ids, status=EvaluationSendStatus.RESERVED
+        ).order_by("id")
+
+    async def finish_send_schedule(self, schedule_id: int, status: EvaluationSendStatus) -> bool:
+        """예약 중인 줄을 발송 결과로 끝낸다. 그사이 취소·변경된 줄은 건드리지 않는다 (False)."""
+        updated = await CheckupResultEvaluationSendSchedule.filter(
+            id=schedule_id, status=EvaluationSendStatus.RESERVED
+        ).update(status=status, updated_at=datetime.now(UTC))
+        return updated > 0
+
     async def cancel_send_schedules(self, dispatch_id: int, small_checkup_id: int) -> None:
         """검사항목의 예약 중인 줄을 취소로 끝낸다. updated_at 이 곧 취소 시각이다."""
         await CheckupResultEvaluationSendSchedule.filter(

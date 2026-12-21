@@ -1,4 +1,4 @@
-"""메시지허브(LG U+) 클라이언트. msg_hub DB 의 UMS_MSG 에 줄을 넣고 지운다.
+"""메시지허브(LG U+) 클라이언트. msg_hub DB 의 UMS_MSG 에 줄을 넣고 지우며, 발송 결과를 읽는다.
 
 기존 adoc-backend 처럼 DB 에 직접 쓴다 (ums_msg/service.py). 에이전트가 ready 줄을 REQ_DATE 에
 가져가 보낸다. 접속 정보가 없으면(로컬·테스트) 쓰지 않고 건너뛴다 (2026-12-21 결정).
@@ -6,10 +6,15 @@
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from loguru import logger
+
+# 로그 테이블은 달마다 이름이 달라 모델이 없다. Tortoise 가 쓰는 쿼리 빌더로 만든다
+from pypika_tortoise.dialects import MySQLQuery
+from pypika_tortoise.queries import Table
+from pypika_tortoise.terms import Function, Parameter
 from tortoise.exceptions import BaseORMException
 
 from app.integrations.msghub.exceptions import MsgHubRequestError
@@ -19,6 +24,10 @@ from app.integrations.msghub.models import UmsMsg
 PENDING_STATUS = "ready"
 # 기존과 같은 일반 발송
 _TRAFFIC_TYPE = "normal"
+# 결과까지 받은 줄. 에이전트가 이 줄을 월별 로그 테이블로 옮긴다 (U+ 에이전트 매뉴얼)
+COMPLETE_STATUS = "complete"
+# 채널과 상관없는 성공 결과 코드 (U+ 에이전트 매뉴얼)
+SUCCESS_CODE = "10000"
 
 
 @dataclass(frozen=True)
@@ -85,3 +94,52 @@ class MsgHubClient:
             raise MsgHubRequestError("delete_pending") from error
         logger.info("msghub_pending_deleted", client_keys=client_keys, deleted=deleted)
         return deleted
+
+    async def find_results(self, client_keys: list[str], months: list[date]) -> dict[str, str]:
+        """결과까지 받은 줄의 결과 코드(DONE_CODE). 키 → 코드, 결과가 아직 없으면 빠진다.
+
+        에이전트는 결과를 받으면 줄을 complete 로 바꾼 뒤 월별 로그 테이블(UMS_LOG_YYYYMM, 칸은
+        UMS_MSG 와 같음)로 옮긴다. 그래서 UMS_MSG 의 complete 줄과 넘긴 달들의 로그 테이블을
+        함께 본다. 없는 로그 테이블은 건너뛴다. 접속 정보가 없으면 빈 dict.
+        """
+        if not self.enabled or not client_keys:
+            return {}
+        db = UmsMsg._meta.db
+        try:
+            rows = await UmsMsg.filter(
+                client_key__in=client_keys, msg_status=COMPLETE_STATUS
+            ).values_list("client_key", "done_code")
+            results = {str(key): str(code or "") for key, code in rows}
+            names = sorted({f"UMS_LOG_{month:%Y%m}" for month in months})
+            existing = await db.execute_query_dict(_existing_tables_sql(len(names)), names)
+            for name in sorted(row["name"] for row in existing):
+                found = await db.execute_query_dict(
+                    _log_results_sql(name, len(client_keys)), client_keys
+                )
+                results.update({row["client_key"]: row["done_code"] or "" for row in found})
+        except BaseORMException as error:
+            raise MsgHubRequestError("find_results") from error
+        return results
+
+
+def _existing_tables_sql(count: int) -> str:
+    """msg_hub DB 에 있는 표 이름 가운데 넘긴 이름들. 값은 자리 표시(%s)로 넘긴다."""
+    tables = Table("TABLES", schema="information_schema")
+    return (
+        MySQLQuery.from_(tables)
+        .select(tables.TABLE_NAME.as_("name"))
+        .where(Function("DATABASE") == tables.TABLE_SCHEMA)
+        .where(tables.TABLE_NAME.isin([Parameter("%s")] * count))
+        .get_sql()
+    )
+
+
+def _log_results_sql(table_name: str, count: int) -> str:
+    """로그 테이블 하나에서 키들의 결과 코드. 표 이름은 날짜로 만들고 있는 표인지 확인한 것이다."""
+    log = Table(table_name)
+    return (
+        MySQLQuery.from_(log)
+        .select(log.CLIENT_KEY.as_("client_key"), log.DONE_CODE.as_("done_code"))
+        .where(log.CLIENT_KEY.isin([Parameter("%s")] * count))
+        .get_sql()
+    )

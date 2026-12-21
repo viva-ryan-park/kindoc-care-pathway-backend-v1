@@ -1,7 +1,7 @@
 import csv
 import io
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import date, datetime, time, timedelta
 
 from loguru import logger
@@ -63,7 +63,7 @@ from app.evaluations.schemas import (
     EvaluationStateLogChanger,
     EvaluationStateLogItem,
 )
-from app.integrations.msghub.client import MsgHubClient, MsgHubMessage
+from app.integrations.msghub.client import SUCCESS_CODE, MsgHubClient, MsgHubMessage
 from app.integrations.msghub.exceptions import MsgHubRequestError
 from app.lib.timezones import KST, kst_day_range, to_kst
 
@@ -183,6 +183,11 @@ class EvaluationService:
         page = await self.repository.find_dispatches_paged(
             list_filter, query.evaluation_state, query
         )
+        if await self._sync_send_results(page.items):
+            # 유소견 상태가 바뀌면 순서·건수도 바뀐다
+            page = await self.repository.find_dispatches_paged(
+                list_filter, query.evaluation_state, query
+            )
         counts = await self.repository.count_evaluation_states(list_filter)
         dispatch_ids = [dispatch.id for dispatch in page.items]
         evaluations = await self.repository.find_judged_evaluations(dispatch_ids)
@@ -298,6 +303,8 @@ class EvaluationService:
         - 다룰 수 없는 센터: CheckupResultAccessDeniedError (403)
         """
         dispatch = await self._find_accessible_dispatch(checkup_result_id, account)
+        if await self._sync_send_results([dispatch]):
+            dispatch = await self._find_accessible_dispatch(checkup_result_id, account)
         response = await self._detail_response(dispatch.id, dispatch.evaluation_state)
         await self.access_log_service.record(
             AccessEntry(
@@ -554,15 +561,77 @@ class EvaluationService:
         self, dispatch: CheckupResultDispatch, account: CurrentAccount
     ) -> None:
         """예약을 바꾼 뒤 유소견 상태를 다시 정하고 유소견 수정 시각을 채운다."""
+        await self._derive_evaluation_state(dispatch, account.id)
+        await self.repository.mark_evaluation_edited(dispatch.id)
+
+    async def _derive_evaluation_state(
+        self, dispatch: CheckupResultDispatch, account_id: int | None
+    ) -> bool:
+        """예약 줄로 유소견 상태를 다시 정한다. 바뀌면 이력을 남기고 True. 변경자 None 은 시스템."""
         evaluations = await self.repository.find_judged_evaluations([dispatch.id])
         schedules = await self.repository.find_send_schedules([dispatch.id])
         evaluation_state = derive_evaluation_state(
             latest_send_schedules(schedules),
             {evaluation.small_checkup_id for evaluation in evaluations},
         )
-        if evaluation_state != dispatch.evaluation_state:
-            await self.repository.change_evaluation_state(dispatch.id, evaluation_state, account.id)
-        await self.repository.mark_evaluation_edited(dispatch.id)
+        if evaluation_state == dispatch.evaluation_state:
+            return False
+        await self.repository.change_evaluation_state(dispatch.id, evaluation_state, account_id)
+        return True
+
+    async def _sync_send_results(self, dispatches: Sequence[CheckupResultDispatch]) -> bool:
+        """발송 시각이 지난 예약 줄의 메시지허브 결과를 읽어 성공·실패로 끝낸다 (2026-12-21 결정).
+
+        결과 코드 10000 은 성공, 그 밖은 실패다. 결과가 아직 없으면 예약으로 둔다. 바뀐 결과는
+        유소견 상태를 시스템으로 다시 정하고, 유소견 수정 시각은 채우지 않는다 (기존 발송 작업과
+        같음). 메시지허브를 읽지 못하면 남기고 건너뛴다. 무엇이든 바꿨으면 True.
+        """
+        if not self.msghub_client.enabled:
+            return False
+        targets = {
+            dispatch.id: dispatch
+            for dispatch in dispatches
+            if dispatch.is_third_party
+            and dispatch.evaluation_state in SCHEDULABLE_EVALUATION_STATES
+        }
+        now = datetime.now(KST)
+        due = {
+            self._client_key(schedule.id): schedule
+            for schedule in await self.repository.find_reserved_send_schedules(list(targets))
+            if datetime.combine(schedule.send_date, self.send_time, tzinfo=KST) <= now
+        }
+        if not due:
+            return False
+        try:
+            results = await self.msghub_client.find_results(
+                list(due), _log_months(schedule.send_date for schedule in due.values())
+            )
+        except MsgHubRequestError:
+            logger.warning("evaluation_send_result_read_failed", client_keys=list(due))
+            return False
+        finished: set[int] = set()
+        async with in_transaction(DEFAULT_CONNECTION):
+            for client_key, done_code in results.items():
+                schedule = due[client_key]
+                status = (
+                    EvaluationSendStatus.SUCCESS
+                    if done_code == SUCCESS_CODE
+                    else EvaluationSendStatus.FAIL
+                )
+                if await self.repository.finish_send_schedule(schedule.id, status):
+                    finished.add(schedule.dispatch_id)
+            for dispatch_id in finished:
+                locked = await self.repository.find_dispatch_for_update(
+                    targets[dispatch_id].checkup_result_id
+                )
+                if locked is not None and locked.evaluation_state in SCHEDULABLE_EVALUATION_STATES:
+                    await self._derive_evaluation_state(locked, None)
+        logger.info(
+            "evaluation_send_results_synced",
+            client_keys=list(results),
+            dispatch_ids=sorted(finished),
+        )
+        return bool(finished)
 
     async def _detail_response(
         self, dispatch_id: int, evaluation_state: EvaluationState
@@ -829,6 +898,23 @@ def _expand_send_schedule_events(
             )
         )
     return events
+
+
+def _log_months(send_dates: Iterable[date]) -> list[date]:
+    """결과를 찾아볼 로그 테이블의 달. 발송일의 달과 앞뒤 달.
+
+    어느 시각 기준으로 달을 나누는지 매뉴얼에 없어(확인 필요), UTC 로 바뀐 요청 시각이 앞 달로
+    넘어가는 경우와 결과가 다음 달에 오는 경우(알림톡 결과 대기 최대 74시간)를 함께 본다.
+    """
+    months: set[date] = set()
+    for send_date in send_dates:
+        month = send_date.replace(day=1)
+        months |= {
+            (month - timedelta(days=1)).replace(day=1),
+            month,
+            (month + timedelta(days=32)).replace(day=1),
+        }
+    return sorted(months)
 
 
 def build_alimtalk_kv(

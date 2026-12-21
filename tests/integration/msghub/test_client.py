@@ -1,7 +1,7 @@
 """메시지허브 클라이언트 통합 테스트 — 테스트 DB 의 UMS_MSG 에 쓰고 지운다 (실제 msg_hub 아님)."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 from fastapi import FastAPI
@@ -85,3 +85,33 @@ async def test_empty_keys_return_without_query(app: FastAPI) -> None:
         set(),
         0,
     )
+
+
+async def test_find_results_reads_complete_rows_and_existing_log_tables(app: FastAPI) -> None:
+    db = UmsMsg._meta.db
+    await db.execute_script("CREATE TABLE `UMS_LOG_209912` LIKE `UMS_MSG`")
+    try:
+        await _CLIENT.register(_message("evs-test-1"))
+        await _CLIENT.register(_message("evs-test-2"))
+        done, sent = "evs-test-1", "evs-test-2"  # pragma: allowlist secret
+        await UmsMsg.filter(client_key=done).update(msg_status="complete", done_code="10000")
+        await UmsMsg.filter(client_key=sent).update(msg_status="request")
+        await db.execute_script(
+            "INSERT INTO `UMS_LOG_209912` (CLIENT_KEY, TRAFFIC_TYPE, MSG_STATUS, REQ_DATE,"
+            " TEMPLATE_CODE, DONE_CODE) VALUES"
+            " ('evs-test-3', 'normal', 'complete', '2099-12-01', 'EVAL_SEND', '32120')"
+        )
+
+        # 209911 표는 없어 건너뛴다. 결과가 아직 없는 evs-test-2 는 빠진다
+        results = await _CLIENT.find_results(
+            ["evs-test-1", "evs-test-2", "evs-test-3"], [date(2099, 11, 1), date(2099, 12, 1)]
+        )
+    finally:
+        await db.execute_script("DROP TABLE `UMS_LOG_209912`")
+
+    assert results == {"evs-test-1": "10000", "evs-test-3": "32120"}
+
+
+async def test_find_results_disabled_or_empty_returns_empty(app: FastAPI) -> None:
+    assert await MsgHubClient(enabled=False).find_results(["evs-test-1"], [date(2099, 12, 1)]) == {}
+    assert await _CLIENT.find_results([], [date(2099, 12, 1)]) == {}

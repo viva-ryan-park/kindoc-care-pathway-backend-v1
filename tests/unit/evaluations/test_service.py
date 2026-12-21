@@ -43,6 +43,7 @@ from app.evaluations.schemas import (
 )
 from app.evaluations.service import (
     EvaluationService,
+    _log_months,
     derive_evaluation_state,
     summarize_send_schedules,
     write_evaluation_csv,
@@ -461,3 +462,51 @@ async def test_cancel_send_schedule_delete_error_returns_502(
         await service.cancel_send_schedule(10, 1, _HOSPITAL_USER)
 
     repository.cancel_send_schedules.assert_not_awaited()
+
+
+async def test_sync_send_results_msghub_read_error_keeps_reserved(
+    mocker: MockerFixture,
+    service: EvaluationService,
+    repository: AsyncMock,
+    msghub_client: AsyncMock,
+) -> None:
+    # 메시지허브를 읽지 못하면 예약을 그대로 두고 목록·상세는 그대로 보여 준다
+    dispatch = mocker.Mock(
+        spec=CheckupResultDispatch,
+        id=1,
+        is_third_party=True,
+        evaluation_state=EvaluationState.SENDING,
+    )
+    repository.find_reserved_send_schedules.return_value = [
+        CheckupResultEvaluationSendSchedule(id=5, dispatch_id=1, send_date=date(2026, 1, 1))
+    ]
+    msghub_client.find_results.side_effect = MsgHubRequestError("find_results")
+
+    changed = await service._sync_send_results([dispatch])
+
+    assert changed is False
+    repository.finish_send_schedule.assert_not_awaited()
+
+
+async def test_sync_send_results_disabled_msghub_skips(
+    mocker: MockerFixture,
+    service: EvaluationService,
+    repository: AsyncMock,
+    msghub_client: AsyncMock,
+) -> None:
+    # 로컬처럼 접속 정보가 없으면 결과를 맞추지 않는다
+    msghub_client.enabled = False
+
+    changed = await service._sync_send_results([mocker.Mock(spec=CheckupResultDispatch, id=1)])
+
+    assert changed is False
+    repository.find_reserved_send_schedules.assert_not_awaited()
+
+
+def test_log_months_includes_previous_and_next_month() -> None:
+    # 결과가 다음 달 로그 테이블로 갈 수 있어 앞뒤 달을 함께 본다 (해 바뀜 포함)
+    assert _log_months([date(2026, 12, 31), date(2026, 12, 1)]) == [
+        date(2026, 11, 1),
+        date(2026, 12, 1),
+        date(2027, 1, 1),
+    ]

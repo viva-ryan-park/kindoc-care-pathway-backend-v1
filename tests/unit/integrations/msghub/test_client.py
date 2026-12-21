@@ -1,6 +1,7 @@
 """메시지허브 클라이언트 — DB 오류를 MsgHubRequestError 로 바꾸는지 (DB 없음)."""
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,6 +14,9 @@ from app.integrations.msghub.exceptions import MsgHubRequestError
 
 class _BrokenUmsMsg:
     """모든 쿼리가 DB 오류를 낸다."""
+
+    # 로그 테이블을 읽기 전에 UMS_MSG 쿼리에서 먼저 실패한다
+    _meta = SimpleNamespace(db=None)
 
     @staticmethod
     async def create(**_: Any) -> None:
@@ -61,3 +65,10 @@ async def test_delete_pending_db_error_raises_request_error() -> None:
         await MsgHubClient(enabled=True).delete_pending(["evs-test-1"])
 
     assert error.value.action == "delete_pending"
+
+
+async def test_find_results_db_error_raises_request_error() -> None:
+    with pytest.raises(MsgHubRequestError) as error:
+        await MsgHubClient(enabled=True).find_results(["evs-test-1"], [])
+
+    assert error.value.action == "find_results"
