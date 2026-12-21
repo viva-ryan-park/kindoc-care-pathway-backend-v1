@@ -8,6 +8,7 @@ from urllib.parse import quote
 import pytest
 from httpx import AsyncClient
 from openpyxl import Workbook, load_workbook
+from pytest_mock import MockerFixture
 
 from app.checkup_result_uploads.service import SHEET_TITLE
 from app.db.models import (
@@ -33,7 +34,7 @@ from app.enums.checkup_results import (
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.factories.checkup_items import create_small_checkup
-from tests.integration.conftest import FakeInnerpink
+from tests.integration.conftest import FakeInnerpink, miss_duplicate_lookup_once
 
 _TEMPLATE_URL = "/api/v1/checkup-results/bulk-template"
 _UPLOAD_URL = "/api/v1/checkup-results/bulk"
@@ -291,6 +292,25 @@ async def test_upload_bulk_existing_result_overwrites_values_and_state(
     ]
     log = await AuditLog.get(action=AuditAction.CHECKUP_RESULT_UPDATED)
     assert log.target_id == str(checkup_result_id)
+
+
+async def test_upload_bulk_lookup_missed_retries_and_overwrites(
+    client: AsyncClient, mocker: MockerFixture
+) -> None:
+    admin = await create_account(account_role=AccountRole.ADMIN)
+    center = await create_checkup_center(code="H00007")
+    await _given_hdl()
+    headers = await _headers(client, admin)
+    checkup_result_id = await _single_create(client, headers, center)
+    miss_duplicate_lookup_once(mocker)
+
+    data = await _upload(client, headers, _xlsx(_row("H00007", 70)))
+
+    # 처음에는 새로 저장하다 고유 제약에 걸리고, 다시 처리할 때 먼저 있던 결과를 덮어쓴다
+    assert data["rows"][0]["status"] == "UPDATED"
+    assert await CheckupResult.all().count() == 1
+    details = await CheckupResultDetail.filter(checkup_result_id=checkup_result_id)
+    assert [detail.value for detail in details] == ["70"]
 
 
 @pytest.mark.parametrize("hospital", ["위염 의심", " 위염 의심 ", None])

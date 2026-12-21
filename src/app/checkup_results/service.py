@@ -4,6 +4,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 
+from tortoise.exceptions import IntegrityError
 from tortoise.transactions import in_transaction
 
 from app.ai_summaries.schemas import AiSummaryRequestData
@@ -83,19 +84,25 @@ class CheckupResultService:
         - 수검자·센터·검진일이 같은 결과가 있음: CheckupResultDuplicatedError (409)
         """
         prepared = await self._prepare(_walk_in_data(request), account)
-        async with in_transaction(DEFAULT_CONNECTION):
-            duplicate_id = await self._find_duplicate_id(prepared)
-            if duplicate_id is not None:
-                raise CheckupResultDuplicatedError(details=[{"checkupResultId": duplicate_id}])
-            checkup_result_id, _ = await self._create(prepared, account)
-            await self._record(
-                AuditAction.CHECKUP_RESULT_CREATED,
-                checkup_result_id,
-                prepared,
-                _SOURCE_SINGLE,
-                account,
-                client,
-            )
+        try:
+            async with in_transaction(DEFAULT_CONNECTION):
+                duplicate_id = await self._find_duplicate_id(prepared)
+                if duplicate_id is not None:
+                    raise CheckupResultDuplicatedError(details=[{"checkupResultId": duplicate_id}])
+                checkup_result_id, _ = await self._create(prepared, account)
+                await self._record(
+                    AuditAction.CHECKUP_RESULT_CREATED,
+                    checkup_result_id,
+                    prepared,
+                    _SOURCE_SINGLE,
+                    account,
+                    client,
+                )
+        except IntegrityError as error:
+            duplicated = await self._duplicated_error(prepared)
+            if duplicated is None:
+                raise
+            raise duplicated from error
         summary_state = await self.ai_summary_service.request_summary(
             AiSummaryRequestData(checkup_result_id=checkup_result_id, is_update=False)
         )
@@ -113,6 +120,16 @@ class CheckupResultService:
         - 소견확정이거나 발송 상태가 있으면: CheckupResultLockedError (409)
         """
         prepared = await self._prepare(data, account)
+        try:
+            return await self._save_bulk_once(prepared, account, client)
+        except IntegrityError:
+            # 같은 결과가 거의 동시에 들어와 고유 제약에 걸렸다. 한 번 더 처리하면
+            # 먼저 저장된 결과를 찾아 덮어쓴다.
+            return await self._save_bulk_once(prepared, account, client)
+
+    async def _save_bulk_once(
+        self, prepared: _PreparedResult, account: CurrentAccount, client: ClientInfo
+    ) -> CheckupResultSaveResult:
         async with in_transaction(DEFAULT_CONNECTION):
             duplicate_id = await self._find_duplicate_id(prepared)
             if duplicate_id is None:
@@ -146,55 +163,74 @@ class CheckupResultService:
         - 발송 상태가 있음: CheckupResultSentError (409)
         - 고친 결과가 다른 결과와 겹침: CheckupResultDuplicatedError (409)
         """
-        async with in_transaction(DEFAULT_CONNECTION):
-            dispatch = await self.repository.find_dispatch_for_update(checkup_result_id)
-            if dispatch is None:
-                raise CheckupResultNotFoundError()
-            checkup_result = dispatch.checkup_result
-            accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
-            if (
-                accessible_center_ids is not None
-                and checkup_result.center_id not in accessible_center_ids
-            ):
-                raise CenterAccessDeniedError()
-            if dispatch.resv_type != ReservationType.WALK_IN:
-                raise CheckupResultNotEditableError()
-            if dispatch.summary_state == SummaryState.SUMMARY_CONFIRM:
-                raise CheckupResultConfirmedError(details=[{"checkupResultId": checkup_result_id}])
-            if dispatch.send_state is not None:
-                raise CheckupResultSentError(details=[{"checkupResultId": checkup_result_id}])
-            prepared = await self._prepare(_walk_in_data(request), account)
-            duplicate_id = await self._find_duplicate_id(prepared, exclude_id=checkup_result_id)
-            if duplicate_id is not None:
-                raise CheckupResultDuplicatedError(details=[{"checkupResultId": duplicate_id}])
-            hospital_summary = await self.repository.find_latest_hospital_summary(dispatch.id)
-            changed_fields = await self._changed_fields(checkup_result, dispatch, prepared)
-            if prepared.hospital_summary != hospital_summary:
-                changed_fields.append("hospital_summary")
-            await self.repository.update_checkup_result(checkup_result_id, _result_data(prepared))
-            await self.repository.delete_checkup_result_details(checkup_result_id)
-            await self.repository.create_checkup_result_details(checkup_result_id, prepared.details)
-            await self.repository.update_walk_in_dispatch(
-                dispatch.id, _dispatch_data(prepared, account)
-            )
-            await self._log_registered(dispatch.id, account)
-            if prepared.hospital_summary != hospital_summary:
-                # 지우면 빈 글 한 줄을 쌓는다 (2026-12-18 결정)
-                await self._create_hospital_summary(
-                    dispatch.id, prepared.hospital_summary or "", account
+        prepared: _PreparedResult | None = None
+        try:
+            async with in_transaction(DEFAULT_CONNECTION):
+                dispatch = await self.repository.find_dispatch_for_update(checkup_result_id)
+                if dispatch is None:
+                    raise CheckupResultNotFoundError()
+                checkup_result = dispatch.checkup_result
+                accessible_center_ids = await self.center_service.find_accessible_center_ids(
+                    account
                 )
-            # 건강정보는 남기지 않는다. 바뀐 칸 이름만 남긴다 (2026-12-17 결정).
-            await self.audit_service.record(
-                AuditEntry(
-                    action=AuditAction.CHECKUP_RESULT_UPDATED,
-                    actor=account_actor(account),
-                    target_type=AuditTargetType.CHECKUP_RESULT,
-                    target_id=str(checkup_result_id),
-                    after_value={"changed_fields": changed_fields, "source": _SOURCE_EDIT},
-                    ip_address=client.ip_address,
-                    user_agent=client.user_agent,
+                if (
+                    accessible_center_ids is not None
+                    and checkup_result.center_id not in accessible_center_ids
+                ):
+                    raise CenterAccessDeniedError()
+                if dispatch.resv_type != ReservationType.WALK_IN:
+                    raise CheckupResultNotEditableError()
+                if dispatch.summary_state == SummaryState.SUMMARY_CONFIRM:
+                    raise CheckupResultConfirmedError(
+                        details=[{"checkupResultId": checkup_result_id}]
+                    )
+                if dispatch.send_state is not None:
+                    raise CheckupResultSentError(details=[{"checkupResultId": checkup_result_id}])
+                prepared = await self._prepare(_walk_in_data(request), account)
+                duplicate_id = await self._find_duplicate_id(prepared, exclude_id=checkup_result_id)
+                if duplicate_id is not None:
+                    raise CheckupResultDuplicatedError(details=[{"checkupResultId": duplicate_id}])
+                hospital_summary = await self.repository.find_latest_hospital_summary(dispatch.id)
+                changed_fields = await self._changed_fields(checkup_result, dispatch, prepared)
+                if prepared.hospital_summary != hospital_summary:
+                    changed_fields.append("hospital_summary")
+                await self.repository.update_checkup_result(
+                    checkup_result_id, _result_data(prepared)
                 )
+                await self.repository.delete_checkup_result_details(checkup_result_id)
+                await self.repository.create_checkup_result_details(
+                    checkup_result_id, prepared.details
+                )
+                await self.repository.update_walk_in_dispatch(
+                    dispatch.id, _dispatch_data(prepared, account)
+                )
+                await self._log_registered(dispatch.id, account)
+                if prepared.hospital_summary != hospital_summary:
+                    # 지우면 빈 글 한 줄을 쌓는다 (2026-12-18 결정)
+                    await self._create_hospital_summary(
+                        dispatch.id, prepared.hospital_summary or "", account
+                    )
+                # 건강정보는 남기지 않는다. 바뀐 칸 이름만 남긴다 (2026-12-17 결정).
+                await self.audit_service.record(
+                    AuditEntry(
+                        action=AuditAction.CHECKUP_RESULT_UPDATED,
+                        actor=account_actor(account),
+                        target_type=AuditTargetType.CHECKUP_RESULT,
+                        target_id=str(checkup_result_id),
+                        after_value={"changed_fields": changed_fields, "source": _SOURCE_EDIT},
+                        ip_address=client.ip_address,
+                        user_agent=client.user_agent,
+                    )
+                )
+        except IntegrityError as error:
+            duplicated = (
+                None
+                if prepared is None
+                else await self._duplicated_error(prepared, exclude_id=checkup_result_id)
             )
+            if duplicated is None:
+                raise
+            raise duplicated from error
         summary_state = await self.ai_summary_service.request_summary(
             AiSummaryRequestData(checkup_result_id=checkup_result_id, is_update=True)
         )
@@ -245,6 +281,19 @@ class CheckupResultService:
             details=details,
             hospital_summary=data.hospital_summary,
         )
+
+    async def _duplicated_error(
+        self, prepared: _PreparedResult, exclude_id: int | None = None
+    ) -> CheckupResultDuplicatedError | None:
+        """고유 제약에 걸린 뒤의 409 오류. 트랜잭션이 끝난 뒤 같은 결과를 다시 찾아 번호를 싣는다.
+
+        같은 결과가 거의 동시에 등록되면 둘 다 조회를 통과하고 판단 값 고유 제약에서 걸린다.
+        같은 결과가 없으면(다른 제약) None 이고, 부른 쪽이 원래 오류를 올린다.
+        """
+        duplicate_id = await self._find_duplicate_id(prepared, exclude_id=exclude_id)
+        if duplicate_id is None:
+            return None
+        return CheckupResultDuplicatedError(details=[{"checkupResultId": duplicate_id}])
 
     async def _find_duplicate_id(
         self, prepared: _PreparedResult, exclude_id: int | None = None

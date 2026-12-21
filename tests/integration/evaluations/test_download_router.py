@@ -68,6 +68,7 @@ async def _given_result(
 ) -> CheckupResultDispatch:
     checkup_result = await CheckupResult.create(
         result_key=str(uuid4()),
+        identity_key=uuid4().hex,
         target_name=name,
         target_gender=1,
         target_birthday=date(1980, 1, 2),

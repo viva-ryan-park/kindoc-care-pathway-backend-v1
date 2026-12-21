@@ -1,10 +1,12 @@
 """검진 결과 API 통합 테스트 — HTTP 요청부터 DB 까지."""
 
+import asyncio
 from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
 from httpx import AsyncClient
+from pytest_mock import MockerFixture
 
 from app.checkup_results.service import build_identity_key
 from app.db.models import (
@@ -33,7 +35,7 @@ from tests.conftest import TEST_AI_CALLBACK_API_KEY
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.factories.checkup_items import create_small_checkup, create_small_checkup_criteria
-from tests.integration.conftest import FakeInnerpink
+from tests.integration.conftest import FakeInnerpink, miss_duplicate_lookup_once
 
 _URL = "/api/v1/checkup-results"
 
@@ -193,6 +195,48 @@ async def test_create_checkup_result_same_target_twice_returns_409_with_id(
     assert response.json()["error"]["code"] == "CHECKUP_RESULT_DUPLICATED"
     assert response.json()["error"]["details"] == [{"checkupResultId": first.json()["data"]["id"]}]
     assert await CheckupResult.all().count() == 1
+
+
+async def test_create_checkup_result_concurrent_same_target_saves_one(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    center = await create_checkup_center()
+    await _given_hdl()
+
+    responses = await asyncio.gather(
+        client.post(_URL, json=_body(center.code), headers=headers),
+        client.post(_URL, json=_body(center.code), headers=headers),
+    )
+
+    assert sorted(response.status_code for response in responses) == [201, 409]
+    created = next(response for response in responses if response.status_code == 201)
+    duplicated = next(response for response in responses if response.status_code == 409)
+    assert duplicated.json()["error"]["code"] == "CHECKUP_RESULT_DUPLICATED"
+    assert duplicated.json()["error"]["details"] == [
+        {"checkupResultId": created.json()["data"]["id"]}
+    ]
+    assert await CheckupResult.all().count() == 1
+
+
+async def test_create_checkup_result_lookup_missed_returns_409_by_unique_key(
+    client: AsyncClient, mocker: MockerFixture
+) -> None:
+    headers = await _admin_headers(client)
+    center = await create_checkup_center()
+    await _given_hdl()
+    first = await client.post(_URL, json=_body(center.code), headers=headers)
+    miss_duplicate_lookup_once(mocker)
+
+    response = await client.post(_URL, json=_body(center.code), headers=headers)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "CHECKUP_RESULT_DUPLICATED"
+    assert response.json()["error"]["details"] == [{"checkupResultId": first.json()["data"]["id"]}]
+    # 실패한 등록은 결과·진행 상태·감사 기록을 모두 되돌린다
+    assert await CheckupResult.all().count() == 1
+    assert await CheckupResultDispatch.all().count() == 1
+    assert await AuditLog.filter(action=AuditAction.CHECKUP_RESULT_CREATED).count() == 1
 
 
 async def test_create_checkup_result_other_phone_saves_second(client: AsyncClient) -> None:

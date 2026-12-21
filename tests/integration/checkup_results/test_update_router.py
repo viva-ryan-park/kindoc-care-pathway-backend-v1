@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
+from pytest_mock import MockerFixture
 
 from app.checkup_results.service import build_identity_key
 from app.db.models import (
@@ -33,7 +34,7 @@ from app.enums.checkup_results import (
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.factories.checkup_items import create_small_checkup, create_small_checkup_criteria
-from tests.integration.conftest import FakeInnerpink
+from tests.integration.conftest import FakeInnerpink, miss_duplicate_lookup_once
 
 _URL = "/api/v1/checkup-results"
 
@@ -493,6 +494,25 @@ async def test_update_checkup_result_same_as_other_result_returns_409_with_id(
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "CHECKUP_RESULT_DUPLICATED"
     assert response.json()["error"]["details"] == [{"checkupResultId": other_id}]
+
+
+async def test_update_checkup_result_lookup_missed_returns_409_by_unique_key(
+    client: AsyncClient, mocker: MockerFixture
+) -> None:
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    other_id = await _registered(client, headers)
+    checkup_result_id = await _registered(client, headers, targetName="김철수")
+    miss_duplicate_lookup_once(mocker)
+
+    response = await client.put(f"{_URL}/{checkup_result_id}", json=_body(), headers=headers)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "CHECKUP_RESULT_DUPLICATED"
+    assert response.json()["error"]["details"] == [{"checkupResultId": other_id}]
+    # 고친 내용은 모두 되돌린다
+    assert (await CheckupResult.get(id=checkup_result_id)).target_name == "김철수"
 
 
 async def test_update_checkup_result_hospital_user_out_of_scope_result_returns_403(

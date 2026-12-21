@@ -49,9 +49,10 @@ class CheckupResult(Model, BaseMixin):
     )
     # 같은 결과인지 가르는 값 (2026-12-21 결정). 연락처가 진행 상태 테이블에 있어
     # 여러 칸에 고유 제약을 걸 수 없으므로, 판단에 쓰는 값을 한 칸에 모은다.
+    # 고유 제약으로 동시에 온 같은 결과 등록을 막는다. 먼저 조회만 하면 둘 다 통과할 수 있다.
     identity_key = fields.CharField(
         max_length=64,
-        null=True,
+        unique=True,
         description="같은 결과 판단 값. 이름·성별·생년월일·연락처·센터·검진일의 SHA-256",
     )
 

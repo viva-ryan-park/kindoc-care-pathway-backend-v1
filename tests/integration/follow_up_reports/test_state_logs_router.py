@@ -39,6 +39,7 @@ async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
 async def _given_result(center: CheckupCenter) -> tuple[CheckupResult, CheckupResultDispatch]:
     checkup_result = await CheckupResult.create(
         result_key=str(uuid4()),
+        identity_key=uuid4().hex,
         target_name="홍길동",
         target_gender=1,
         target_birthday=date(1980, 1, 2),

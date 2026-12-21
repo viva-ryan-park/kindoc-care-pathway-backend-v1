@@ -6,8 +6,10 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
+from pytest_mock import MockerFixture
 from tortoise.contrib.test import truncate_all_models
 
+from app.checkup_results.repository import CheckupResultRepository
 from app.integrations.innerpink.client import InnerpinkClient
 from app.integrations.innerpink.dependencies import get_innerpink_client
 
@@ -62,3 +64,19 @@ def innerpink(app: FastAPI) -> Iterator[FakeInnerpink]:
     )
     yield fake
     app.dependency_overrides.pop(get_innerpink_client, None)
+
+
+def miss_duplicate_lookup_once(mocker: MockerFixture) -> None:
+    """같은 결과 조회가 처음 한 번만 못 찾게 한다.
+
+    거의 동시에 온 두 등록이 모두 조회를 통과한 상황을 만들어, 고유 제약에서 걸리는 길을 본다.
+    """
+    lookup = CheckupResultRepository.find_duplicate_checkup_result_id
+    calls = 0
+
+    async def missed_once(self: CheckupResultRepository, **kwargs: Any) -> int | None:
+        nonlocal calls
+        calls += 1
+        return None if calls == 1 else await lookup(self, **kwargs)
+
+    mocker.patch.object(CheckupResultRepository, "find_duplicate_checkup_result_id", missed_once)
