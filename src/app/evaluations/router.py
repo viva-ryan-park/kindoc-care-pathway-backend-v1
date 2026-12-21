@@ -1,6 +1,7 @@
 from typing import Annotated
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Path, Query, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 
 from app.auth.dependencies import get_client_info, get_current_account
 from app.auth.schemas import ClientInfo, CurrentAccount
@@ -9,6 +10,7 @@ from app.evaluations.dependencies import get_evaluation_service
 from app.evaluations.schemas import (
     EvaluationConfirmRequest,
     EvaluationDetailResponse,
+    EvaluationFilterQuery,
     EvaluationListQuery,
     EvaluationListResponse,
     EvaluationSendScheduleLogItem,
@@ -198,3 +200,36 @@ async def list_evaluation_send_schedule_logs(
     - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
     """
     return ok(await service.list_send_schedule_logs(checkup_result_id, current_account))
+
+
+@router.get(
+    "/download",
+    response_class=Response,
+    status_code=status.HTTP_200_OK,
+    summary="유소견 현황 CSV 내려받기",
+    responses={200: {"content": {"text/csv": {}}, "description": "유소견현황_날짜.csv"}},
+)
+async def download_evaluations(
+    query: Annotated[EvaluationFilterQuery, Query()],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[EvaluationService, Depends(get_evaluation_service)],
+) -> Response:
+    """목록과 같은 조건의 유소견 현황을 CSV 파일로 바로 준다. 메일·파일 저장소는 쓰지 않는다.
+
+    유소견 상태를 고르지 않으면 분류 성공·검토 확정·발송 중·모두 발송을 넣는다.
+    고르면 그 상태만 넣는다.
+    칸은 기본 칸, 판정 그룹마다 한 칸, 기타다. 결과가 없으면 칸 제목만 있는 파일이다.
+    병원 담당자는 접근 범위 안의 운영 센터만 받는다. 내려받을 때마다 열람 기록(DOWNLOAD)을 남긴다.
+
+    - 400 VALIDATION_ERROR: 시작일이 종료일보다 늦음, 모르는 조건
+    """
+    csv_file = await service.download_evaluations(query, current_account, client)
+    return Response(
+        content=csv_file.content,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            # 한글 파일 이름은 RFC 5987 형식으로 보낸다
+            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(csv_file.file_name)
+        },
+    )

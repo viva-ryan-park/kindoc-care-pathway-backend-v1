@@ -8,3 +8,5 @@ class AccessAction(StrEnum):
     SEARCH = "SEARCH"
     # 검진 결과 상세를 열었다. checkup_result_id 에 본 결과.
     VIEW = "VIEW"
+    # 목록을 파일로 내려받았다. detail 에 검색 조건과 줄 수.
+    DOWNLOAD = "DOWNLOAD"

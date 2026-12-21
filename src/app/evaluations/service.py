@@ -1,3 +1,5 @@
+import csv
+import io
 from collections import Counter
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta
@@ -20,10 +22,12 @@ from app.db.models import (
 from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
 from app.enums.checkup_results import (
+    CheckupType,
     EvaluationLevel,
     EvaluationSendAction,
     EvaluationSendStatus,
     EvaluationState,
+    ReservationType,
 )
 from app.evaluations.exceptions import (
     CheckupResultAccessDeniedError,
@@ -38,8 +42,10 @@ from app.evaluations.exceptions import (
 from app.evaluations.repository import EvaluationRepository
 from app.evaluations.schemas import (
     EvaluationConfirmRequest,
+    EvaluationCsv,
     EvaluationDetailItem,
     EvaluationDetailResponse,
+    EvaluationFilterQuery,
     EvaluationItemSendInfo,
     EvaluationListEvaluation,
     EvaluationListFilter,
@@ -74,6 +80,61 @@ SCHEDULABLE_EVALUATION_STATES = frozenset(
     {EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT}
 )
 
+# 상태를 고르지 않고 내려받을 때 넣는 상태 (2026-12-21 결정)
+DOWNLOAD_EVALUATION_STATES = (
+    EvaluationState.AI_SUCCESS,
+    EvaluationState.AI_CONFIRM,
+    EvaluationState.SENDING,
+    EvaluationState.ALL_SENT,
+)
+# 판정 그룹이 없는 소분류를 모으는 칸
+_OTHER_GROUP = "기타"
+# 판정을 한 번에 읽을 진행 상태 수
+_DOWNLOAD_CHUNK_SIZE = 1000
+# CSV 기본 칸 (기존과 같은 이름·순서)
+CSV_BASE_COLUMNS = (
+    "예약방식",
+    "검진타입",
+    "병원명",
+    "이름",
+    "생년월일",
+    "성별",
+    "연락처",
+    "검진완료일",
+    "정보제공동의",
+    "상태",
+)
+# 기존 CSV 값과 같은 이름. 예약방식은 화면 용어(현장 → 병원)다.
+_RESERVATION_TYPE_LABELS = {
+    ReservationType.ADOC: "착한의사",
+    ReservationType.WALK_IN: "병원",
+    ReservationType.PLATFORM: "기업",
+}
+_CHECKUP_TYPE_LABELS = {
+    CheckupType.TOTAL: "종합",
+    CheckupType.NATIONAL: "국가",
+    CheckupType.RECRUIT: "채용",
+    CheckupType.SPECIAL: "특수",
+    CheckupType.ADDITIONAL: "추가",
+    CheckupType.OPHTHALMOLOGY: "안과",
+}
+_GENDER_LABELS = {1: "남성", 2: "여성"}
+_LEVEL_LABELS = {
+    EvaluationLevel.LOW: "정상",
+    EvaluationLevel.MEDIUM: "경계",
+    EvaluationLevel.HIGH: "질환의심",
+}
+# 화면의 유소견 상태 이름 (2026-12-21 결정, 기존 CSV 는 1~5만 있고 이름이 달랐다)
+_STATE_LABELS = {
+    EvaluationState.REGISTERED: "등록완료",
+    EvaluationState.AI_PROCESSING: "소견분류중",
+    EvaluationState.AI_SUCCESS: "소견분류",
+    EvaluationState.AI_FAILURE: "분류실패",
+    EvaluationState.AI_CONFIRM: "소견확정",
+    EvaluationState.SENDING: "발송관리중",
+    EvaluationState.ALL_SENT: "발송완료",
+}
+
 
 class EvaluationService:
     """유소견 현황."""
@@ -100,17 +161,7 @@ class EvaluationService:
         병원 담당자는 접근 범위 안의 운영 센터만 본다. 기간을 주지 않으면 종료일은 오늘(KST),
         시작일은 종료일 90일 전이다. 조회할 때마다 열람 기록에 SEARCH 와 검색 조건을 남긴다.
         """
-        end_date = query.end_date or datetime.now(KST).date()
-        start_date = query.start_date or end_date - timedelta(days=_DEFAULT_LIST_DAYS)
-        list_filter = EvaluationListFilter(
-            date_type=query.date_type,
-            start_at=kst_day_range(start_date)[0],
-            end_at=kst_day_range(end_date)[1],
-            search=query.search,
-            center_codes=query.center_codes,
-            small_checkup_codes=query.small_checkup_codes,
-            center_ids=await self.center_service.find_accessible_center_ids(account),
-        )
+        list_filter, start_date, end_date = await self._build_filter(query, account)
         page = await self.repository.find_dispatches_paged(
             list_filter, query.evaluation_state, query
         )
@@ -151,6 +202,71 @@ class EvaluationService:
             ),
             evaluation_state_counts={state: counts.get(state, 0) for state in EvaluationState},
         )
+
+    async def download_evaluations(
+        self, query: EvaluationFilterQuery, account: CurrentAccount, client: ClientInfo
+    ) -> EvaluationCsv:
+        """유소견 현황을 CSV 로 만든다. 조건·순서·범위는 목록과 같다.
+
+        유소견 상태를 고르지 않으면 분류 성공·검토 확정·발송 중·모두 발송을 넣고,
+        고르면 그 상태만 넣는다 (2026-12-21 결정, 기존은 분류 성공만).
+        칸은 기존과 같다: 기본 칸, 판정 그룹마다 한 칸, 기타. 결과가 없으면 칸 제목만 있다.
+        상태 이름은 화면과 같다 (2026-12-21 결정). 내려받을 때마다 열람 기록에 DOWNLOAD 를 남긴다.
+        """
+        list_filter, start_date, end_date = await self._build_filter(query, account)
+        states = (
+            [query.evaluation_state] if query.evaluation_state else list(DOWNLOAD_EVALUATION_STATES)
+        )
+        dispatches = await self.repository.find_dispatches_for_download(list_filter, states)
+        groups = await self.repository.find_evaluation_groups()
+        evaluations: list[CheckupResultEvaluation] = []
+        for start in range(0, len(dispatches), _DOWNLOAD_CHUNK_SIZE):
+            chunk = dispatches[start : start + _DOWNLOAD_CHUNK_SIZE]
+            evaluations += await self.repository.find_judged_evaluations([d.id for d in chunk])
+        evaluations_by_dispatch: dict[int, list[CheckupResultEvaluation]] = {}
+        for evaluation in evaluations:
+            evaluations_by_dispatch.setdefault(evaluation.dispatch_id, []).append(evaluation)
+        content = write_evaluation_csv(
+            [
+                _to_csv_row(dispatch, evaluations_by_dispatch.get(dispatch.id, []), groups)
+                for dispatch in dispatches
+            ],
+            [*CSV_BASE_COLUMNS, *groups, _OTHER_GROUP],
+        )
+        await self.access_log_service.record(
+            AccessEntry(
+                action=AccessAction.DOWNLOAD,
+                account=account,
+                detail={
+                    **query.model_copy(
+                        update={"start_date": start_date, "end_date": end_date}
+                    ).model_dump(mode="json", by_alias=True),
+                    "rowCount": len(dispatches),
+                },
+                ip_address=client.ip_address,
+                user_agent=client.user_agent,
+            )
+        )
+        logger.info("evaluations_downloaded", account_id=account.id, row_count=len(dispatches))
+        today = datetime.now(KST).strftime("%Y%m%d")
+        return EvaluationCsv(file_name=f"유소견현황_{today}.csv", content=content)
+
+    async def _build_filter(
+        self, query: EvaluationFilterQuery, account: CurrentAccount
+    ) -> tuple[EvaluationListFilter, date, date]:
+        """검색 조건과 계정 범위로 저장소 조건을 만든다. 기간이 없으면 최근 90일이다."""
+        end_date = query.end_date or datetime.now(KST).date()
+        start_date = query.start_date or end_date - timedelta(days=_DEFAULT_LIST_DAYS)
+        list_filter = EvaluationListFilter(
+            date_type=query.date_type,
+            start_at=kst_day_range(start_date)[0],
+            end_at=kst_day_range(end_date)[1],
+            search=query.search,
+            center_codes=query.center_codes,
+            small_checkup_codes=query.small_checkup_codes,
+            center_ids=await self.center_service.find_accessible_center_ids(account),
+        )
+        return list_filter, start_date, end_date
 
     async def get_evaluations(
         self, checkup_result_id: int, account: CurrentAccount, client: ClientInfo
@@ -604,3 +720,47 @@ def _expand_send_schedule_events(
             )
         )
     return events
+
+
+def write_evaluation_csv(rows: list[dict[str, str]], columns: list[str]) -> bytes:
+    """칸 제목과 줄을 CSV 로 쓴다. 엑셀이 한글을 읽도록 BOM 이 붙은 UTF-8 이다 (기존과 같음)."""
+    buffer = io.StringIO(newline="")
+    writer = csv.DictWriter(buffer, fieldnames=list(dict.fromkeys(columns)), restval="")
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue().encode("utf-8-sig")
+
+
+def _to_csv_row(
+    dispatch: CheckupResultDispatch,
+    evaluations: list[CheckupResultEvaluation],
+    groups: list[str],
+) -> dict[str, str]:
+    """CSV 한 줄. 판정은 그룹 칸에, 그룹이 없는 소분류는 기타 칸에 모은다 (기존과 같음)."""
+    checkup_result = dispatch.checkup_result
+    texts: dict[str, list[str]] = {group: [] for group in [*groups, _OTHER_GROUP]}
+    for evaluation in evaluations:
+        small_checkup = evaluation.small_checkup
+        group = small_checkup.evaluation_group or _OTHER_GROUP
+        texts.setdefault(group, []).append(
+            f"검사: {small_checkup.name}\n"
+            f"판정: {_LEVEL_LABELS.get(EvaluationLevel(evaluation.level), '기타')}\n"
+            f"검진결과: {evaluation.origin_value}\n"
+            f"판정참고치: {evaluation.ai_ref_value}"
+        )
+    return {
+        "예약방식": _RESERVATION_TYPE_LABELS[ReservationType(dispatch.resv_type)],
+        "검진타입": _CHECKUP_TYPE_LABELS.get(CheckupType(checkup_result.checkup_type), "기타"),
+        "병원명": checkup_result.center.name_kor,
+        "이름": checkup_result.target_name,
+        "생년월일": (
+            checkup_result.target_birthday.isoformat() if checkup_result.target_birthday else ""
+        ),
+        "성별": _GENDER_LABELS.get(checkup_result.target_gender, "기타"),
+        "연락처": dispatch.target_phone,
+        "검진완료일": to_kst(checkup_result.checkup_date).date().isoformat(),
+        # 동의한 결과만 등록하므로 늘 O 다 (기존과 같음)
+        "정보제공동의": "O",
+        "상태": _STATE_LABELS[EvaluationState(dispatch.evaluation_state)],
+        **{group: "\n---\n".join(items) for group, items in texts.items()},
+    }

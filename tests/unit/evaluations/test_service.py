@@ -22,6 +22,7 @@ from app.enums.checkup_results import (
 from app.evaluations.exceptions import EvaluationSendDateError
 from app.evaluations.repository import EvaluationRepository
 from app.evaluations.schemas import (
+    EvaluationFilterQuery,
     EvaluationListFilter,
     EvaluationListQuery,
     EvaluationSendCount,
@@ -32,6 +33,7 @@ from app.evaluations.service import (
     EvaluationService,
     derive_evaluation_state,
     summarize_send_schedules,
+    write_evaluation_csv,
 )
 from app.lib.timezones import KST
 
@@ -251,3 +253,38 @@ async def test_set_send_schedule_in_prod_rejects_today(
 
     assert raised.value.details == [{"earliestSendDate": (today + timedelta(days=1)).isoformat()}]
     repository.find_dispatch_for_update.assert_not_awaited()
+
+
+def test_write_evaluation_csv_writes_bom_and_skips_duplicate_columns() -> None:
+    # 판정 그룹 이름이 "기타" 여도 칸은 하나다 (기존과 같음)
+    content = write_evaluation_csv([{"이름": "홍길동", "기타": "a\nb"}], ["이름", "기타", "기타"])
+
+    assert content == '\ufeff이름,기타\r\n홍길동,"a\nb"\r\n'.encode()
+
+
+async def test_download_evaluations_without_state_asks_four_states(
+    service: EvaluationService, repository: AsyncMock, access_log_service: AsyncMock
+) -> None:
+    repository.find_dispatches_for_download.return_value = []
+    repository.find_evaluation_groups.return_value = ["당뇨"]
+
+    csv_file = await service.download_evaluations(
+        EvaluationFilterQuery.model_validate({}, by_name=True), _HOSPITAL_USER, _CLIENT
+    )
+
+    states = repository.find_dispatches_for_download.await_args.args[1]
+    assert states == [
+        EvaluationState.AI_SUCCESS,
+        EvaluationState.AI_CONFIRM,
+        EvaluationState.SENDING,
+        EvaluationState.ALL_SENT,
+    ]
+    repository.find_judged_evaluations.assert_not_awaited()
+    assert csv_file.content.decode("utf-8-sig").splitlines() == [
+        "예약방식,검진타입,병원명,이름,생년월일,성별,연락처,검진완료일,정보제공동의,상태,당뇨,기타"
+    ]
+    entry: AccessEntry = access_log_service.record.await_args.args[0]
+    assert (entry.action, entry.detail["rowCount"] if entry.detail else None) == (
+        AccessAction.DOWNLOAD,
+        0,
+    )

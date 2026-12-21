@@ -10,6 +10,7 @@ from app.db.models import (
     CheckupResultDispatchStateLog,
     CheckupResultEvaluation,
     CheckupResultEvaluationSendSchedule,
+    SmallCheckup,
 )
 from app.enums.checkup_results import (
     DispatchStateType,
@@ -39,21 +40,24 @@ class EvaluationRepository:
         queryset = _filtered_dispatches(list_filter)
         if evaluation_state is not None:
             queryset = queryset.filter(evaluation_state=evaluation_state)
-        queryset = (
-            queryset.annotate(
-                # Tortoise 의 Case 는 글자 값만 받는다. 한 자리 숫자라 글자 순서도 같다.
-                state_order=Case(
-                    *(
-                        When(evaluation_state=state, then=str(order))
-                        for order, state in enumerate(_STATE_ORDER)
-                    ),
-                    default=str(len(_STATE_ORDER)),
-                )
-            )
-            .select_related("checkup_result__center", "account")
-            .order_by("state_order", "-edited_at", "id")
+        return await paginate(_in_list_order(queryset), page_query)
+
+    async def find_dispatches_for_download(
+        self, list_filter: EvaluationListFilter, evaluation_states: list[EvaluationState]
+    ) -> list[CheckupResultDispatch]:
+        """내려받을 진행 상태 전부. 목록과 같은 조건·순서이고 결과·센터를 함께 가져온다."""
+        return await _in_list_order(
+            _filtered_dispatches(list_filter).filter(evaluation_state__in=evaluation_states)
         )
-        return await paginate(queryset, page_query)
+
+    async def find_evaluation_groups(self) -> list[str]:
+        """소분류에 붙은 판정 그룹 이름. 소분류 번호 순으로 처음 나온 순서다 (기존과 같음)."""
+        groups = (
+            await SmallCheckup.filter(evaluation_group__isnull=False)
+            .order_by("id")
+            .values_list("evaluation_group", flat=True)
+        )
+        return list(dict.fromkeys(str(group) for group in groups))
 
     async def count_evaluation_states(
         self, list_filter: EvaluationListFilter
@@ -268,3 +272,23 @@ def _filtered_dispatches(list_filter: EvaluationListFilter) -> QuerySet[CheckupR
             )
         )
     return queryset
+
+
+def _in_list_order(
+    queryset: QuerySet[CheckupResultDispatch],
+) -> QuerySet[CheckupResultDispatch]:
+    """유소견 상태 순 → 등록(수정)일시 최근 순 → 번호 순 (기존과 같음). 결과·센터·작성자를 함께."""
+    return (
+        queryset.annotate(
+            # Tortoise 의 Case 는 글자 값만 받는다. 한 자리 숫자라 글자 순서도 같다.
+            state_order=Case(
+                *(
+                    When(evaluation_state=state, then=str(order))
+                    for order, state in enumerate(_STATE_ORDER)
+                ),
+                default=str(len(_STATE_ORDER)),
+            )
+        )
+        .select_related("checkup_result__center", "account")
+        .order_by("state_order", "-edited_at", "id")
+    )

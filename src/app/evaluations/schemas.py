@@ -36,18 +36,12 @@ _SmallCheckupCode = Annotated[
 ]
 
 
-class EvaluationListQuery(PageQuery):
-    """유소견 현황 목록 검색 조건과 페이지 (쿼리 파라미터). 모두 선택.
+class EvaluationFilterQuery(RequestSchema):
+    """유소견 현황 검색 조건 (쿼리 파라미터). 모두 선택. 목록과 내려받기가 같이 쓴다.
 
     기존 화면이 쓰는 조건만 둔다. 검진 타입은 고정하지 않는다 (2026-12-21 결정, 기존은 종합만).
     """
 
-    size: int = Field(
-        default=_LIST_PAGE_SIZE,
-        ge=1,
-        le=MAX_PAGE_SIZE,
-        description=f"한 페이지 항목 수 (기본 {_LIST_PAGE_SIZE}, 최대 {MAX_PAGE_SIZE})",
-    )
     date_type: EvaluationListDateType = Field(
         default=EvaluationListDateType.CREATED,
         description="기간 기준. CREATED 등록(수정)일시, DONE_AT 검진일",
@@ -72,6 +66,25 @@ class EvaluationListQuery(PageQuery):
         if self.start_date and self.end_date and self.start_date > self.end_date:
             raise ValueError("시작일은 종료일보다 늦을 수 없습니다.")
         return self
+
+
+class EvaluationListQuery(PageQuery, EvaluationFilterQuery):
+    """유소견 현황 목록 검색 조건과 페이지."""
+
+    size: int = Field(
+        default=_LIST_PAGE_SIZE,
+        ge=1,
+        le=MAX_PAGE_SIZE,
+        description=f"한 페이지 항목 수 (기본 {_LIST_PAGE_SIZE}, 최대 {MAX_PAGE_SIZE})",
+    )
+
+
+@dataclass(frozen=True)
+class EvaluationCsv:
+    """내려받을 CSV 파일. 본문은 엑셀이 한글을 읽도록 BOM 이 붙은 UTF-8 이다."""
+
+    file_name: str
+    content: bytes
 
 
 class EvaluationListEvaluation(Schema):
