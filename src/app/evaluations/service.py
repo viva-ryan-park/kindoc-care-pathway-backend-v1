@@ -8,11 +8,14 @@ from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
 from app.core.responses import PageData
 from app.db.models import (
+    Account,
     CheckupResultDispatch,
+    CheckupResultDispatchStateLog,
     CheckupResultEvaluation,
     CheckupResultEvaluationSendSchedule,
 )
 from app.enums.access_logs import AccessAction
+from app.enums.accounts import AccountRole
 from app.enums.checkup_results import EvaluationLevel, EvaluationSendStatus, EvaluationState
 from app.evaluations.exceptions import (
     CheckupResultAccessDeniedError,
@@ -30,6 +33,8 @@ from app.evaluations.schemas import (
     EvaluationListResponse,
     EvaluationSendCount,
     EvaluationSendInfo,
+    EvaluationStateLogChanger,
+    EvaluationStateLogItem,
 )
 from app.lib.timezones import KST, kst_day_range, to_kst
 
@@ -147,10 +152,33 @@ class EvaluationService:
             state_last_edited_at=None if last_log is None else last_log.created_at,
         )
 
+    async def list_state_logs(
+        self, checkup_result_id: int, account: CurrentAccount
+    ) -> list[EvaluationStateLogItem]:
+        """유소견 상태 이력. 최신순이고 이력이 없으면 빈 목록이다.
+
+        병원 담당자가 보면 다룰 수 있는 센터의 병원 담당자가 아닌 변경자는 가린다
+        (2026-12-21 결정, 추적관찰 상태 이력과 같음. 기존은 같은 센터만).
+        수검자 개인정보가 없어 열람 기록은 남기지 않는다.
+
+        - 없는 결과: CheckupResultNotFoundError (404)
+        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
+        """
+        dispatch, accessible_center_ids = await self._check_access(checkup_result_id, account)
+        logs = await self.repository.find_evaluation_state_logs(dispatch.id)
+        return [_to_state_log_item(log, accessible_center_ids) for log in logs]
+
     async def _find_accessible_dispatch(
         self, checkup_result_id: int, account: CurrentAccount
     ) -> CheckupResultDispatch:
         """없으면 404, 다룰 수 없는 센터면 403."""
+        dispatch, _ = await self._check_access(checkup_result_id, account)
+        return dispatch
+
+    async def _check_access(
+        self, checkup_result_id: int, account: CurrentAccount
+    ) -> tuple[CheckupResultDispatch, list[int] | None]:
+        """없으면 404, 다룰 수 없는 센터면 403. 다룰 수 있는 센터 번호(관리자는 None)도 준다."""
         dispatch = await self.repository.find_dispatch(checkup_result_id)
         if dispatch is None:
             raise CheckupResultNotFoundError()
@@ -160,7 +188,7 @@ class EvaluationService:
             and dispatch.checkup_result.center_id not in accessible_center_ids
         ):
             raise CheckupResultAccessDeniedError()
-        return dispatch
+        return dispatch, accessible_center_ids
 
 
 def latest_send_schedules(
@@ -255,3 +283,26 @@ def _to_item_send_info(
         send_date=schedule.send_date,
         state_changed_at=schedule.updated_at,
     )
+
+
+def _to_state_log_item(
+    log: CheckupResultDispatchStateLog, accessible_center_ids: list[int] | None
+) -> EvaluationStateLogItem:
+    changer = _visible_changer(log.account, accessible_center_ids)
+    return EvaluationStateLogItem(
+        id=log.id,
+        evaluation_state=EvaluationState(log.state),
+        changed_at=log.created_at,
+        changer=EvaluationStateLogChanger(id=changer.id, name=changer.name) if changer else None,
+    )
+
+
+def _visible_changer(
+    account: Account | None, accessible_center_ids: list[int] | None
+) -> Account | None:
+    """관리자가 보면 모두, 병원 담당자가 보면 다룰 수 있는 센터의 병원 담당자만 보인다."""
+    if account is None or accessible_center_ids is None:
+        return account
+    if account.account_role == AccountRole.USER and account.center_id in accessible_center_ids:
+        return account
+    return None

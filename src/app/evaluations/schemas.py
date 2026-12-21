@@ -164,6 +164,20 @@ class EvaluationDetailResponse(Schema):
     )
 
 
+class EvaluationStateLogChanger(Schema):
+    id: int = Field(description="계정 번호")
+    name: str = Field(description="이름")
+
+
+class EvaluationStateLogItem(Schema):
+    id: int = Field(description="상태 이력 번호")
+    evaluation_state: EvaluationState = Field(description="바뀐 뒤 유소견 상태")
+    changed_at: KstDatetime = Field(description="바꾼 시각")
+    changer: EvaluationStateLogChanger | None = Field(
+        description="바꾼 사람. 시스템 처리이거나 병원 담당자에게 가린 사람이면 null"
+    )
+
+
 @dataclass(frozen=True)
 class EvaluationListFilter:
     """service → repository 전달용. 유소견 상태는 목록에만 걸고 건수에는 걸지 않아 따로 넘긴다."""

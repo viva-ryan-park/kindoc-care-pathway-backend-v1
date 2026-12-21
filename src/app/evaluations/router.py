@@ -10,6 +10,7 @@ from app.evaluations.schemas import (
     EvaluationDetailResponse,
     EvaluationListQuery,
     EvaluationListResponse,
+    EvaluationStateLogItem,
 )
 from app.evaluations.service import EvaluationService
 
@@ -67,3 +68,25 @@ async def get_evaluations(
     - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
     """
     return ok(await service.get_evaluations(checkup_result_id, current_account, client))
+
+
+@checkup_result_router.get(
+    "/{checkupResultId}/evaluation/state-logs",
+    response_model=ApiResponse[list[EvaluationStateLogItem]],
+    status_code=status.HTTP_200_OK,
+    summary="유소견 상태 이력",
+)
+async def list_evaluation_state_logs(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId", description="검진 결과 번호")],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[EvaluationService, Depends(get_evaluation_service)],
+) -> ApiResponse[list[EvaluationStateLogItem]]:
+    """유소견 상태가 바뀐 이력. 최신순이고 이력이 없으면 빈 목록이다.
+
+    병원 담당자가 보면 다룰 수 있는 센터의 병원 담당자가 아닌 변경자(관리자 등)는 null 이다.
+    수검자 개인정보가 없어 열람 기록은 남기지 않는다.
+
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
+    """
+    return ok(await service.list_state_logs(checkup_result_id, current_account))
