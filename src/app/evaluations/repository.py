@@ -5,10 +5,16 @@ from tortoise.queryset import QuerySet
 from app.core.pagination import PageQuery, paginate
 from app.db.models import (
     CheckupResultDispatch,
+    CheckupResultDispatchStateLog,
     CheckupResultEvaluation,
     CheckupResultEvaluationSendSchedule,
 )
-from app.enums.checkup_results import EvaluationLevel, EvaluationListDateType, EvaluationState
+from app.enums.checkup_results import (
+    DispatchStateType,
+    EvaluationLevel,
+    EvaluationListDateType,
+    EvaluationState,
+)
 from app.evaluations.schemas import EvaluationListFilter
 
 # 목록 정렬 순서. 기존 숫자 상태(1~7) 순서와 같다.
@@ -57,6 +63,24 @@ class EvaluationRepository:
             .values_list("evaluation_state", "count")
         )
         return {EvaluationState(state): int(count) for state, count in rows}
+
+    async def find_dispatch(self, checkup_result_id: int) -> CheckupResultDispatch | None:
+        """검진 결과의 진행 상태. 센터 범위를 볼 수 있게 검진 결과를 함께 읽는다."""
+        return await CheckupResultDispatch.get_or_none(
+            checkup_result_id=checkup_result_id
+        ).select_related("checkup_result")
+
+    async def find_latest_evaluation_state_log(
+        self, dispatch_id: int
+    ) -> CheckupResultDispatchStateLog | None:
+        """유소견 상태 이력의 가장 나중 줄."""
+        return (
+            await CheckupResultDispatchStateLog.filter(
+                dispatch_id=dispatch_id, state_type=DispatchStateType.EVALUATION
+            )
+            .order_by("-id")
+            .first()
+        )
 
     async def find_judged_evaluations(
         self, dispatch_ids: list[int]

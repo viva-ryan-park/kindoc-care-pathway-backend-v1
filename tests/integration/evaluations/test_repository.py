@@ -2,7 +2,9 @@
 
 from datetime import UTC, datetime
 
+from app.db.models import CheckupResultDispatchStateLog
 from app.enums.checkup_results import (
+    DispatchStateType,
     EvaluationLevel,
     EvaluationListDateType,
     EvaluationSendStatus,
@@ -79,3 +81,34 @@ async def test_find_rows_with_no_dispatch_returns_empty() -> None:
 
     assert await _repository.find_judged_evaluations([]) == []
     assert await _repository.find_send_schedules([]) == []
+
+
+async def test_find_dispatch_reads_checkup_result() -> None:
+    dispatch = await create_checkup_result_dispatch()
+
+    found = await _repository.find_dispatch(dispatch.checkup_result_id)
+    missing = await _repository.find_dispatch(999999)
+
+    assert found is not None
+    assert (found.id, found.checkup_result.id) == (dispatch.id, dispatch.checkup_result_id)
+    assert missing is None
+
+
+async def test_find_latest_evaluation_state_log_reads_evaluation_only() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    await CheckupResultDispatchStateLog.create(
+        dispatch=dispatch, state_type=DispatchStateType.EVALUATION, state=EvaluationState.AI_SUCCESS
+    )
+    latest = await CheckupResultDispatchStateLog.create(
+        dispatch=dispatch, state_type=DispatchStateType.EVALUATION, state=EvaluationState.AI_CONFIRM
+    )
+    await CheckupResultDispatchStateLog.create(
+        dispatch=dispatch, state_type=DispatchStateType.SEND, state="WAIT"
+    )
+    other = await create_checkup_result_dispatch()
+
+    found = await _repository.find_latest_evaluation_state_log(dispatch.id)
+
+    assert found is not None
+    assert found.id == latest.id
+    assert await _repository.find_latest_evaluation_state_log(other.id) is None

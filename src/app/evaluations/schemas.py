@@ -12,6 +12,7 @@ from app.enums.checkup_results import (
     CheckupType,
     EvaluationLevel,
     EvaluationListDateType,
+    EvaluationSendStatus,
     EvaluationState,
     ReservationType,
 )
@@ -132,6 +133,35 @@ class EvaluationListResponse(Schema):
     items: list[EvaluationListItem] = Field(description="이번 페이지의 항목")
     page_data: PageData = Field(description="페이지 정보. total 은 유소견 상태 필터까지 건 건수")
     evaluation_state_counts: dict[EvaluationState, int] = Field(description="유소견 상태별 건수")
+
+
+class EvaluationItemSendInfo(Schema):
+    """검사항목 하나의 발송 정보. 그 항목의 가장 나중 예약 줄이다 (기존과 같음)."""
+
+    state: EvaluationSendStatus = Field(description="예약 상태")
+    send_date: date = Field(description="발송일 (KST)")
+    state_changed_at: KstDatetime = Field(
+        description="상태가 바뀐 시각. 예약이면 예약한 때, 성공·실패면 발송한 때, 취소면 취소한 때"
+    )
+
+
+class EvaluationDetailItem(EvaluationListEvaluation):
+    """유소견 상세의 판정 하나. AI 가 판정하지 못한 항목은 넣지 않는다 (기존과 같음)."""
+
+    id: int = Field(description="판정 번호. 발송일 지정·취소 주소에 쓴다")
+    send_info: EvaluationItemSendInfo | None = Field(
+        description="발송 정보. 예약한 적이 없으면 null (미지정)"
+    )
+
+
+class EvaluationDetailResponse(Schema):
+    """유소견 상세의 판정과 유소견 상태. 상세 화면 위쪽의 상태·변경 시각도 여기서 준다."""
+
+    items: list[EvaluationDetailItem] = Field(description="판정 결과")
+    evaluation_state: EvaluationState = Field(description="유소견 상태")
+    state_last_edited_at: KstDatetime | None = Field(
+        description="유소견 상태가 마지막으로 바뀐 시각 (상태 이력의 가장 나중 줄). 없으면 null"
+    )
 
 
 @dataclass(frozen=True)

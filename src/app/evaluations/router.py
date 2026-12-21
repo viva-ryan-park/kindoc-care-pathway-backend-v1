@@ -1,15 +1,21 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Path, Query, status
 
 from app.auth.dependencies import get_client_info, get_current_account
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.core.responses import ApiResponse, ok
 from app.evaluations.dependencies import get_evaluation_service
-from app.evaluations.schemas import EvaluationListQuery, EvaluationListResponse
+from app.evaluations.schemas import (
+    EvaluationDetailResponse,
+    EvaluationListQuery,
+    EvaluationListResponse,
+)
 from app.evaluations.service import EvaluationService
 
 router = APIRouter(prefix="/evaluations", tags=["유소견 현황"])
+# 검진 결과 한 건의 유소견. 주소가 검진 결과 아래에 있다.
+checkup_result_router = APIRouter(prefix="/checkup-results", tags=["유소견 현황"])
 
 
 @router.get(
@@ -37,3 +43,27 @@ async def list_evaluations(
     - 400 VALIDATION_ERROR: 시작일이 종료일보다 늦음, 모르는 값
     """
     return ok(await service.list_evaluations(query, current_account, client))
+
+
+@checkup_result_router.get(
+    "/{checkupResultId}/evaluations",
+    response_model=ApiResponse[EvaluationDetailResponse],
+    status_code=status.HTTP_200_OK,
+    summary="유소견 판정 조회",
+)
+async def get_evaluations(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId", description="검진 결과 번호")],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[EvaluationService, Depends(get_evaluation_service)],
+) -> ApiResponse[EvaluationDetailResponse]:
+    """검사항목별 판정과 발송 정보, 유소견 상태와 마지막 상태 변경 시각.
+
+    판정은 AI 가 판정한 항목만 넣는다. 발송 정보는 그 항목의 가장 나중 예약 줄이고,
+    예약한 적이 없으면 null 이다. 볼 때마다 열람 기록(VIEW)을 남긴다.
+    병원 담당자는 접근 범위 안의 운영 센터만 본다.
+
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
+    """
+    return ok(await service.get_evaluations(checkup_result_id, current_account, client))

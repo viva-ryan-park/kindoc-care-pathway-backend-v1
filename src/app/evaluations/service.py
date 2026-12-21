@@ -14,8 +14,15 @@ from app.db.models import (
 )
 from app.enums.access_logs import AccessAction
 from app.enums.checkup_results import EvaluationLevel, EvaluationSendStatus, EvaluationState
+from app.evaluations.exceptions import (
+    CheckupResultAccessDeniedError,
+    CheckupResultNotFoundError,
+)
 from app.evaluations.repository import EvaluationRepository
 from app.evaluations.schemas import (
+    EvaluationDetailItem,
+    EvaluationDetailResponse,
+    EvaluationItemSendInfo,
     EvaluationListEvaluation,
     EvaluationListFilter,
     EvaluationListItem,
@@ -103,6 +110,58 @@ class EvaluationService:
             evaluation_state_counts={state: counts.get(state, 0) for state in EvaluationState},
         )
 
+    async def get_evaluations(
+        self, checkup_result_id: int, account: CurrentAccount, client: ClientInfo
+    ) -> EvaluationDetailResponse:
+        """유소견 상세의 판정과 유소견 상태. 볼 때마다 열람 기록에 VIEW 를 남긴다.
+
+        판정은 AI 가 판정한 항목만 넣는다. 항목마다 그 소분류의 가장 나중 예약 줄을 발송 정보로
+        붙인다 (기존과 같음). 판정이 없으면 빈 목록이다.
+
+        - 없음: CheckupResultNotFoundError (404)
+        - 다룰 수 없는 센터: CheckupResultAccessDeniedError (403)
+        """
+        dispatch = await self._find_accessible_dispatch(checkup_result_id, account)
+        evaluations = await self.repository.find_judged_evaluations([dispatch.id])
+        latest = latest_send_schedules(await self.repository.find_send_schedules([dispatch.id]))
+        last_log = await self.repository.find_latest_evaluation_state_log(dispatch.id)
+        await self.access_log_service.record(
+            AccessEntry(
+                action=AccessAction.VIEW,
+                account=account,
+                checkup_result_id=checkup_result_id,
+                ip_address=client.ip_address,
+                user_agent=client.user_agent,
+            )
+        )
+        return EvaluationDetailResponse(
+            items=[
+                EvaluationDetailItem(
+                    **_to_list_evaluation(evaluation).model_dump(),
+                    id=evaluation.id,
+                    send_info=_to_item_send_info(latest.get(evaluation.small_checkup_id)),
+                )
+                for evaluation in evaluations
+            ],
+            evaluation_state=dispatch.evaluation_state,
+            state_last_edited_at=None if last_log is None else last_log.created_at,
+        )
+
+    async def _find_accessible_dispatch(
+        self, checkup_result_id: int, account: CurrentAccount
+    ) -> CheckupResultDispatch:
+        """없으면 404, 다룰 수 없는 센터면 403."""
+        dispatch = await self.repository.find_dispatch(checkup_result_id)
+        if dispatch is None:
+            raise CheckupResultNotFoundError()
+        accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
+        if (
+            accessible_center_ids is not None
+            and dispatch.checkup_result.center_id not in accessible_center_ids
+        ):
+            raise CheckupResultAccessDeniedError()
+        return dispatch
+
 
 def latest_send_schedules(
     schedules: Iterable[CheckupResultEvaluationSendSchedule],
@@ -182,4 +241,17 @@ def _to_list_evaluation(evaluation: CheckupResultEvaluation) -> EvaluationListEv
         origin_value=evaluation.origin_value,
         ai_ref_value=evaluation.ai_ref_value,
         ai_ref_unit=evaluation.ai_ref_unit,
+    )
+
+
+def _to_item_send_info(
+    schedule: CheckupResultEvaluationSendSchedule | None,
+) -> EvaluationItemSendInfo | None:
+    """가장 나중 예약 줄을 발송 정보로. 줄이 없으면 미지정(null)이다 (기존과 같음)."""
+    if schedule is None:
+        return None
+    return EvaluationItemSendInfo(
+        state=schedule.status,
+        send_date=schedule.send_date,
+        state_changed_at=schedule.updated_at,
     )
