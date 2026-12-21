@@ -13,6 +13,7 @@ from app.checkup_items.router import large_checkup_router, middle_checkup_router
 from app.checkup_result_details.router import router as checkup_result_details_router
 from app.checkup_result_inputs.router import router as checkup_result_inputs_router
 from app.checkup_result_lists.router import router as checkup_result_lists_router
+from app.checkup_result_memos.router import router as checkup_result_memos_router
 from app.checkup_result_summaries.router import router as checkup_result_summaries_router
 from app.checkup_result_uploads.router import router as checkup_result_uploads_router
 from app.checkup_results.router import router as checkup_results_router
@@ -45,6 +46,7 @@ api_router.include_router(checkup_result_summaries_router)
 api_router.include_router(follow_up_reports_router)
 api_router.include_router(evaluations_router)
 api_router.include_router(evaluation_checkup_result_router)
+api_router.include_router(checkup_result_memos_router)
 api_router.include_router(follow_up_preview_token_router)
 api_router.include_router(ai_summary_regeneration_router)
 api_router.include_router(ai_summaries_router)

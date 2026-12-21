@@ -21,6 +21,7 @@ from app.db.models.checkup_results import (
     CheckupResultDispatchStateLog,
     CheckupResultEvaluation,
     CheckupResultEvaluationSendSchedule,
+    CheckupResultMemo,
     CheckupResultSummary,
 )
 from app.db.models.login_locks import LoginFailure, LoginLock
@@ -37,6 +38,7 @@ __all__ = [
     "CheckupResultDispatchStateLog",
     "CheckupResultEvaluation",
     "CheckupResultEvaluationSendSchedule",
+    "CheckupResultMemo",
     "CheckupResultSummary",
     "HospitalCategory",
     "LargeCheckup",

@@ -1,23 +1,27 @@
-"""검진 결과·진행 상태·종합소견 테스트 데이터."""
+"""검진 결과·진행 상태·종합소견·유소견·메모 테스트 데이터."""
 
 from datetime import UTC, date, datetime
 from uuid import uuid4
 
 from app.db.models import (
+    Account,
     CheckupCenter,
     CheckupResult,
     CheckupResultDetail,
     CheckupResultDispatch,
     CheckupResultEvaluation,
     CheckupResultEvaluationSendSchedule,
+    CheckupResultMemo,
     SmallCheckup,
 )
 from app.enums.checkup_results import (
     CheckupType,
     EvaluationLevel,
     EvaluationSendStatus,
+    MemoWriterType,
     ReservationType,
 )
+from tests.factories.accounts import create_account
 from tests.factories.checkup_centers import create_checkup_center
 from tests.factories.checkup_items import create_small_checkup, create_small_checkup_criteria
 
@@ -90,4 +94,20 @@ async def create_checkup_result_evaluation_send_schedule(
         small_checkup=small_checkup or await create_small_checkup(),
         send_date=send_date,
         status=status,
+    )
+
+
+async def create_checkup_result_memo(
+    *,
+    dispatch: CheckupResultDispatch | None = None,
+    account: Account | None = None,
+    writer_type: MemoWriterType = MemoWriterType.ADMIN,
+    memo: str = "보호자 통화 완료",
+) -> CheckupResultMemo:
+    """DB 에 저장한다 (통합 테스트용). 진행 상태·쓴 사람을 주지 않으면 새로 만든다."""
+    return await CheckupResultMemo.create(
+        dispatch=dispatch or await create_checkup_result_dispatch(),
+        account=account or await create_account(),
+        writer_type=writer_type,
+        memo=memo,
     )

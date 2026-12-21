@@ -11,6 +11,7 @@ from app.enums.checkup_results import (
     EvaluationLevel,
     EvaluationSendStatus,
     EvaluationState,
+    MemoWriterType,
     ReservationType,
     SendState,
     SummaryKind,
@@ -283,6 +284,35 @@ class CheckupResultEvaluationSendSchedule(Model, BaseMixin):
         table = "checkup_result_evaluation_send_schedules"
         # 발송할 예약 찾기, 결과 한 건의 검사항목별 줄 찾기 (기존과 같음)
         indexes = (("status", "send_date"), ("dispatch_id", "small_checkup_id"))
+
+
+class CheckupResultMemo(Model, BaseMixin):
+    """검진 결과 메모 (기존 checkup_result_dispatch__memo 와 같은 칸).
+
+    고치지 않고 쓰기·지우기만 한다. 작성 구분은 서버가 계정 역할로 정한다.
+    """
+
+    dispatch: fields.ForeignKeyRelation[CheckupResultDispatch] = fields.ForeignKeyField(
+        "models.CheckupResultDispatch",
+        related_name="memos",
+        on_delete=fields.CASCADE,
+        description="진행 상태 한 줄",
+    )
+    dispatch_id: int
+    account: fields.ForeignKeyRelation[Account] = fields.ForeignKeyField(
+        "models.Account",
+        related_name="checkup_result_memos",
+        on_delete=fields.CASCADE,
+        description="쓴 사람",
+    )
+    account_id: int
+    memo = fields.TextField(null=True, description="메모 내용")
+    writer_type = fields.CharEnumField(
+        MemoWriterType, max_length=10, db_index=True, description="쓴 쪽. 관리자 또는 병원"
+    )
+
+    class Meta:
+        table = "checkup_result_memos"
 
 
 class CheckupResultDispatchStateLog(Model, BaseMixin):

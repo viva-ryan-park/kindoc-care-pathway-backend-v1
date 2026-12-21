@@ -197,3 +197,12 @@ class FollowUpReportDateType(StrEnum):
     DONE_AT = "DONE_AT"
     # 발송일기준: 발송(예정)일
     SEND_AT = "SEND_AT"
+
+
+class MemoWriterType(StrEnum):
+    """검진 결과 메모를 쓴 쪽 (기존과 같은 값). 서버가 계정 역할로 정한다."""
+
+    # 관리자
+    ADMIN = "ADMIN"
+    # 병원 담당자
+    HOSPITAL = "HOSPITAL"
