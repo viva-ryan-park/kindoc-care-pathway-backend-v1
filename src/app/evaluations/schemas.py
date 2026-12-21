@@ -1,0 +1,149 @@
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Annotated, Self
+
+from pydantic import Field, StringConstraints, model_validator
+
+from app.core.constants import MAX_PAGE_SIZE
+from app.core.pagination import PageQuery
+from app.core.responses import PageData
+from app.core.schemas import KstDatetime, Schema
+from app.enums.checkup_results import (
+    CheckupType,
+    EvaluationLevel,
+    EvaluationListDateType,
+    EvaluationState,
+    ReservationType,
+)
+
+# DB 칸 길이와 같다 (수검자 이름, 센터 병원코드, 소분류 코드).
+_TARGET_NAME_MAX_LENGTH = 50
+_CENTER_CODE_MAX_LENGTH = 50
+_SMALL_CHECKUP_CODE_MAX_LENGTH = 10
+# 기존 유소견 현황 목록과 같은 한 페이지 항목 수. 공통 기본값(20)과 다르다.
+_LIST_PAGE_SIZE = 50
+
+_CenterCode = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=_CENTER_CODE_MAX_LENGTH)
+]
+_SmallCheckupCode = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=_SMALL_CHECKUP_CODE_MAX_LENGTH
+    ),
+]
+
+
+class EvaluationListQuery(PageQuery):
+    """유소견 현황 목록 검색 조건과 페이지 (쿼리 파라미터). 모두 선택.
+
+    기존 화면이 쓰는 조건만 둔다. 검진 타입은 고정하지 않는다 (2026-12-21 결정, 기존은 종합만).
+    """
+
+    size: int = Field(
+        default=_LIST_PAGE_SIZE,
+        ge=1,
+        le=MAX_PAGE_SIZE,
+        description=f"한 페이지 항목 수 (기본 {_LIST_PAGE_SIZE}, 최대 {MAX_PAGE_SIZE})",
+    )
+    date_type: EvaluationListDateType = Field(
+        default=EvaluationListDateType.CREATED,
+        description="기간 기준. CREATED 등록(수정)일시, DONE_AT 검진일",
+    )
+    start_date: date | None = Field(default=None, description="기간 시작일. 없으면 종료일 90일 전")
+    end_date: date | None = Field(default=None, description="기간 종료일 (그날 포함). 없으면 오늘")
+    search: str | None = Field(
+        default=None,
+        max_length=_TARGET_NAME_MAX_LENGTH,
+        description="이름 또는 생년월일(예: 1980-01)에 이 글자가 들어간 결과만",
+    )
+    evaluation_state: EvaluationState | None = Field(default=None, description="이 유소견 상태만")
+    center_codes: list[_CenterCode] | None = Field(
+        default=None, description="이 병원코드들의 센터만. 병원 담당자는 범위 안에서만 본다"
+    )
+    small_checkup_codes: list[_SmallCheckupCode] | None = Field(
+        default=None, description="이 소분류 코드 중 하나라도 높음(HIGH) 판정인 결과만"
+    )
+
+    @model_validator(mode="after")
+    def _check_period(self) -> Self:
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValueError("시작일은 종료일보다 늦을 수 없습니다.")
+        return self
+
+
+class EvaluationListEvaluation(Schema):
+    """목록 한 줄의 판정 하나. AI 가 판정하지 못한 항목은 넣지 않는다 (기존과 같음)."""
+
+    small_checkup_code: str = Field(description="소분류 코드")
+    small_checkup_name: str = Field(description="소분류 이름")
+    middle_checkup_code: str = Field(description="중분류 코드")
+    middle_checkup_name: str = Field(description="중분류 이름")
+    large_checkup_code: str = Field(description="대분류 코드")
+    large_checkup_name: str = Field(description="대분류 이름")
+    level: EvaluationLevel = Field(description="판정 등급")
+    origin_value: str | None = Field(description="검진결과 값")
+    ai_ref_value: str | None = Field(description="판정 참고치")
+    ai_ref_unit: str | None = Field(description="판정 참고치 단위")
+
+
+class EvaluationSendCount(Schema):
+    """검사항목별 발송 현황 건수. 항목마다 가장 나중 예약 줄 하나만 센다 (기존과 같음)."""
+
+    reserved: int = Field(description="예약")
+    success: int = Field(description="발송 성공")
+    fail: int = Field(description="발송 실패")
+    cancel: int = Field(description="취소")
+    unset: int = Field(description="미지정. 판정 항목 가운데 예약 줄이 없는 것")
+
+
+class EvaluationSendInfo(Schema):
+    """목록 한 줄의 발송 현황."""
+
+    send_date: date | None = Field(description="발송예정일. 예약 중인 날짜 가운데 가장 이른 날")
+    send_count: EvaluationSendCount = Field(description="발송 현황 건수")
+
+
+class EvaluationListItem(Schema):
+    """유소견 현황 목록의 한 줄. 이름·생년월일 가리기는 화면이 한다 (기존과 같음)."""
+
+    id: int = Field(description="검진 결과 번호")
+    resv_type: ReservationType = Field(description="예약 방식")
+    checkup_type: CheckupType = Field(description="검진 타입")
+    center_code: str = Field(description="병원코드")
+    center_name: str = Field(description="병원명")
+    target_name: str = Field(description="수검자 이름")
+    target_birthday: date | None = Field(description="수검자 생년월일")
+    target_gender: int | None = Field(description="수검자 성별. 1 남, 2 여")
+    checkup_date: date = Field(description="검진일 (KST)")
+    is_third_party: bool = Field(description="정보제공동의")
+    evaluation_state: EvaluationState = Field(description="유소견 상태")
+    edited_at: KstDatetime = Field(
+        description="등록(수정)일시. 유소견 수정 시각, 없으면 처음 만든 시각"
+    )
+    account_name: str | None = Field(description="최근 작성자 이름. 계정이 지워졌으면 null")
+    evaluations: list[EvaluationListEvaluation] = Field(description="판정 결과")
+    send_info: EvaluationSendInfo = Field(description="발송 현황")
+
+
+class EvaluationListResponse(Schema):
+    """유소견 현황 목록. 상태별 건수는 유소견 상태 필터를 뺀 같은 조건으로 센다 (기존과 같음)."""
+
+    items: list[EvaluationListItem] = Field(description="이번 페이지의 항목")
+    page_data: PageData = Field(description="페이지 정보. total 은 유소견 상태 필터까지 건 건수")
+    evaluation_state_counts: dict[EvaluationState, int] = Field(description="유소견 상태별 건수")
+
+
+@dataclass(frozen=True)
+class EvaluationListFilter:
+    """service → repository 전달용. 유소견 상태는 목록에만 걸고 건수에는 걸지 않아 따로 넘긴다."""
+
+    date_type: EvaluationListDateType
+    # UTC [시작, 끝)
+    start_at: datetime
+    end_at: datetime
+    search: str | None
+    center_codes: list[str] | None
+    small_checkup_codes: list[str] | None
+    # None 이면 모든 센터 (관리자)
+    center_ids: list[int] | None

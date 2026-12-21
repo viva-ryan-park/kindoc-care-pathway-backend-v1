@@ -1,0 +1,185 @@
+from collections import Counter
+from collections.abc import Iterable
+from datetime import datetime, timedelta
+
+from app.access_logs.schemas import AccessEntry
+from app.access_logs.service import AccessLogService
+from app.auth.schemas import ClientInfo, CurrentAccount
+from app.checkup_centers.service import CheckupCenterService
+from app.core.responses import PageData
+from app.db.models import (
+    CheckupResultDispatch,
+    CheckupResultEvaluation,
+    CheckupResultEvaluationSendSchedule,
+)
+from app.enums.access_logs import AccessAction
+from app.enums.checkup_results import EvaluationLevel, EvaluationSendStatus, EvaluationState
+from app.evaluations.repository import EvaluationRepository
+from app.evaluations.schemas import (
+    EvaluationListEvaluation,
+    EvaluationListFilter,
+    EvaluationListItem,
+    EvaluationListQuery,
+    EvaluationListResponse,
+    EvaluationSendCount,
+    EvaluationSendInfo,
+)
+from app.lib.timezones import KST, kst_day_range, to_kst
+
+# 목록 기간을 주지 않았을 때 (기존과 같음)
+_DEFAULT_LIST_DAYS = 90
+
+
+class EvaluationService:
+    """유소견 현황."""
+
+    def __init__(
+        self,
+        repository: EvaluationRepository,
+        center_service: CheckupCenterService,
+        access_log_service: AccessLogService,
+    ) -> None:
+        self.repository = repository
+        self.center_service = center_service
+        self.access_log_service = access_log_service
+
+    async def list_evaluations(
+        self, query: EvaluationListQuery, account: CurrentAccount, client: ClientInfo
+    ) -> EvaluationListResponse:
+        """유소견 현황 목록. 범위·기간·열람 기록은 종합소견·추적관찰 목록과 같다.
+
+        병원 담당자는 접근 범위 안의 운영 센터만 본다. 기간을 주지 않으면 종료일은 오늘(KST),
+        시작일은 종료일 90일 전이다. 조회할 때마다 열람 기록에 SEARCH 와 검색 조건을 남긴다.
+        """
+        end_date = query.end_date or datetime.now(KST).date()
+        start_date = query.start_date or end_date - timedelta(days=_DEFAULT_LIST_DAYS)
+        list_filter = EvaluationListFilter(
+            date_type=query.date_type,
+            start_at=kst_day_range(start_date)[0],
+            end_at=kst_day_range(end_date)[1],
+            search=query.search,
+            center_codes=query.center_codes,
+            small_checkup_codes=query.small_checkup_codes,
+            center_ids=await self.center_service.find_accessible_center_ids(account),
+        )
+        page = await self.repository.find_dispatches_paged(
+            list_filter, query.evaluation_state, query
+        )
+        counts = await self.repository.count_evaluation_states(list_filter)
+        dispatch_ids = [dispatch.id for dispatch in page.items]
+        evaluations = await self.repository.find_judged_evaluations(dispatch_ids)
+        schedules = await self.repository.find_send_schedules(dispatch_ids)
+        await self.access_log_service.record(
+            AccessEntry(
+                action=AccessAction.SEARCH,
+                account=account,
+                detail=query.model_copy(
+                    update={"start_date": start_date, "end_date": end_date}
+                ).model_dump(mode="json", by_alias=True),
+                ip_address=client.ip_address,
+                user_agent=client.user_agent,
+            )
+        )
+        evaluations_by_dispatch: dict[int, list[EvaluationListEvaluation]] = {}
+        for evaluation in evaluations:
+            evaluations_by_dispatch.setdefault(evaluation.dispatch_id, []).append(
+                _to_list_evaluation(evaluation)
+            )
+        schedules_by_dispatch: dict[int, list[CheckupResultEvaluationSendSchedule]] = {}
+        for schedule in schedules:
+            schedules_by_dispatch.setdefault(schedule.dispatch_id, []).append(schedule)
+        return EvaluationListResponse(
+            items=[
+                _to_list_item(
+                    dispatch,
+                    evaluations_by_dispatch.get(dispatch.id, []),
+                    schedules_by_dispatch.get(dispatch.id, []),
+                )
+                for dispatch in page.items
+            ],
+            page_data=PageData(
+                page=page.page, pages=page.pages, size=page.size, total=page.total or 0
+            ),
+            evaluation_state_counts={state: counts.get(state, 0) for state in EvaluationState},
+        )
+
+
+def latest_send_schedules(
+    schedules: Iterable[CheckupResultEvaluationSendSchedule],
+) -> dict[int, CheckupResultEvaluationSendSchedule]:
+    """검사항목(소분류)별 가장 나중 예약 줄. 그 줄이 항목의 지금 발송 상태다 (기존과 같음).
+
+    먼저 만든 줄부터 받아야 한다. 뒤 줄이 앞 줄을 덮는다.
+    """
+    return {schedule.small_checkup_id: schedule for schedule in schedules}
+
+
+def summarize_send_schedules(
+    schedules: Iterable[CheckupResultEvaluationSendSchedule], evaluation_count: int
+) -> EvaluationSendInfo:
+    """한 결과의 발송 현황 (기존과 같음).
+
+    발송예정일은 예약 중인 줄만 본다. 취소·발송된 줄의 날짜는 앞으로 나갈 날이 아니다.
+    미지정은 줄이 없는 항목이라 판정 항목 수에서 뺀다.
+    """
+    latest = latest_send_schedules(schedules)
+    counter = Counter(schedule.status for schedule in latest.values())
+    reserved_dates = [
+        schedule.send_date
+        for schedule in latest.values()
+        if schedule.status == EvaluationSendStatus.RESERVED
+    ]
+    return EvaluationSendInfo(
+        send_date=min(reserved_dates) if reserved_dates else None,
+        send_count=EvaluationSendCount(
+            reserved=counter[EvaluationSendStatus.RESERVED],
+            success=counter[EvaluationSendStatus.SUCCESS],
+            fail=counter[EvaluationSendStatus.FAIL],
+            cancel=counter[EvaluationSendStatus.CANCEL],
+            unset=max(evaluation_count - len(latest), 0),
+        ),
+    )
+
+
+def _to_list_item(
+    dispatch: CheckupResultDispatch,
+    evaluations: list[EvaluationListEvaluation],
+    schedules: list[CheckupResultEvaluationSendSchedule],
+) -> EvaluationListItem:
+    checkup_result = dispatch.checkup_result
+    center = checkup_result.center
+    return EvaluationListItem(
+        id=checkup_result.id,
+        resv_type=dispatch.resv_type,
+        checkup_type=checkup_result.checkup_type,
+        center_code=center.code,
+        center_name=center.name_kor,
+        target_name=checkup_result.target_name,
+        target_birthday=checkup_result.target_birthday,
+        target_gender=checkup_result.target_gender,
+        checkup_date=to_kst(checkup_result.checkup_date).date(),
+        is_third_party=dispatch.is_third_party,
+        evaluation_state=dispatch.evaluation_state,
+        # 저장소가 거르고 정렬한 값과 같다 (유소견 수정 시각, 없으면 처음 만든 시각)
+        edited_at=dispatch.evaluation_edited_at or dispatch.created_at,
+        account_name=None if dispatch.account is None else dispatch.account.name,
+        evaluations=evaluations,
+        send_info=summarize_send_schedules(schedules, evaluation_count=len(evaluations)),
+    )
+
+
+def _to_list_evaluation(evaluation: CheckupResultEvaluation) -> EvaluationListEvaluation:
+    small_checkup = evaluation.small_checkup
+    return EvaluationListEvaluation(
+        small_checkup_code=small_checkup.code,
+        small_checkup_name=small_checkup.name,
+        middle_checkup_code=small_checkup.middle_checkup.code,
+        middle_checkup_name=small_checkup.middle_checkup.name,
+        large_checkup_code=small_checkup.large_checkup.code,
+        large_checkup_name=small_checkup.large_checkup.name,
+        # 저장소가 등급 있는 판정만 읽는다
+        level=EvaluationLevel(evaluation.level),
+        origin_value=evaluation.origin_value,
+        ai_ref_value=evaluation.ai_ref_value,
+        ai_ref_unit=evaluation.ai_ref_unit,
+    )

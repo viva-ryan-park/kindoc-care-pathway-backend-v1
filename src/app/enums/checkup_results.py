@@ -163,6 +163,15 @@ class FollowUpSendState(StrEnum):
     CANCEL = "CANCEL"
 
 
+class EvaluationListDateType(StrEnum):
+    """유소견 현황 목록 기간의 기준 (기존 화면의 두 값과 같음)."""
+
+    # 등록일기준: 유소견 수정 시각, 없으면 처음 만든 시각
+    CREATED = "CREATED"
+    # 검진완료일기준: 검진일
+    DONE_AT = "DONE_AT"
+
+
 class FollowUpReportDateType(StrEnum):
     """추적관찰 목록 기간의 기준 (기존 이름과 같음)."""
 

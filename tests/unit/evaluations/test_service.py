@@ -1,0 +1,199 @@
+"""EvaluationService 단위 테스트 — repository·센터 service 를 mock 으로 바꿔 규칙만 본다."""
+
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from pytest_mock import MockerFixture
+
+from app.access_logs.schemas import AccessEntry
+from app.access_logs.service import AccessLogService
+from app.auth.schemas import ClientInfo, CurrentAccount
+from app.checkup_centers.service import CheckupCenterService
+from app.db.models import CheckupResultEvaluationSendSchedule
+from app.enums.access_logs import AccessAction
+from app.enums.accounts import AccountRole
+from app.enums.checkup_results import (
+    EvaluationListDateType,
+    EvaluationSendStatus,
+    EvaluationState,
+)
+from app.evaluations.repository import EvaluationRepository
+from app.evaluations.schemas import (
+    EvaluationListFilter,
+    EvaluationListQuery,
+    EvaluationSendCount,
+    EvaluationSendInfo,
+)
+from app.evaluations.service import EvaluationService, summarize_send_schedules
+from app.lib.timezones import KST
+
+_HOSPITAL_USER = CurrentAccount(
+    id=2,
+    user_key="0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f",
+    name="이담당",
+    account_role=AccountRole.USER,
+    center_id=7,
+    is_account_manager=False,
+    is_password_change_required=False,
+)
+_CLIENT = ClientInfo(ip_address="203.0.113.5", user_agent="Chrome/1")
+
+
+@pytest.fixture
+def repository(mocker: MockerFixture) -> AsyncMock:
+    # autospec: 실제 repository 에 없는 메서드를 부르거나 인자를 틀리면 테스트가 실패한다.
+    mock: AsyncMock = mocker.create_autospec(EvaluationRepository, instance=True)
+    mock.find_dispatches_paged.return_value = mocker.Mock(
+        items=[], page=1, pages=0, size=50, total=0
+    )
+    mock.count_evaluation_states.return_value = {EvaluationState.AI_SUCCESS: 3}
+    mock.find_judged_evaluations.return_value = []
+    mock.find_send_schedules.return_value = []
+    return mock
+
+
+@pytest.fixture
+def center_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(CheckupCenterService, instance=True)
+    mock.find_accessible_center_ids.return_value = [7, 8]
+    return mock
+
+
+@pytest.fixture
+def access_log_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(AccessLogService, instance=True)
+    return mock
+
+
+@pytest.fixture
+def service(
+    repository: AsyncMock, center_service: AsyncMock, access_log_service: AsyncMock
+) -> EvaluationService:
+    return EvaluationService(repository, center_service, access_log_service)
+
+
+def _list_query(**fields: Any) -> EvaluationListQuery:
+    return EvaluationListQuery.model_validate(fields, by_name=True)
+
+
+def _schedule(
+    small_checkup_id: int, status: EvaluationSendStatus, send_date: date = date(2026, 12, 24)
+) -> CheckupResultEvaluationSendSchedule:
+    return CheckupResultEvaluationSendSchedule(
+        dispatch_id=1, small_checkup_id=small_checkup_id, send_date=send_date, status=status
+    )
+
+
+async def test_list_evaluations_builds_filter_from_query_and_scope(
+    service: EvaluationService, repository: AsyncMock, center_service: AsyncMock
+) -> None:
+    query = _list_query(
+        date_type=EvaluationListDateType.DONE_AT,
+        start_date=date(2026, 12, 1),
+        end_date=date(2026, 12, 3),
+        search="길동",
+        evaluation_state=EvaluationState.AI_CONFIRM,
+        center_codes=["H00007"],
+        small_checkup_codes=["CH10"],
+    )
+
+    response = await service.list_evaluations(query, _HOSPITAL_USER, _CLIENT)
+
+    center_service.find_accessible_center_ids.assert_awaited_once_with(_HOSPITAL_USER)
+    expected = EvaluationListFilter(
+        date_type=EvaluationListDateType.DONE_AT,
+        start_at=datetime(2026, 11, 30, 15, tzinfo=UTC),
+        end_at=datetime(2026, 12, 3, 15, tzinfo=UTC),
+        search="길동",
+        center_codes=["H00007"],
+        small_checkup_codes=["CH10"],
+        center_ids=[7, 8],
+    )
+    # 유소견 상태는 목록에만 걸고 건수에는 걸지 않는다
+    repository.find_dispatches_paged.assert_awaited_once_with(
+        expected, EvaluationState.AI_CONFIRM, query
+    )
+    repository.count_evaluation_states.assert_awaited_once_with(expected)
+    # 빠진 상태는 0 으로 채운다
+    assert response.evaluation_state_counts == {
+        **dict.fromkeys(EvaluationState, 0),
+        EvaluationState.AI_SUCCESS: 3,
+    }
+
+
+async def test_list_evaluations_without_period_uses_last_90_days(
+    service: EvaluationService, repository: AsyncMock
+) -> None:
+    today = datetime.now(KST).date()
+
+    await service.list_evaluations(_list_query(), _HOSPITAL_USER, _CLIENT)
+
+    list_filter = repository.find_dispatches_paged.await_args.args[0]
+    start = datetime.combine(today - timedelta(days=90), time(), KST)
+    end = datetime.combine(today + timedelta(days=1), time(), KST)
+    assert (list_filter.start_at, list_filter.end_at) == (start, end)
+
+
+async def test_list_evaluations_records_search_with_resolved_period(
+    service: EvaluationService, access_log_service: AsyncMock
+) -> None:
+    today = datetime.now(KST).date()
+
+    await service.list_evaluations(_list_query(search="길동"), _HOSPITAL_USER, _CLIENT)
+
+    entry: AccessEntry = access_log_service.record.await_args.args[0]
+    assert (entry.action, entry.account, entry.ip_address, entry.user_agent) == (
+        AccessAction.SEARCH,
+        _HOSPITAL_USER,
+        "203.0.113.5",
+        "Chrome/1",
+    )
+    assert entry.detail is not None
+    assert (entry.detail["search"], entry.detail["startDate"], entry.detail["endDate"]) == (
+        "길동",
+        (today - timedelta(days=90)).isoformat(),
+        today.isoformat(),
+    )
+
+
+def test_summarize_send_schedules_without_rows_counts_all_as_unset() -> None:
+    summary = summarize_send_schedules([], evaluation_count=3)
+
+    assert summary == EvaluationSendInfo(
+        send_date=None,
+        send_count=EvaluationSendCount(reserved=0, success=0, fail=0, cancel=0, unset=3),
+    )
+
+
+def test_summarize_send_schedules_uses_latest_row_per_item() -> None:
+    schedules = [
+        _schedule(1, EvaluationSendStatus.RESERVED, date(2026, 12, 20)),
+        _schedule(1, EvaluationSendStatus.CANCEL, date(2026, 12, 20)),
+        _schedule(2, EvaluationSendStatus.FAIL),
+        _schedule(3, EvaluationSendStatus.RESERVED, date(2026, 12, 26)),
+        _schedule(4, EvaluationSendStatus.RESERVED, date(2026, 12, 25)),
+    ]
+
+    summary = summarize_send_schedules(schedules, evaluation_count=5)
+
+    # 취소된 20일은 발송예정일이 아니다. 예약 중인 25·26일 가운데 이른 날
+    assert summary == EvaluationSendInfo(
+        send_date=date(2026, 12, 25),
+        send_count=EvaluationSendCount(reserved=2, success=0, fail=1, cancel=1, unset=1),
+    )
+
+
+def test_summarize_send_schedules_unset_is_never_negative() -> None:
+    # 재판정으로 판정 항목이 줄어 예약 줄 항목이 더 많아도 미지정은 0 이다 (기존과 같음)
+    schedules = [
+        _schedule(1, EvaluationSendStatus.SUCCESS),
+        _schedule(2, EvaluationSendStatus.SUCCESS),
+    ]
+
+    summary = summarize_send_schedules(schedules, evaluation_count=1)
+
+    assert summary.send_count == EvaluationSendCount(
+        reserved=0, success=2, fail=0, cancel=0, unset=0
+    )
