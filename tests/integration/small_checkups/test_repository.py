@@ -1,5 +1,7 @@
 """소분류·해석 기준 repository 통합 테스트 (실제 MySQL)."""
 
+from datetime import UTC, datetime
+
 import pytest
 from tortoise.exceptions import IntegrityError
 from tortoise.transactions import in_transaction
@@ -251,3 +253,41 @@ async def test_criteria_account_deleted_keeps_row_and_clears_account() -> None:
 
     saved = await SmallCheckupCriteria.get(id=created.id)
     assert (saved.account_id, saved.reason) == (None, "기준 조정")
+
+
+async def test_find_criteria_histories_orders_newest_first_with_account() -> None:
+    small = await create_small_checkup()
+    account = await create_account()
+    repository = SmallCheckupRepository()
+    imported = await create_small_checkup_criteria(small_checkup=small, is_active=False)
+    first = await repository.replace_criteria(
+        small.id, _CRITERIA_VALUES, account_id=account.id, reason="첫 조정"
+    )
+    second = await repository.replace_criteria(
+        small.id, _CRITERIA_VALUES, account_id=account.id, reason="둘째 조정"
+    )
+    # 같은 시각이면 번호가 큰 것이 먼저다.
+    same_time = datetime(2026, 12, 22, 5, 0, tzinfo=UTC)
+    await SmallCheckupCriteria.filter(id__in=[first.id, second.id]).update(created_at=same_time)
+    # 번호가 가장 작아도 시각이 가장 늦으면 맨 앞이다 (번호가 아니라 시각 순서).
+    await SmallCheckupCriteria.filter(id=imported.id).update(
+        created_at=datetime(2026, 12, 23, tzinfo=UTC)
+    )
+    await create_small_checkup_criteria()
+
+    found = await repository.find_criteria_histories(small.id)
+
+    assert [row.id for row in found] == [imported.id, second.id, first.id]
+    assert [row.account.name if row.account else None for row in found] == [
+        None,
+        account.name,
+        account.name,
+    ]
+
+
+async def test_exists_small_checkup() -> None:
+    small = await create_small_checkup()
+    repository = SmallCheckupRepository()
+
+    assert await repository.exists_small_checkup(small.id) is True
+    assert await repository.exists_small_checkup(999999) is False

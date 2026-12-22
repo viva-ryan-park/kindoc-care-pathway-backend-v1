@@ -8,6 +8,7 @@ from app.core.responses import ApiResponse, ok
 from app.small_checkups.dependencies import get_small_checkup_service
 from app.small_checkups.schemas import (
     SmallCheckupCreateRequest,
+    SmallCheckupCriteriaHistoryItem,
     SmallCheckupCriteriaResponse,
     SmallCheckupCriteriaUpdateRequest,
     SmallCheckupListItem,
@@ -137,3 +138,26 @@ async def replace_small_checkup_criteria(
             small_checkup_id, request, current_account, client
         )
     )
+
+
+@small_checkup_router.get(
+    "/{smallCheckupId}/criteria-histories",
+    response_model=ApiResponse[list[SmallCheckupCriteriaHistoryItem]],
+    status_code=status.HTTP_200_OK,
+    summary="해석 기준 변경 이력",
+)
+async def list_criteria_histories(
+    small_checkup_id: Annotated[int, Path(alias="smallCheckupId", description="소분류 번호")],
+    service: Annotated[SmallCheckupService, Depends(get_small_checkup_service)],
+) -> ApiResponse[list[SmallCheckupCriteriaHistoryItem]]:
+    """기준을 바꿀 때마다 생긴 기준을 모두 준다.
+
+    페이지 없이 최신순, 같은 시각이면 번호가 큰 것 먼저.
+
+    줄마다 그때의 기준 11칸 전체를 준다. 이전 값은 바로 아래 줄과 비교한다.
+    바꾼 관리자·사유가 없는 줄(마이그레이션으로 넣은 기준)은 null 이다. 판정 항목도 똑같이 준다.
+    기준이 한 번도 없으면 빈 목록이다.
+
+    - 404 SMALL_CHECKUP_NOT_FOUND: 없는 소분류
+    """
+    return ok(await service.list_criteria_histories(small_checkup_id))

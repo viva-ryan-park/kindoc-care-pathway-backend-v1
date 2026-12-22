@@ -22,6 +22,7 @@ from app.small_checkups.schemas import (
     CheckupCategorySummary,
     SmallCheckupCreateData,
     SmallCheckupCreateRequest,
+    SmallCheckupCriteriaHistoryItem,
     SmallCheckupCriteriaResponse,
     SmallCheckupCriteriaUpdateRequest,
     SmallCheckupListItem,
@@ -83,6 +84,20 @@ class SmallCheckupService:
             raise SmallCheckupNotFoundError()
         criteria = await self.repository.get_active_criteria(small_checkup_id)
         return _to_small_response(small_checkup, criteria)
+
+    async def list_criteria_histories(
+        self, small_checkup_id: int
+    ) -> list[SmallCheckupCriteriaHistoryItem]:
+        """해석 기준 변경 이력. 판정 항목도 똑같이 준다.
+
+        - 없는 소분류: SmallCheckupNotFoundError (404)
+        """
+        if not await self.repository.exists_small_checkup(small_checkup_id):
+            raise SmallCheckupNotFoundError()
+        return [
+            _to_criteria_history_item(criteria)
+            for criteria in await self.repository.find_criteria_histories(small_checkup_id)
+        ]
 
     async def create_small_checkup(
         self, request: SmallCheckupCreateRequest, account: CurrentAccount, client: ClientInfo
@@ -286,6 +301,27 @@ def _check_criteria(values: dict[str, Any]) -> None:
         minimum, maximum = values[min_name], values[max_name]
         if minimum is not None and maximum is not None and minimum > maximum:
             raise SmallCheckupCriteriaRangeInvalidError()
+
+
+def _to_criteria_history_item(criteria: SmallCheckupCriteria) -> SmallCheckupCriteriaHistoryItem:
+    return SmallCheckupCriteriaHistoryItem(
+        id=criteria.id,
+        changed_at=criteria.created_at,
+        account_name=criteria.account.name if criteria.account is not None else None,
+        reason=criteria.reason,
+        is_active=criteria.is_active,
+        male_min=criteria.male_min,
+        male_max=criteria.male_max,
+        female_min=criteria.female_min,
+        female_max=criteria.female_max,
+        graph_male_min=criteria.graph_male_min,
+        graph_male_max=criteria.graph_male_max,
+        graph_female_min=criteria.graph_female_min,
+        graph_female_max=criteria.graph_female_max,
+        basic_graph_type=criteria.basic_graph_type,
+        detail_graph_type=criteria.detail_graph_type,
+        is_positive=criteria.is_positive,
+    )
 
 
 def _to_criteria_response(criteria: SmallCheckupCriteria) -> SmallCheckupCriteriaResponse:

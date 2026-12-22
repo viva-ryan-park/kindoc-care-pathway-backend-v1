@@ -4,6 +4,7 @@
 """
 
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -16,7 +17,7 @@ from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_items.exceptions import MiddleCheckupNotFoundError
 from app.checkup_items.repository import CheckupItemRepository
 from app.checkup_items.service import CheckupItemService
-from app.db.models import LargeCheckup, MiddleCheckup, SmallCheckup, SmallCheckupCriteria
+from app.db.models import Account, LargeCheckup, MiddleCheckup, SmallCheckup, SmallCheckupCriteria
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.enums.checkup_items import SmallCheckupValueType
@@ -31,6 +32,7 @@ from app.small_checkups.repository import SmallCheckupRepository
 from app.small_checkups.schemas import (
     SmallCheckupCreateData,
     SmallCheckupCreateRequest,
+    SmallCheckupCriteriaHistoryItem,
     SmallCheckupCriteriaResponse,
     SmallCheckupCriteriaUpdateRequest,
     SmallCheckupListItem,
@@ -445,7 +447,7 @@ def _criteria_request(**fields: object) -> SmallCheckupCriteriaUpdateRequest:
 
 def _criteria(**fields: object) -> SmallCheckupCriteria:
     return SmallCheckupCriteria(
-        id=7, small_checkup_id=12, is_active=True, **{**_CRITERIA_VALUES, **fields}
+        **{"id": 7, "small_checkup_id": 12, "is_active": True, **_CRITERIA_VALUES, **fields}
     )
 
 
@@ -654,3 +656,55 @@ async def test_replace_criteria_equal_or_missing_range_saves(
     await service.replace_small_checkup_criteria(12, _criteria_request(**fields), _ADMIN, _CLIENT)
 
     repository.replace_criteria.assert_awaited_once()
+
+
+async def test_list_criteria_histories_maps_rows_with_and_without_account(
+    service: SmallCheckupService, repository: AsyncMock
+) -> None:
+    repository.exists_small_checkup.return_value = True
+    changed_at = datetime(2026, 12, 22, 5, 0, tzinfo=UTC)
+    changed = _criteria(id=31, reason="장비 교체", created_at=changed_at)
+    changed.account = Account(id=1, name="김관리")
+    imported = _criteria(id=4, is_active=False, created_at=changed_at)
+    imported.account = None
+    repository.find_criteria_histories.return_value = [changed, imported]
+
+    result = await service.list_criteria_histories(12)
+
+    repository.find_criteria_histories.assert_awaited_once_with(12)
+    assert result == [
+        SmallCheckupCriteriaHistoryItem.model_validate(
+            {
+                **_CRITERIA_VALUES,
+                "id": 31,
+                "changed_at": changed_at,
+                "account_name": "김관리",
+                "reason": "장비 교체",
+                "is_active": True,
+            },
+            by_name=True,
+        ),
+        SmallCheckupCriteriaHistoryItem.model_validate(
+            {
+                **_CRITERIA_VALUES,
+                "id": 4,
+                "changed_at": changed_at,
+                "account_name": None,
+                "reason": None,
+                "is_active": False,
+            },
+            by_name=True,
+        ),
+    ]
+
+
+async def test_list_criteria_histories_unknown_id_raises_not_found(
+    service: SmallCheckupService, repository: AsyncMock
+) -> None:
+    repository.exists_small_checkup.return_value = False
+
+    with pytest.raises(SmallCheckupNotFoundError):
+        await service.list_criteria_histories(99)
+
+    repository.exists_small_checkup.assert_awaited_once_with(99)
+    repository.find_criteria_histories.assert_not_awaited()

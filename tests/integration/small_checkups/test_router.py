@@ -3,9 +3,17 @@
 import pytest
 from httpx import AsyncClient
 
-from app.db.models import AuditLog, LargeCheckup, MiddleCheckup, SmallCheckup, SmallCheckupCriteria
+from app.db.models import (
+    Account,
+    AuditLog,
+    LargeCheckup,
+    MiddleCheckup,
+    SmallCheckup,
+    SmallCheckupCriteria,
+)
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
+from app.lib.timezones import to_kst
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
 from tests.factories.checkup_items import (
@@ -619,3 +627,88 @@ async def test_replace_criteria_unknown_id_returns_404(client: AsyncClient) -> N
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "SMALL_CHECKUP_NOT_FOUND"
+
+
+def _histories_url(small_checkup_id: int) -> str:
+    return f"{_SMALL_URL}/{small_checkup_id}/criteria-histories"
+
+
+async def test_list_criteria_histories_returns_all_rows_newest_first(
+    client: AsyncClient,
+) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    small = await create_small_checkup()
+    imported = await create_small_checkup_criteria(small_checkup=small)
+    await client.put(_criteria_url(small.id), json=_CRITERIA_REQUEST, headers=headers)
+    await client.put(
+        _criteria_url(small.id),
+        json={**_CRITERIA_BODY, "maleMax": 70, "reason": "남성 기준 조정"},
+        headers=headers,
+    )
+
+    response = await client.get(_histories_url(small.id), headers=headers)
+
+    assert response.status_code == 200
+    rows = await SmallCheckupCriteria.filter(small_checkup_id=small.id).order_by("-id")
+    admin = await Account.get(id=rows[0].account_id)
+    data = response.json()["data"]
+    assert [item["id"] for item in data] == [row.id for row in rows]
+    assert data[0] == {
+        "id": rows[0].id,
+        "changedAt": to_kst(rows[0].created_at).isoformat(timespec="seconds"),
+        "accountName": admin.name,
+        "reason": "남성 기준 조정",
+        "isActive": True,
+        **_CRITERIA_BODY,
+        "maleMax": 70.0,
+    }
+    assert (data[1]["accountName"], data[1]["reason"], data[1]["isActive"]) == (
+        admin.name,
+        _CRITERIA_REASON,
+        False,
+    )
+    # 마이그레이션으로 넣은 기준은 바꾼 관리자와 사유가 없다.
+    assert (data[2]["id"], data[2]["accountName"], data[2]["reason"]) == (imported.id, None, None)
+
+
+async def test_list_criteria_histories_evaluation_item_returns_rows(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    small = await create_small_checkup(is_evaluation_use=True)
+    criteria = await create_small_checkup_criteria(small_checkup=small)
+
+    response = await client.get(_histories_url(small.id), headers=headers)
+
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["data"]] == [criteria.id]
+
+
+async def test_list_criteria_histories_without_criteria_returns_empty(
+    client: AsyncClient,
+) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    small = await create_small_checkup()
+
+    response = await client.get(_histories_url(small.id), headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["data"] == []
+
+
+async def test_list_criteria_histories_unknown_id_returns_404(client: AsyncClient) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+
+    response = await client.get(_histories_url(999999), headers=headers)
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "SMALL_CHECKUP_NOT_FOUND"
+
+
+async def test_list_criteria_histories_hospital_account_returns_403(client: AsyncClient) -> None:
+    center = await create_checkup_center()
+    headers = await _login_headers(client, account_role=AccountRole.USER, center_id=center.id)
+    small = await create_small_checkup()
+
+    response = await client.get(_histories_url(small.id), headers=headers)
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ADMIN_REQUIRED"

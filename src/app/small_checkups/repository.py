@@ -85,6 +85,20 @@ class SmallCheckupRepository:
             small_checkup_id=small_checkup_id, is_active=True
         )
 
+    async def exists_small_checkup(self, small_checkup_id: int) -> bool:
+        return await SmallCheckup.filter(id=small_checkup_id).exists()
+
+    async def find_criteria_histories(self, small_checkup_id: int) -> list[SmallCheckupCriteria]:
+        """그 소분류의 해석 기준 전부 (이 테이블이 이력이다).
+
+        최신순, 같은 시각이면 번호가 큰 것 먼저. 이름을 붙이려고 바꾼 계정을 함께 가져온다.
+        """
+        return (
+            await SmallCheckupCriteria.filter(small_checkup_id=small_checkup_id)
+            .select_related("account")
+            .order_by("-created_at", "-id")
+        )
+
     async def replace_criteria(
         self, small_checkup_id: int, values: dict[str, Any], *, account_id: int, reason: str
     ) -> SmallCheckupCriteria:

@@ -3,7 +3,7 @@ from typing import Annotated
 
 from pydantic import Field, StringConstraints
 
-from app.core.schemas import RequestSchema, Schema
+from app.core.schemas import KstDatetime, RequestSchema, Schema
 from app.enums.checkup_items import SmallCheckupValueType
 
 # 소분류 코드: CH 뒤에 숫자, 규칙은 대분류 코드(checkup_items)와 같다.
@@ -89,6 +89,36 @@ class CheckupCategorySummary(Schema):
 class SmallCheckupCriteriaResponse(Schema):
     """지금 쓰는 해석 기준."""
 
+    male_min: float | None = Field(description="남성 정상 범위 최소")
+    male_max: float | None = Field(description="남성 정상 범위 최대")
+    female_min: float | None = Field(description="여성 정상 범위 최소")
+    female_max: float | None = Field(description="여성 정상 범위 최대")
+    graph_male_min: float | None = Field(description="남성 그래프 범위 최소")
+    graph_male_max: float | None = Field(description="남성 그래프 범위 최대")
+    graph_female_min: float | None = Field(description="여성 그래프 범위 최소")
+    graph_female_max: float | None = Field(description="여성 그래프 범위 최대")
+    basic_graph_type: int = Field(description="기본 그래프 종류")
+    detail_graph_type: int = Field(
+        description="판정 방식. 1 min 이상 정상, 2 max 이하 정상, 3 min~max 정상, 5 정성"
+    )
+    is_positive: bool | None = Field(
+        description="정성 기준. 거짓이면 음성이 정상, 참이면 양성이 정상, 없으면 판정 안 함"
+    )
+
+
+class SmallCheckupCriteriaHistoryItem(Schema):
+    """해석 기준 변경 이력 한 줄. 기준 값은 그때 바꾼 값 11칸 전체다.
+
+    이전 값은 붙이지 않는다. 바로 아래 줄(바로 전 기준)과 비교한다.
+    """
+
+    id: int = Field(description="기준 번호")
+    changed_at: KstDatetime = Field(description="바꾼 시각 (그 기준이 생긴 시각)")
+    account_name: str | None = Field(
+        description="바꾼 관리자 이름. 마이그레이션으로 넣은 기준처럼 없으면 null"
+    )
+    reason: str | None = Field(description="바꾼 사유. 마이그레이션으로 넣은 기준처럼 없으면 null")
+    is_active: bool = Field(description="지금 쓰는 기준인지")
     male_min: float | None = Field(description="남성 정상 범위 최소")
     male_max: float | None = Field(description="남성 정상 범위 최대")
     female_min: float | None = Field(description="여성 정상 범위 최소")
