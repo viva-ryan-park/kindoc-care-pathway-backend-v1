@@ -457,6 +457,7 @@ async def test_list_accounts_query_passes_filters_and_returns_items(
                 "is_account_manager": False,
                 "is_locked": False,
                 "is_inactive": False,
+                "is_totp_registered": False,
             }
         ],
         "page_data": {"page": 2, "pages": 2, "size": 10, "total": 11},
@@ -565,6 +566,7 @@ async def test_get_account_detail_known_id_returns_all_shown_fields(
         "is_password_change_required": True,
         "is_locked": False,
         "is_inactive": False,
+        "is_totp_registered": False,
         "last_visit_at": visited_at,
         "last_visit_ip_address": "198.51.100.9",
         "last_visit_user_agent": "Chrome/1",

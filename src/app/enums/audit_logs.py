@@ -45,6 +45,9 @@ class AuditAction(StrEnum):
     # 로그인 때 2차 인증 번호가 틀렸거나 이미 쓴 번호다. 로그인 실패로 센다.
     # 번호를 보내지 않은 첫 요청(TOTP_REQUIRED)은 남기지 않는다.
     TOTP_FAILED = "TOTP_FAILED"
+    # 계정 관리자가 다른 계정의 2차 인증을 재설정했다 (LG-05). 그 계정의 로그인도 끝난다.
+    # 등록하지 않은 계정이라 바뀐 것이 없으면 남기지 않는다.
+    TOTP_RESET = "TOTP_RESET"
     # 계정 관리자가 다른 계정의 비밀번호를 초기화했다. 값은 남기지 않는다.
     CREDENTIAL_RESET = "CREDENTIAL_RESET"
     # after_value 에 저장한 칸 전부.

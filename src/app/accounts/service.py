@@ -461,6 +461,37 @@ class AccountService:
             )
         return await self.get_account_detail(account_id)
 
+    async def reset_totp(
+        self, account_id: int, account: CurrentAccount, client: ClientInfo
+    ) -> None:
+        """계정 관리자가 다른 계정의 2차 인증을 지운다 (LG-05). 그 계정의 로그인을 끝낸다.
+
+        관리자는 다음 로그인 때 다시 등록해야 하고, 병원 담당자는 등록하지 않은 상태가 된다.
+        등록하지 않은 계정이면 아무것도 바꾸지 않고 기록도 남기지 않는다.
+        동시에 누른 두 재설정 가운데 하나만 기록되게 하려는 것이다.
+
+        - 없는 계정: AccountNotFoundError (404)
+        - 내 계정: OwnAccountChangeNotAllowedError (422)
+        """
+        async with in_transaction(DEFAULT_CONNECTION):
+            target = await self.repository.get_account(account_id)
+            if target is None:
+                raise AccountNotFoundError()
+            if target.id == account.id:
+                raise OwnAccountChangeNotAllowedError()
+            if not await self.repository.delete_totp_registration(target.id):
+                return
+            await self.audit_service.record(
+                AuditEntry(
+                    action=AuditAction.TOTP_RESET,
+                    actor=account_actor(account),
+                    target_type=AuditTargetType.ACCOUNT,
+                    target_id=str(target.id),
+                    ip_address=client.ip_address,
+                    user_agent=client.user_agent,
+                )
+            )
+
     async def unlock_account(
         self, account_id: int, account: CurrentAccount, client: ClientInfo
     ) -> None:
@@ -650,6 +681,7 @@ def _to_list_item(account: Account, *, is_locked: bool, is_inactive: bool) -> Ac
         is_account_manager=account.is_account_manager,
         is_locked=is_locked,
         is_inactive=is_inactive,
+        is_totp_registered=_is_totp_registered(account),
     )
 
 
@@ -686,6 +718,7 @@ def _to_detail_response(
         is_password_change_required=account.is_password_change_required,
         is_locked=is_locked,
         is_inactive=is_inactive,
+        is_totp_registered=_is_totp_registered(account),
         last_visit_at=account.last_visit_at,
         last_visit_ip_address=account.last_visit_ip_address,
         last_visit_user_agent=account.last_visit_user_agent,

@@ -199,6 +199,7 @@ class AccountListItem(Schema):
     is_inactive: bool = Field(
         description="오래 접속하지 않아 로그인이 막혔는지 (보안 점검표 AC-05)"
     )
+    is_totp_registered: bool = Field(description="2차 인증을 등록했는지")
 
 
 class AccountDetailResponse(Schema):
@@ -224,6 +225,9 @@ class AccountDetailResponse(Schema):
     )
     is_inactive: bool = Field(
         description="오래 접속하지 않아 로그인이 막혔는지 (보안 점검표 AC-05)"
+    )
+    is_totp_registered: bool = Field(
+        description="2차 인증을 등록했는지. 참이면 계정 관리자가 재설정할 수 있다"
     )
     last_visit_at: KstDatetime | None = Field(description="마지막 접속 시각. 접속한 적 없으면 null")
     last_visit_ip_address: str | None = Field(description="마지막 접속 IP")

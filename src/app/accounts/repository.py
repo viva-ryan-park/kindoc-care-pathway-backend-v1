@@ -95,6 +95,24 @@ class AccountRepository:
         )
         return updated_count > 0
 
+    async def delete_totp_registration(self, account_id: int) -> bool:
+        """2차 인증 비밀값을 지우고 리프레시 토큰을 비워 로그인을 끝낸다. 지웠으면 True.
+
+        등록한 계정에만 걸어, 동시에 온 두 재설정 가운데 하나만 True 가 된다.
+        """
+        # 쿼리 update 는 updated_at 을 자동으로 바꾸지 않는다. 사람이 한 계정 변경이라 바꾼다.
+        updated_count = await Account.filter(
+            id=account_id, totp_registered_at__isnull=False
+        ).update(
+            updated_at=datetime.now(UTC),
+            totp_secret_encrypted=None,
+            totp_registered_at=None,
+            totp_last_used_step=None,
+            refresh_token_hash="",
+            refresh_token_expires_at=None,
+        )
+        return updated_count > 0
+
     async def update_totp_last_used_step(self, account_id: int, step: int) -> bool:
         """마지막으로 쓴 시간 구간보다 뒤일 때만 바꾼다. 바꿨으면 True.
 

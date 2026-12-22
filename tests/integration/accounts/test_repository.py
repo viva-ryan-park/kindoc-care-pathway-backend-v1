@@ -729,3 +729,31 @@ async def test_update_totp_last_used_step_unregistered_returns_false(
 
     assert await repository.update_totp_last_used_step(account.id, 100) is False
     assert (await Account.get(id=account.id)).totp_last_used_step is None
+
+
+async def test_delete_totp_registration_registered_clears_once_and_ends_login(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account(refresh_token_hash="a" * 64)
+    await Account.filter(id=account.id).update(totp_last_used_step=100)
+
+    first = await repository.delete_totp_registration(account.id)
+    second = await repository.delete_totp_registration(account.id)
+
+    assert (first, second) == (True, False)
+    saved = await Account.get(id=account.id)
+    assert (saved.totp_secret_encrypted, saved.totp_registered_at, saved.totp_last_used_step) == (
+        None,
+        None,
+        None,
+    )
+    assert (saved.refresh_token_hash, saved.refresh_token_expires_at) == ("", None)
+
+
+async def test_delete_totp_registration_unregistered_keeps_login(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account(is_totp_registered=False, refresh_token_hash="a" * 64)
+
+    assert await repository.delete_totp_registration(account.id) is False
+    assert (await Account.get(id=account.id)).refresh_token_hash == "a" * 64

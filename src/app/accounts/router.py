@@ -196,6 +196,30 @@ async def reset_account_password(
 
 
 @router.delete(
+    "/{accountId}/totp",
+    response_model=None,
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="계정 2차 인증 재설정",
+)
+async def reset_account_totp(
+    account_id: Annotated[int, Path(alias="accountId", description="계정 번호")],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_manager)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[AccountService, Depends(get_account_service)],
+) -> None:
+    """계정 관리자만 쓴다. 2차 인증을 잃어버린 계정의 등록을 지운다.
+
+    그 계정의 지금 로그인은 바로 끝난다. 관리자는 다음 로그인 때 다시 등록해야 하고,
+    병원 담당자는 등록하지 않은 상태가 된다. 등록하지 않은 계정이어도 204 다 (바꾸는 것 없음).
+
+    - 403 ACCOUNT_MANAGER_REQUIRED: 계정 관리 권한이 없음 (병원 담당자는 ADMIN_REQUIRED)
+    - 404 ACCOUNT_NOT_FOUND: 없는 계정
+    - 422 OWN_ACCOUNT_CHANGE_NOT_ALLOWED: 내 계정
+    """
+    await service.reset_totp(account_id, current_account, client)
+
+
+@router.delete(
     "/{accountId}/lock",
     response_model=None,
     status_code=status.HTTP_204_NO_CONTENT,

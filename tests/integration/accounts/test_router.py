@@ -138,6 +138,7 @@ async def test_list_accounts_admin_returns_page(client: AsyncClient) -> None:
                 "isAccountManager": True,
                 "isLocked": False,
                 "isInactive": False,
+                "isTotpRegistered": True,
             },
             {
                 "id": user.id,
@@ -152,6 +153,7 @@ async def test_list_accounts_admin_returns_page(client: AsyncClient) -> None:
                 "isAccountManager": False,
                 "isLocked": False,
                 "isInactive": False,
+                "isTotpRegistered": False,
             },
         ],
         "pageData": {"page": 1, "pages": 1, "size": 50, "total": 2},
@@ -265,6 +267,7 @@ async def test_get_account_admin_returns_detail(client: AsyncClient) -> None:
         "isPasswordChangeRequired": True,
         "isLocked": False,
         "isInactive": False,
+        "isTotpRegistered": False,
         "lastVisitAt": None,
         "lastVisitIpAddress": None,
         "lastVisitUserAgent": None,
@@ -394,6 +397,7 @@ async def test_create_account_manager_returns_201_with_detail(client: AsyncClien
         "isPasswordChangeRequired": True,
         "isLocked": False,
         "isInactive": False,
+        "isTotpRegistered": False,
         "lastVisitAt": None,
         "lastVisitIpAddress": None,
         "lastVisitUserAgent": None,
@@ -1051,3 +1055,116 @@ async def test_list_accounts_manager_and_login_blocked_filters_return_matching(
     assert [item["id"] for item in blocked_managers.json()["data"]["items"]] == [locked_manager.id]
     assert blocked_managers.json()["data"]["pageData"]["total"] == 1
     assert [item["email"] for item in not_managers.json()["data"]["items"]] == ["park@kindoc.care"]
+
+
+async def test_reset_account_totp_manager_returns_204_and_ends_login(
+    client: AsyncClient,
+) -> None:
+    headers = await _manager_headers(client)
+    target = await create_account(email="kim@kindoc.care")
+    target_token = await _login(client, "kim@kindoc.care")
+    before = await client.get(f"{_ACCOUNTS_URL}/{target.id}", headers=headers)
+
+    response = await client.delete(
+        f"{_ACCOUNTS_URL}/{target.id}/totp",
+        headers=headers | {"X-Forwarded-For": "198.51.100.9", "User-Agent": "Chrome/1"},
+    )
+
+    assert before.json()["data"]["isTotpRegistered"] is True
+    assert response.status_code == 204
+    assert response.content == b""
+    saved = await Account.get(id=target.id)
+    assert (saved.totp_secret_encrypted, saved.totp_registered_at, saved.totp_last_used_step) == (
+        None,
+        None,
+        None,
+    )
+    assert saved.refresh_token_hash == ""
+    assert saved.updated_at > target.updated_at
+    [log] = await AuditLog.filter(action=AuditAction.TOTP_RESET)
+    assert (log.target_id, log.before_value, log.after_value) == (str(target.id), None, None)
+    assert (log.ip_address, log.user_agent) == ("198.51.100.9", "Chrome/1")
+    # 그 계정의 로그인은 끝났다.
+    me = await client.get(_ME_URL, headers=_bearer(target_token))
+    assert me.status_code == 401
+    # 다시 로그인하면 번호 없이 들어오고, 관리자라 다시 등록해야 한다.
+    login = await client.post(
+        "/api/v1/auth/login", json={"email": "kim@kindoc.care", "password": PASSWORD}
+    )
+    assert login.json()["data"]["isTotpSetupRequired"] is True
+    detail = await client.get(f"{_ACCOUNTS_URL}/{target.id}", headers=headers)
+    assert detail.json()["data"]["isTotpRegistered"] is False
+
+
+async def test_reset_account_totp_unregistered_returns_204_without_change(
+    client: AsyncClient,
+) -> None:
+    headers = await _manager_headers(client)
+    center = await create_checkup_center()
+    target = await create_account(
+        email="kim@kindoc.care", account_role=AccountRole.USER, center_id=center.id
+    )
+    target_token = await _login(client, "kim@kindoc.care")
+
+    response = await client.delete(f"{_ACCOUNTS_URL}/{target.id}/totp", headers=headers)
+
+    assert response.status_code == 204
+    assert not await AuditLog.filter(action=AuditAction.TOTP_RESET).exists()
+    # 바꾼 것이 없으므로 그 계정의 로그인도 그대로다.
+    me = await client.get(_ME_URL, headers=_bearer(target_token))
+    assert me.status_code == 200
+
+
+async def test_reset_account_totp_own_account_returns_422(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    manager = await Account.get(email="admin@kindoc.care")
+
+    response = await client.delete(f"{_ACCOUNTS_URL}/{manager.id}/totp", headers=headers)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "OWN_ACCOUNT_CHANGE_NOT_ALLOWED"
+    assert (await Account.get(id=manager.id)).totp_registered_at is not None
+
+
+async def test_reset_account_totp_unknown_id_returns_404(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+
+    response = await client.delete(f"{_ACCOUNTS_URL}/999999/totp", headers=headers)
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "ACCOUNT_NOT_FOUND"
+
+
+async def test_reset_account_totp_without_manager_permission_returns_403(
+    client: AsyncClient,
+) -> None:
+    await create_account(email="admin@kindoc.care", is_account_manager=False)
+    target = await create_account(email="kim@kindoc.care")
+    access_token = await _login(client, "admin@kindoc.care")
+
+    response = await client.delete(
+        f"{_ACCOUNTS_URL}/{target.id}/totp", headers=_bearer(access_token)
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ACCOUNT_MANAGER_REQUIRED"
+    assert (await Account.get(id=target.id)).totp_registered_at is not None
+
+
+async def test_reset_account_totp_hospital_account_returns_403(client: AsyncClient) -> None:
+    center = await create_checkup_center()
+    await create_account(
+        email="kim@kindoc.care",
+        account_role=AccountRole.USER,
+        center_id=center.id,
+        is_account_manager=True,
+    )
+    target = await create_account(email="admin@kindoc.care")
+    access_token = await _login(client, "kim@kindoc.care")
+
+    response = await client.delete(
+        f"{_ACCOUNTS_URL}/{target.id}/totp", headers=_bearer(access_token)
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ADMIN_REQUIRED"
