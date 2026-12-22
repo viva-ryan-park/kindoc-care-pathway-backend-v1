@@ -1,7 +1,11 @@
 from dataclasses import dataclass
-from typing import Any, Protocol
+from datetime import datetime
+from typing import Annotated, Any, Protocol, Self
 
-from app.enums.access_logs import AccessAction
+from pydantic import Field, StringConstraints, model_validator
+
+from app.core.schemas import RequestSchema
+from app.enums.access_logs import AccessAction, AccessReason
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditActorType
 
@@ -33,6 +37,14 @@ class AccessEntry:
 
 
 @dataclass(frozen=True)
+class AccessReasonData:
+    """열람 사유. 등록한 사유를 찾아 열람 기록에 옮길 때 쓴다."""
+
+    reason_code: AccessReason
+    reason_detail: str | None
+
+
+@dataclass(frozen=True)
 class AccessLogCreateData:
     """service → repository 전달용."""
 
@@ -40,3 +52,41 @@ class AccessLogCreateData:
     actor_type: AuditActorType
     center_id: int | None
     request_id: str | None
+    reason: AccessReasonData | None
+
+
+@dataclass(frozen=True)
+class AccessReasonCreateData:
+    """service → repository 전달용."""
+
+    account_id: int
+    checkup_result_id: int
+    logged_in_at: datetime
+    reason: AccessReasonData
+
+
+_REASON_DETAIL_MAX_LENGTH = 255
+
+
+class AccessReasonCreateRequest(RequestSchema):
+    reason_code: AccessReason = Field(
+        description="열람 사유. CUSTOMER_INQUIRY 고객 문의 대응, ERROR_CHECK 오류 확인, "
+        "CORRECTION_REQUEST 데이터 정정 요청 처리, ETC 기타"
+    )
+    reason_detail: (
+        Annotated[
+            str, StringConstraints(strip_whitespace=True, max_length=_REASON_DETAIL_MAX_LENGTH)
+        ]
+        | None
+    ) = Field(
+        default=None,
+        description="상세 사유 (255자까지). 사유가 ETC 면 반드시 적는다. 앞뒤 공백은 지운다",
+    )
+
+    @model_validator(mode="after")
+    def _check_detail(self) -> Self:
+        if self.reason_detail == "":
+            self.reason_detail = None
+        if self.reason_code == AccessReason.ETC and self.reason_detail is None:
+            raise ValueError("기타를 고르면 상세 사유를 적어 주세요.")
+        return self

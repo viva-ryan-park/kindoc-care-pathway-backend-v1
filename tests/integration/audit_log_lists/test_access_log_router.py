@@ -86,6 +86,8 @@ async def test_list_access_logs_returns_all_fields_newest_first(client: AsyncCli
         "action": "VIEW",
         "checkupResultId": 9001,
         "detail": None,
+        "reasonCode": None,
+        "reasonDetail": None,
         "ipAddress": "203.0.113.7",
         "userAgent": "Chrome/1",
         "requestId": "req-2",

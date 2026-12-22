@@ -20,7 +20,7 @@ from app.audit_log_lists.service import AuditLogListService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
 from app.db.models import AccessLog, AuditLog
-from app.enums.access_logs import AccessAction
+from app.enums.access_logs import AccessAction, AccessReason
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
 from app.lib.timezones import KST
@@ -235,6 +235,8 @@ def _access_log(mocker: MockerFixture, *, id: int, center_id: int | None) -> Acc
         action=AccessAction.VIEW,
         checkup_result_id=9001,
         detail=None,
+        reason_code=AccessReason.ETC,
+        reason_detail="보험 청구 확인",
         ip_address="203.0.113.7",
         user_agent="Chrome/1",
         request_id="req-2",
@@ -328,6 +330,8 @@ async def test_list_access_logs_maps_all_fields_and_names(
         "action": "VIEW",
         "checkupResultId": 9001,
         "detail": None,
+        "reasonCode": "ETC",
+        "reasonDetail": "보험 청구 확인",
         "ipAddress": "203.0.113.7",
         "userAgent": "Chrome/1",
         "requestId": "req-2",

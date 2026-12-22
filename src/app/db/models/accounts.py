@@ -61,6 +61,10 @@ class Account(Model, BaseMixin):
     inactivity_released_at = fields.DatetimeField(
         null=True, description="관리자가 미사용 차단을 푼 시각"
     )
+    # 토큰 갱신·비밀번호 변경으로는 바뀌지 않는다. 관리자의 열람 사유가 이 로그인 동안만 통한다.
+    logged_in_at = fields.DatetimeField(
+        null=True, description="이번 로그인을 한 시각. 로그인한 적 없으면 비어 있다"
+    )
     # 2차 인증 (보안 준수 기준 LG-03·LG-04). 비밀값은 암호화해 넣고 응답·로그에 내보내지 않는다.
     totp_secret_encrypted = fields.CharField(
         max_length=255,

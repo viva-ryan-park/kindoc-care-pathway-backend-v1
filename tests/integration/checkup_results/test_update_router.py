@@ -31,6 +31,7 @@ from app.enums.checkup_results import (
     SummaryKind,
     SummaryState,
 )
+from tests.access_reasons import register_access_reason
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.factories.checkup_items import create_small_checkup, create_small_checkup_criteria
@@ -296,6 +297,7 @@ async def test_update_checkup_result_cleared_hospital_summary_adds_empty_row(
     response = await client.put(
         f"{_URL}/{checkup_result_id}", json=_body(hospitalSummary=cleared), headers=headers
     )
+    await register_access_reason(client, headers, checkup_result_id)
     detail = await client.get(f"{_URL}/{checkup_result_id}", headers=headers)
 
     assert response.status_code == 200

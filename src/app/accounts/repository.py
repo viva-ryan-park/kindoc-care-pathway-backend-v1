@@ -79,6 +79,8 @@ class AccountRepository:
             last_visit_at=record.visited_at,
             last_visit_ip_address=record.ip_address,
             last_visit_user_agent=record.user_agent,
+            # 초 아래까지 넣어, 같은 초에 다시 로그인해도 이전 로그인과 구분한다.
+            logged_in_at=datetime.now(UTC),
         )
 
     async def update_totp_registration(self, data: TotpRegistrationData) -> bool:

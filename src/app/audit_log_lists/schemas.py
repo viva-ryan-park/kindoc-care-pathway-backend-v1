@@ -6,7 +6,7 @@ from pydantic import Field, StringConstraints, model_validator
 
 from app.core.pagination import PageQuery
 from app.core.schemas import KstDatetime, Schema
-from app.enums.access_logs import AccessAction
+from app.enums.access_logs import AccessAction, AccessReason
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
 
 # DB 칸 길이와 같다 (audit_logs.target_id).
@@ -100,6 +100,10 @@ class AccessLogListItem(Schema):
     action: AccessAction = Field(description="행위")
     checkup_result_id: int | None = Field(description="본 검진 결과 번호. 검색이면 null")
     detail: dict[str, Any] | None = Field(description="검색 조건. 상세 열람이면 null")
+    reason_code: AccessReason | None = Field(
+        description="관리자의 열람 사유. 관리자의 상세 열람(VIEW)에만 있고 그 밖에는 null"
+    )
+    reason_detail: str | None = Field(description="관리자가 적은 상세 사유. 없으면 null")
     ip_address: str | None = Field(description="요청한 IP")
     user_agent: str | None = Field(description="요청한 브라우저 정보")
     request_id: str | None = Field(description="요청 ID")

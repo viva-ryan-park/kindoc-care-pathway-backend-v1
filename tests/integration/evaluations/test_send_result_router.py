@@ -29,6 +29,7 @@ from app.enums.checkup_results import (
 )
 from app.integrations.msghub.models import UmsMsg
 from app.lib.timezones import KST
+from tests.access_reasons import register_access_reason
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_items import create_small_checkup
 from tests.factories.checkup_results import create_checkup_result_dispatch
@@ -117,9 +118,10 @@ async def _statuses(dispatch: CheckupResultDispatch) -> list[EvaluationSendStatu
 
 
 async def _detail(client: AsyncClient, dispatch: CheckupResultDispatch) -> dict[str, Any]:
+    headers = await _headers(client)
+    await register_access_reason(client, headers, dispatch.checkup_result_id)
     response = await client.get(
-        f"/api/v1/checkup-results/{dispatch.checkup_result_id}/evaluations",
-        headers=await _headers(client),
+        f"/api/v1/checkup-results/{dispatch.checkup_result_id}/evaluations", headers=headers
     )
     assert response.status_code == 200, response.text
     data: dict[str, Any] = response.json()["data"]

@@ -1,16 +1,25 @@
 """AccessLogService 단위 테스트 — repository 를 mock 으로 바꿔 넘기는 값만 본다."""
 
+from dataclasses import replace
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
 from pytest_mock import MockerFixture
 
+from app.access_logs.exceptions import AccessReasonRequiredError, CheckupResultNotFoundError
 from app.access_logs.repository import AccessLogRepository
-from app.access_logs.schemas import AccessEntry, AccessLogCreateData
+from app.access_logs.schemas import (
+    AccessEntry,
+    AccessLogCreateData,
+    AccessReasonCreateData,
+    AccessReasonCreateRequest,
+    AccessReasonData,
+)
 from app.access_logs.service import AccessLogService
 from app.auth.schemas import CurrentAccount
 from app.core.context import request_id_var
-from app.enums.access_logs import AccessAction
+from app.enums.access_logs import AccessAction, AccessReason
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditActorType
 
@@ -28,6 +37,8 @@ _ADMIN = CurrentAccount(
 _HOSPITAL_USER = _ADMIN.model_copy(
     update={"id": 2, "name": "이담당", "account_role": AccountRole.USER, "center_id": 7}
 )
+_LOGGED_IN_AT = datetime(2026, 12, 22, 1, tzinfo=UTC)
+_REASON = AccessReasonData(reason_code=AccessReason.ERROR_CHECK, reason_detail=None)
 
 
 @pytest.fixture
@@ -65,7 +76,11 @@ async def test_record_hospital_user_passes_user_type_center_and_request_id(
 
     repository.create_access_log.assert_awaited_once_with(
         AccessLogCreateData(
-            entry=entry, actor_type=AuditActorType.USER, center_id=7, request_id="req-1"
+            entry=entry,
+            actor_type=AuditActorType.USER,
+            center_id=7,
+            request_id="req-1",
+            reason=None,
         )
     )
 
@@ -75,6 +90,8 @@ async def test_record_admin_passes_admin_type_without_center(
 ) -> None:
     # 관리자에게 center_id 가 있어도 비운다.
     admin = _ADMIN.model_copy(update={"center_id": 3})
+    repository.get_logged_in_at.return_value = _LOGGED_IN_AT
+    repository.get_latest_access_reason.return_value = _REASON
 
     await service.record(_entry(account=admin))
 
@@ -108,3 +125,106 @@ async def test_record_save_fails_raises_error(
 
     with pytest.raises(RuntimeError):
         await service.record(_entry())
+
+
+async def test_record_admin_view_passes_reason_of_current_login(
+    service: AccessLogService, repository: AsyncMock
+) -> None:
+    repository.get_logged_in_at.return_value = _LOGGED_IN_AT
+    repository.get_latest_access_reason.return_value = _REASON
+
+    await service.record(_entry(account=_ADMIN))
+
+    repository.get_latest_access_reason.assert_awaited_once_with(1, 10, _LOGGED_IN_AT)
+    data: AccessLogCreateData = repository.create_access_log.await_args.args[0]
+    assert data.reason == _REASON
+
+
+async def test_record_admin_view_without_reason_raises_error(
+    service: AccessLogService, repository: AsyncMock
+) -> None:
+    repository.get_logged_in_at.return_value = _LOGGED_IN_AT
+    repository.get_latest_access_reason.return_value = None
+
+    with pytest.raises(AccessReasonRequiredError):
+        await service.record(_entry(account=_ADMIN))
+
+    repository.create_access_log.assert_not_awaited()
+
+
+async def test_record_admin_view_without_login_time_raises_error(
+    service: AccessLogService, repository: AsyncMock
+) -> None:
+    repository.get_logged_in_at.return_value = None
+
+    with pytest.raises(AccessReasonRequiredError):
+        await service.record(_entry(account=_ADMIN))
+
+    repository.get_latest_access_reason.assert_not_awaited()
+    repository.create_access_log.assert_not_awaited()
+
+
+async def test_record_admin_search_passes_no_reason(
+    service: AccessLogService, repository: AsyncMock
+) -> None:
+    entry = replace(_entry(account=_ADMIN), action=AccessAction.SEARCH, checkup_result_id=None)
+
+    await service.record(entry)
+
+    repository.get_logged_in_at.assert_not_awaited()
+    data: AccessLogCreateData = repository.create_access_log.await_args.args[0]
+    assert data.reason is None
+
+
+async def test_record_hospital_user_view_skips_reason(
+    service: AccessLogService, repository: AsyncMock
+) -> None:
+    await service.record(_entry())
+
+    repository.get_logged_in_at.assert_not_awaited()
+
+
+async def test_register_reason_saves_with_login_time(
+    service: AccessLogService, repository: AsyncMock
+) -> None:
+    repository.exists_checkup_result.return_value = True
+    repository.get_logged_in_at.return_value = _LOGGED_IN_AT
+    request = AccessReasonCreateRequest.model_validate(
+        {"reason_code": "ETC", "reason_detail": "보험 청구 확인"}, by_name=True
+    )
+
+    await service.register_reason(10, request, _ADMIN)
+
+    repository.create_access_reason.assert_awaited_once_with(
+        AccessReasonCreateData(
+            account_id=1,
+            checkup_result_id=10,
+            logged_in_at=_LOGGED_IN_AT,
+            reason=AccessReasonData(reason_code=AccessReason.ETC, reason_detail="보험 청구 확인"),
+        )
+    )
+
+
+async def test_register_reason_unknown_result_raises_not_found(
+    service: AccessLogService, repository: AsyncMock
+) -> None:
+    repository.exists_checkup_result.return_value = False
+    request = AccessReasonCreateRequest.model_validate({"reason_code": "ERROR_CHECK"}, by_name=True)
+
+    with pytest.raises(CheckupResultNotFoundError):
+        await service.register_reason(10, request, _ADMIN)
+
+    repository.create_access_reason.assert_not_awaited()
+
+
+async def test_register_reason_without_login_time_raises_error(
+    service: AccessLogService, repository: AsyncMock
+) -> None:
+    repository.exists_checkup_result.return_value = True
+    repository.get_logged_in_at.return_value = None
+    request = AccessReasonCreateRequest.model_validate({"reason_code": "ERROR_CHECK"}, by_name=True)
+
+    with pytest.raises(AccessReasonRequiredError):
+        await service.register_reason(10, request, _ADMIN)
+
+    repository.create_access_reason.assert_not_awaited()

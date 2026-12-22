@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter
 
+from app.access_logs.router import router as access_reason_router
 from app.accounts.router import router as accounts_router
 from app.ai_summaries.router import evaluation_callback_router as ai_evaluation_callback_router
 from app.ai_summaries.router import regeneration_router as ai_summary_regeneration_router
@@ -47,6 +48,7 @@ api_router.include_router(checkup_result_uploads_router)
 api_router.include_router(checkup_results_router)
 # /checkup-results/{id} 는 고정 경로(bulk-template 등) 뒤에 둔다.
 api_router.include_router(checkup_result_details_router)
+api_router.include_router(access_reason_router)
 api_router.include_router(checkup_result_summaries_router)
 api_router.include_router(follow_up_reports_router)
 api_router.include_router(evaluations_router)

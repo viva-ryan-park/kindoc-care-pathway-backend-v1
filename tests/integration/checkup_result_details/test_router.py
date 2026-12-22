@@ -23,6 +23,7 @@ from app.enums.audit_logs import AuditActorType
 from app.enums.checkup_centers import CenterAccessScope
 from app.enums.checkup_results import CheckupType, SendState, SummaryKind, SummaryState
 from app.lib.timezones import to_kst
+from tests.access_reasons import register_access_reason
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.factories.checkup_items import (
@@ -68,6 +69,7 @@ async def _given_result(
 
 
 async def _get(client: AsyncClient, headers: dict[str, str], checkup_result_id: int) -> Any:
+    await register_access_reason(client, headers, checkup_result_id)
     return await client.get(f"/api/v1/checkup-results/{checkup_result_id}", headers=headers)
 
 

@@ -23,6 +23,7 @@ from app.enums.checkup_results import (
     EvaluationState,
 )
 from app.lib.timezones import to_kst
+from tests.access_reasons import register_access_reason
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.factories.checkup_items import (
@@ -75,6 +76,7 @@ async def _given_schedule(
 
 
 async def _get(client: AsyncClient, headers: dict[str, str], checkup_result_id: int) -> Any:
+    await register_access_reason(client, headers, checkup_result_id)
     response = await client.get(_url(checkup_result_id), headers=headers)
     assert response.status_code == 200, response.text
     return response.json()["data"]

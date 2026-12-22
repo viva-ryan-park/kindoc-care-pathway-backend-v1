@@ -163,6 +163,8 @@ def _to_access_item(log: AccessLog, center_names: dict[int, str]) -> AccessLogLi
         action=log.action,
         checkup_result_id=log.checkup_result_id,
         detail=log.detail,
+        reason_code=log.reason_code,
+        reason_detail=log.reason_detail,
         ip_address=log.ip_address,
         user_agent=log.user_agent,
         request_id=log.request_id,

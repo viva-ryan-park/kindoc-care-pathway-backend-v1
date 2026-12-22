@@ -186,8 +186,10 @@ async def test_update_login_valid_record_saves_only_that_account(
         "2001:db8::1",
         "Mozilla/5.0",
     )
+    assert saved.logged_in_at is not None
     untouched = await Account.get(id=other.id)
     assert (untouched.refresh_token_hash, untouched.last_visit_at) == ("", None)
+    assert untouched.logged_in_at is None
 
 
 async def test_get_account_by_user_key_known_key_returns_account(
