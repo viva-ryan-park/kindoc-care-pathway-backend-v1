@@ -148,7 +148,7 @@ async def delete_checkup_center(
     """계정이 붙지 않은 센터만 지운다. 병원대분류는 그대로 둔다.
 
     - 404 CENTER_NOT_FOUND: 없는 센터
-    - 409 CENTER_IN_USE: 계정이 붙은 센터. 운영 여부를 끈다
+    - 409 CENTER_IN_USE: 계정이나 검진 결과가 붙은 센터. 삭제 대신 운영 여부를 끈다
     """
     await service.delete_checkup_center(center_id, current_account, client)
 

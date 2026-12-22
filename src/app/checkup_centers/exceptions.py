@@ -25,7 +25,10 @@ class CenterCodeDuplicatedError(ConflictError):
 
 class CenterInUseError(ConflictError):
     code = "CENTER_IN_USE"
-    message = "사용 중인 센터는 삭제할 수 없습니다. 사용 여부를 꺼 주세요."
+    message = (
+        "계정이나 검진 결과가 있는 센터는 삭제할 수 없습니다. "
+        "삭제 대신 운영 여부를 운영 안 함으로 바꿔 주세요."
+    )
 
 
 class CenterNotOperatingError(BusinessRuleError):

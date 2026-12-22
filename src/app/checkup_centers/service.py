@@ -230,7 +230,7 @@ class CheckupCenterService:
         """센터를 지우고 지우기 전 값을 감사 기록에 남긴다. 병원대분류는 그대로 둔다.
 
         - 없는 센터: CheckupCenterNotFoundError (404)
-        - 계정이 붙은 센터: CenterInUseError (409)
+        - 계정이나 검진 결과가 붙은 센터: CenterInUseError (409)
         """
         try:
             async with in_transaction(DEFAULT_CONNECTION):
@@ -248,7 +248,7 @@ class CheckupCenterService:
                     before_value=before_value,
                 )
         except IntegrityError as error:
-            # 계정이 붙은 센터는 외래키(RESTRICT)가 막는다.
+            # 계정이나 검진 결과가 붙은 센터는 외래키(RESTRICT)가 막는다.
             raise CenterInUseError() from error
 
     async def list_center_groups(self) -> list[CenterGroupResponse]:
