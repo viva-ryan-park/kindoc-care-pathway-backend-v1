@@ -128,25 +128,22 @@ class CheckupCenterCreateRequest(RequestSchema):
 
 
 class CheckupCenterUpdateRequest(RequestSchema):
-    """센터 수정. 보낸 칸만 바꾼다. isGroup 과 groupName 은 함께 보낸다."""
+    """센터 수정. 모든 칸을 받아 통째로 바꾼다. 병원코드는 등록 때만 정하고 바꾸지 않는다."""
 
-    name: _CenterName | None = Field(default=None, description="병원명")
-    code: _CenterCode | None = Field(default=None, description="병원코드 (H 뒤에 숫자, 30자 이하)")
-    category: _HospitalCategoryName | None = Field(
-        default=None, description="병원카테고리 이름 (예: 종합병원)"
-    )
-    tel: _Tel | None = Field(default=None, description="연락처")
-    address: _Address | None = Field(default=None, description="주소")
-    is_group: bool | None = Field(default=None, description="병원대분류가 있는지")
+    name: _CenterName = Field(description="병원명")
+    category: _HospitalCategoryName = Field(description="병원카테고리 이름 (예: 종합병원)")
+    tel: _Tel = Field(description="연락처")
+    address: _Address = Field(description="주소")
+    is_group: bool = Field(description="병원대분류가 있는지")
     group_name: _GroupName | None = Field(
-        default=None, description="병원대분류 이름. isGroup 이 거짓이면 보내도 쓰지 않는다"
+        default=None,
+        description="병원대분류 이름. isGroup 이 참이면 필수, "
+        "거짓이면 생략할 수 있고 보내도 쓰지 않는다",
     )
-    is_operation: bool | None = Field(default=None, description="운영 여부")
+    is_operation: bool = Field(description="운영 여부")
 
     @model_validator(mode="after")
-    def _check_group(self) -> Self:
-        if (self.is_group is None) != (self.group_name is None):
-            raise ValueError("isGroup 과 groupName 은 함께 보내야 합니다.")
+    def _check_group_name(self) -> Self:
         if self.is_group and not self.group_name:
             raise ValueError(_GROUP_NAME_REQUIRED_MESSAGE)
         return self

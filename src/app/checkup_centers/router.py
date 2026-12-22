@@ -109,7 +109,7 @@ async def get_checkup_center(
     return ok(await service.get_checkup_center(center_id))
 
 
-@router.patch(
+@router.put(
     "/{centerId}",
     response_model=ApiResponse[CheckupCenterResponse],
     status_code=status.HTTP_200_OK,
@@ -122,12 +122,11 @@ async def update_checkup_center(
     client: Annotated[ClientInfo, Depends(get_client_info)],
     service: Annotated[CheckupCenterService, Depends(get_checkup_center_service)],
 ) -> ApiResponse[CheckupCenterResponse]:
-    """보낸 칸만 바꾼다. isGroup 과 groupName 은 함께 보낸다. 응답은 센터 상세와 같다.
+    """모든 칸을 받아 통째로 바꾼다. 병원코드는 바꾸지 않는다. 응답은 센터 상세와 같다.
 
     - 404 CENTER_NOT_FOUND: 없는 센터
     - 404 HOSPITAL_CATEGORY_NOT_FOUND: 없는 병원카테고리 이름
-    - 409 CENTER_CODE_DUPLICATED: 다른 센터가 쓰는 병원코드
-    - 400 VALIDATION_ERROR: 형식이 틀림, isGroup·groupName 중 하나만 보냄,
+    - 400 VALIDATION_ERROR: 칸이 빠졌거나 형식이 틀림, code 처럼 받지 않는 칸을 보냄,
       병원대분류가 있는데 이름이 비어 있음
     """
     return ok(await service.update_checkup_center(center_id, request, current_account, client))

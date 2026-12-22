@@ -270,7 +270,16 @@ def _create_request(**fields: object) -> CheckupCenterCreateRequest:
 
 
 def _update_request(**fields: object) -> CheckupCenterUpdateRequest:
-    return CheckupCenterUpdateRequest.model_validate(fields, by_name=True)
+    """기본값은 _center 의 지금 값과 같다 (병원대분류 없음)."""
+    values: dict[str, object] = {
+        "name": "강남센터",
+        "category": "종합병원",
+        "tel": "0212345678",
+        "address": "서울 강남구 테헤란로 123, 5층",
+        "is_group": False,
+        "is_operation": True,
+    }
+    return CheckupCenterUpdateRequest.model_validate(values | fields, by_name=True)
 
 
 def _entry(
@@ -434,8 +443,9 @@ async def test_update_checkup_center_changed_fields_saves_and_records_only_chang
 ) -> None:
     center = _center(mocker, id=12)
     repository.get_checkup_center.return_value = center
-    # 연락처는 지금 값과 같아 바뀐 칸에 들어가지 않는다.
-    request = _update_request(name="강남센터2", tel="0212345678", is_operation=False)
+    repository.get_hospital_category_by_name.return_value = _category(mocker)
+    # 나머지 칸은 지금 값과 같아 바뀐 칸에 들어가지 않는다.
+    request = _update_request(name="강남센터2", is_operation=False)
 
     await service.update_checkup_center(12, request, _ADMIN, _CLIENT)
 
@@ -450,7 +460,7 @@ async def test_update_checkup_center_changed_fields_saves_and_records_only_chang
             after_value=changes,
         )
     )
-    repository.exists_checkup_center_code.assert_not_awaited()
+    repository.get_hospital_category_by_name.assert_awaited_once_with("종합병원")
 
 
 async def test_update_checkup_center_nothing_changed_skips_save_and_record(
@@ -462,9 +472,7 @@ async def test_update_checkup_center_nothing_changed_skips_save_and_record(
     repository.get_checkup_center.return_value = _center(mocker, id=12)
     repository.get_hospital_category_by_name.return_value = _category(mocker)
 
-    result = await service.update_checkup_center(
-        12, _update_request(name="강남센터", category="종합병원"), _ADMIN, _CLIENT
-    )
+    result = await service.update_checkup_center(12, _update_request(), _ADMIN, _CLIENT)
 
     repository.update_checkup_center.assert_not_awaited()
     audit_service.record.assert_not_awaited()
@@ -480,35 +488,12 @@ async def test_update_checkup_center_unknown_id_raises_not_found(
         await service.update_checkup_center(99, _update_request(name="A"), _ADMIN, _CLIENT)
 
 
-async def test_update_checkup_center_code_used_by_other_raises_conflict(
-    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
-) -> None:
-    repository.get_checkup_center.return_value = _center(mocker, id=12)
-    repository.exists_checkup_center_code.return_value = True
-
-    with pytest.raises(CenterCodeDuplicatedError):
-        await service.update_checkup_center(12, _update_request(code="H00002"), _ADMIN, _CLIENT)
-
-    repository.exists_checkup_center_code.assert_awaited_once_with("H00002", exclude_center_id=12)
-    repository.update_checkup_center.assert_not_awaited()
-
-
-async def test_update_checkup_center_integrity_error_raises_conflict(
-    service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
-) -> None:
-    repository.get_checkup_center.return_value = _center(mocker, id=12)
-    repository.exists_checkup_center_code.return_value = False
-    repository.update_checkup_center.side_effect = IntegrityError("duplicate code")
-
-    with pytest.raises(CenterCodeDuplicatedError):
-        await service.update_checkup_center(12, _update_request(code="H00002"), _ADMIN, _CLIENT)
-
-
 async def test_update_checkup_center_group_off_clears_group(
     service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
 ) -> None:
     center = _center(mocker, id=12, group=_group(mocker, id=3))
     repository.get_checkup_center.return_value = center
+    repository.get_hospital_category_by_name.return_value = _category(mocker)
 
     await service.update_checkup_center(
         12, _update_request(is_group=False, group_name="KMI"), _ADMIN, _CLIENT
@@ -526,6 +511,7 @@ async def test_update_checkup_center_new_group_records_group_and_center(
 ) -> None:
     center = _center(mocker, id=12, group=_group(mocker, id=3))
     repository.get_checkup_center.return_value = center
+    repository.get_hospital_category_by_name.return_value = _category(mocker)
     repository.get_or_create_center_group.return_value = (
         _group(mocker, id=4, group_name="하나로"),
         True,
@@ -559,10 +545,8 @@ async def test_update_checkup_center_all_fields_maps_to_db_columns(
     repository.get_checkup_center.return_value = center
     repository.get_hospital_category_by_name.return_value = _category(mocker, id=21)
     repository.get_or_create_center_group.return_value = (_group(mocker, id=4), False)
-    repository.exists_checkup_center_code.return_value = False
     request = _update_request(
         name="강남센터2",
-        code="H00002",
         category="의원",
         tel="021111",
         address="서울 서초구",
@@ -577,7 +561,6 @@ async def test_update_checkup_center_all_fields_maps_to_db_columns(
         center,
         {
             "name_kor": "강남센터2",
-            "code": "H00002",
             "hospital_category_id": 21,
             "group_id": 4,
             "tel": "021111",

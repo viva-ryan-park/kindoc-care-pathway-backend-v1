@@ -64,14 +64,8 @@ class CheckupCenterRepository:
             queryset = queryset.filter(group_id=group_id)
         return await paginate(queryset, page_query)
 
-    async def exists_checkup_center_code(
-        self, code: str, *, exclude_center_id: int | None = None
-    ) -> bool:
-        """exclude_center_id: 수정할 때 자기 센터는 빼고 본다."""
-        queryset = CheckupCenter.filter(code=code)
-        if exclude_center_id is not None:
-            queryset = queryset.exclude(id=exclude_center_id)
-        return await queryset.exists()
+    async def exists_checkup_center_code(self, code: str) -> bool:
+        return await CheckupCenter.filter(code=code).exists()
 
     async def create_checkup_center(self, data: CheckupCenterCreateData) -> CheckupCenter:
         return await CheckupCenter.create(

@@ -244,16 +244,6 @@ async def test_update_checkup_center_saves_changes_only() -> None:
     assert (saved.name_kor, saved.group_id, saved.code) == ("KMI 강남센터", None, center.code)
 
 
-async def test_exists_checkup_center_code_excludes_given_center() -> None:
-    repository = CheckupCenterRepository()
-    center = await create_checkup_center(code="H00012")
-
-    assert await repository.exists_checkup_center_code("H00012") is True
-    assert (
-        await repository.exists_checkup_center_code("H00012", exclude_center_id=center.id) is False
-    )
-
-
 async def test_get_hospital_category_by_name_returns_match() -> None:
     repository = CheckupCenterRepository()
     category = await create_hospital_category(name="의원")

@@ -187,37 +187,30 @@ class CheckupCenterService:
         account: CurrentAccount,
         client: ClientInfo,
     ) -> CheckupCenterResponse:
-        """보낸 칸 가운데 바뀐 칸만 저장하고 감사 기록에 이전·새 값을 남긴다.
+        """받은 칸 가운데 바뀐 칸만 저장하고 감사 기록에 이전·새 값을 남긴다.
 
-        바뀐 칸이 없으면 저장도 기록도 하지 않는다. 확인 순서와 오류는 등록과 같고,
-        없는 센터는 CheckupCenterNotFoundError (404).
+        병원코드는 바꾸지 않는다. 바뀐 칸이 없으면 저장도 기록도 하지 않는다.
+        - 없는 센터: CheckupCenterNotFoundError (404)
+        - 없는 병원카테고리: HospitalCategoryNotFoundError (404)
         """
         actor = account_actor(account)
-        try:
-            async with in_transaction(DEFAULT_CONNECTION):
-                center = await self.repository.get_checkup_center(center_id)
-                if center is None:
-                    raise CheckupCenterNotFoundError()
-                changes = await self._changes(center, request, actor, client)
-                if "code" in changes and await self.repository.exists_checkup_center_code(
-                    changes["code"], exclude_center_id=center.id
-                ):
-                    raise CenterCodeDuplicatedError()
-                if changes:
-                    before_value = {name: getattr(center, name) for name in changes}
-                    await self.repository.update_checkup_center(center, changes)
-                    await self._record(
-                        AuditAction.CENTER_UPDATED,
-                        AuditTargetType.CHECKUP_CENTER,
-                        center.id,
-                        actor,
-                        client,
-                        before_value=before_value,
-                        after_value=changes,
-                    )
-        except IntegrityError as error:
-            # 위에서 확인한 뒤 같은 병원코드가 동시에 저장되면 DB 고유 제약이 막는다.
-            raise CenterCodeDuplicatedError() from error
+        async with in_transaction(DEFAULT_CONNECTION):
+            center = await self.repository.get_checkup_center(center_id)
+            if center is None:
+                raise CheckupCenterNotFoundError()
+            changes = await self._changes(center, request, actor, client)
+            if changes:
+                before_value = {name: getattr(center, name) for name in changes}
+                await self.repository.update_checkup_center(center, changes)
+                await self._record(
+                    AuditAction.CENTER_UPDATED,
+                    AuditTargetType.CHECKUP_CENTER,
+                    center.id,
+                    actor,
+                    client,
+                    before_value=before_value,
+                    after_value=changes,
+                )
         return await self.get_checkup_center(center_id)
 
     async def ensure_center_code_available(self, code: str) -> None:
@@ -266,25 +259,16 @@ class CheckupCenterService:
         actor: AuditActor,
         client: ClientInfo,
     ) -> dict[str, Any]:
-        """보낸 칸을 DB 칸 이름과 값으로 바꾸고, 지금 값과 다른 것만 돌려준다."""
-        sent = request.model_dump(by_alias=False, exclude_none=True)
-        values: dict[str, Any] = {}
-        if "name" in sent:
-            values["name_kor"] = sent["name"]
-        if "code" in sent:
-            values["code"] = sent["code"]
-        if "category" in sent:
-            values["hospital_category_id"] = await self._hospital_category_id(sent["category"])
-        if "is_group" in sent:
-            values["group_id"] = await self._group_id(
-                sent["is_group"], sent["group_name"], actor, client
-            )
-        if "tel" in sent:
-            values["tel"] = sent["tel"]
-        if "address" in sent:
-            values["address_full"] = sent["address"]
-        if "is_operation" in sent:
-            values["is_operation"] = sent["is_operation"]
+        """받은 칸을 DB 칸 이름과 값으로 바꾸고, 지금 값과 다른 것만 돌려준다."""
+        group_name = request.group_name or ""
+        values: dict[str, Any] = {
+            "name_kor": request.name,
+            "hospital_category_id": await self._hospital_category_id(request.category),
+            "group_id": await self._group_id(request.is_group, group_name, actor, client),
+            "tel": request.tel,
+            "address_full": request.address,
+            "is_operation": request.is_operation,
+        }
         return {name: value for name, value in values.items() if getattr(center, name) != value}
 
     async def _hospital_category_id(self, name: str) -> int:
