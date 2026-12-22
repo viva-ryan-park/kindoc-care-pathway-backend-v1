@@ -54,6 +54,7 @@ async def test_list_checkup_centers_returns_page(client: AsyncClient) -> None:
                 "address": "서울 강남구 테헤란로 123, 5층",
                 "groupName": "KMI",
                 "isOperation": True,
+                "accessScope": "CENTER",
             }
         ],
         "pageData": {"page": 1, "pages": 1, "size": 20, "total": 1},
@@ -119,6 +120,7 @@ async def test_get_checkup_center_returns_detail(client: AsyncClient) -> None:
         "isGroup": False,
         "groupName": "",
         "isOperation": False,
+        "accessScope": "CENTER",
     }
 
 
@@ -232,6 +234,7 @@ def _create_body(**fields: object) -> dict[str, object]:
         "address": "서울 강남구 테헤란로 1",
         "isGroup": True,
         "groupName": "KMI",
+        "accessScope": "CENTER",
     }
     return body | fields
 
@@ -241,7 +244,7 @@ async def test_create_checkup_center_new_group_returns_201_and_records_audit(
 ) -> None:
     headers = await _admin_headers(client)
     category = await create_hospital_category(name="종합병원")
-    body = _create_body(name="  KMI 강남 ", isOperation=False)
+    body = _create_body(name="  KMI 강남 ", isOperation=False, accessScope="CENTER_GROUP")
 
     response = await client.post(
         _CENTERS_URL, json=body, headers=headers | {"X-Forwarded-For": "203.0.113.5"}
@@ -261,6 +264,7 @@ async def test_create_checkup_center_new_group_returns_201_and_records_audit(
         "isGroup": True,
         "groupName": "KMI",
         "isOperation": False,
+        "accessScope": "CENTER_GROUP",
     }
     assert (center.hospital_category_id, center.group_id) == (category.id, group.id)
     logs = await AuditLog.filter(target_type__not=AuditTargetType.ACCOUNT).order_by("id")
@@ -278,6 +282,7 @@ async def test_create_checkup_center_new_group_returns_201_and_records_audit(
         "address_full": "서울 강남구 테헤란로 1",
         "group_id": group.id,
         "is_operation": False,
+        "access_scope": "CENTER_GROUP",
     }
     assert all(log.actor_type == AuditActorType.ADMIN for log in logs)
     assert all(log.ip_address == "203.0.113.5" for log in logs)
@@ -354,6 +359,8 @@ async def test_create_checkup_center_unknown_category_returns_404(client: AsyncC
         {"code": "X00012"},
         {"tel": "0" * 21},
         {"is_group": True},
+        {"isGroup": False, "accessScope": "CENTER_GROUP"},
+        {"accessScope": "GROUP"},
     ],
 )
 async def test_create_checkup_center_invalid_body_returns_400(
@@ -368,6 +375,32 @@ async def test_create_checkup_center_invalid_body_returns_400(
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
+async def test_create_checkup_center_without_access_scope_returns_400(client: AsyncClient) -> None:
+    headers = await _admin_headers(client)
+    await create_hospital_category(name="종합병원")
+    body = _create_body()
+    del body["accessScope"]
+
+    response = await client.post(_CENTERS_URL, json=body, headers=headers)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_create_checkup_center_no_group_without_group_name_returns_201(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    await create_hospital_category(name="종합병원")
+    body = _create_body(isGroup=False)
+    del body["groupName"]
+
+    response = await client.post(_CENTERS_URL, json=body, headers=headers)
+
+    assert response.status_code == 201
+    assert (response.json()["data"]["isGroup"], response.json()["data"]["groupName"]) == (False, "")
+
+
 def _update_body(**fields: object) -> dict[str, object]:
     """기본값은 create_checkup_center 로 만든 센터의 지금 값과 같다 (병원대분류 없음)."""
     body: dict[str, object] = {
@@ -377,6 +410,7 @@ def _update_body(**fields: object) -> dict[str, object]:
         "address": "서울 강남구 테헤란로 123, 5층",
         "isGroup": False,
         "isOperation": True,
+        "accessScope": "CENTER",
     }
     return body | fields
 
@@ -407,6 +441,7 @@ async def test_update_checkup_center_changed_fields_returns_detail_and_records_c
         "isGroup": False,
         "groupName": "",
         "isOperation": False,
+        "accessScope": "CENTER",
     }
     saved = await CheckupCenter.get(id=center.id)
     assert (saved.name_kor, saved.is_operation) == ("KMI 강남센터", False)
@@ -495,7 +530,9 @@ async def test_update_checkup_center_code_sent_returns_400_and_keeps_code(
     assert saved.code == "H00002"
 
 
-@pytest.mark.parametrize("field", ["name", "category", "tel", "address", "isGroup", "isOperation"])
+@pytest.mark.parametrize(
+    "field", ["name", "category", "tel", "address", "isGroup", "isOperation", "accessScope"]
+)
 async def test_update_checkup_center_missing_field_returns_400(
     client: AsyncClient, field: str
 ) -> None:
@@ -508,6 +545,48 @@ async def test_update_checkup_center_missing_field_returns_400(
 
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_update_checkup_center_access_scope_change_saves_and_records(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    category = await create_hospital_category(name="종합병원")
+    center = await create_checkup_center(
+        group=await create_center_group(group_name="KMI"), hospital_category=category
+    )
+
+    response = await client.put(
+        f"{_CENTERS_URL}/{center.id}",
+        json=_update_body(isGroup=True, groupName="KMI", accessScope="CENTER_GROUP"),
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["accessScope"] == "CENTER_GROUP"
+    saved = await CheckupCenter.get(id=center.id)
+    assert saved.access_scope == CenterAccessScope.CENTER_GROUP
+    log = await AuditLog.get(action=AuditAction.CENTER_UPDATED)
+    assert log.before_value == {"access_scope": "CENTER"}
+    assert log.after_value == {"access_scope": "CENTER_GROUP"}
+
+
+async def test_update_checkup_center_group_scope_without_group_returns_400(
+    client: AsyncClient,
+) -> None:
+    headers = await _admin_headers(client)
+    center = await create_checkup_center()
+
+    response = await client.put(
+        f"{_CENTERS_URL}/{center.id}",
+        json=_update_body(accessScope="CENTER_GROUP"),
+        headers=headers,
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    saved = await CheckupCenter.get(id=center.id)
+    assert saved.access_scope == CenterAccessScope.CENTER
 
 
 @pytest.mark.parametrize("group_name", [None, "", "  "])
@@ -569,6 +648,7 @@ async def test_delete_checkup_center_returns_204_and_records_values_before(
         "address_full": "서울 강남구 테헤란로 123, 5층",
         "group_id": group.id,
         "is_operation": True,
+        "access_scope": "CENTER",
     }
     assert log.after_value is None
     assert log.actor_type == AuditActorType.ADMIN

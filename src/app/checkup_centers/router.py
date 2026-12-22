@@ -63,7 +63,8 @@ async def create_checkup_center(
 
     - 404 HOSPITAL_CATEGORY_NOT_FOUND: 없는 병원카테고리 이름
     - 409 CENTER_CODE_DUPLICATED: 이미 있는 병원코드
-    - 400 VALIDATION_ERROR: 형식이 틀림, 병원대분류가 있는데 이름이 비어 있음
+    - 400 VALIDATION_ERROR: 형식이 틀림, 병원대분류가 있는데 이름이 비어 있음,
+      병원대분류가 없는데 범위가 CENTER_GROUP
     """
     return ok(await service.create_checkup_center(request, current_account, client))
 
@@ -127,7 +128,7 @@ async def update_checkup_center(
     - 404 CENTER_NOT_FOUND: 없는 센터
     - 404 HOSPITAL_CATEGORY_NOT_FOUND: 없는 병원카테고리 이름
     - 400 VALIDATION_ERROR: 칸이 빠졌거나 형식이 틀림, code 처럼 받지 않는 칸을 보냄,
-      병원대분류가 있는데 이름이 비어 있음
+      병원대분류가 있는데 이름이 비어 있음, 병원대분류가 없는데 범위가 CENTER_GROUP
     """
     return ok(await service.update_checkup_center(center_id, request, current_account, client))
 

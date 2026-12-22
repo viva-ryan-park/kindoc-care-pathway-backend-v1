@@ -142,6 +142,7 @@ async def test_list_checkup_centers_category_code_filters_by_category_id(
                 "address": "서울 강남구 테헤란로 123, 5층",
                 "group_name": "KMI",
                 "is_operation": True,
+                "access_scope": CenterAccessScope.CENTER,
             }
         ],
         "page_data": {"page": 1, "pages": 1, "size": 20, "total": 1},
@@ -182,7 +183,11 @@ async def test_get_checkup_center_with_group_returns_detail(
     service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
 ) -> None:
     repository.get_checkup_center.return_value = _center(
-        mocker, id=7, group=_group(mocker), is_operation=False
+        mocker,
+        id=7,
+        group=_group(mocker),
+        is_operation=False,
+        access_scope=CenterAccessScope.CENTER_GROUP,
     )
 
     result = await service.get_checkup_center(7)
@@ -198,6 +203,7 @@ async def test_get_checkup_center_with_group_returns_detail(
         "is_group": True,
         "group_name": "KMI",
         "is_operation": False,
+        "access_scope": CenterAccessScope.CENTER_GROUP,
     }
 
 
@@ -265,6 +271,7 @@ def _create_request(**fields: object) -> CheckupCenterCreateRequest:
         "address": "서울 강남구 테헤란로 123, 5층",
         "is_group": True,
         "group_name": "KMI",
+        "access_scope": "CENTER",
     }
     return CheckupCenterCreateRequest.model_validate(values | fields, by_name=True)
 
@@ -278,6 +285,7 @@ def _update_request(**fields: object) -> CheckupCenterUpdateRequest:
         "address": "서울 강남구 테헤란로 123, 5층",
         "is_group": False,
         "is_operation": True,
+        "access_scope": "CENTER",
     }
     return CheckupCenterUpdateRequest.model_validate(values | fields, by_name=True)
 
@@ -319,7 +327,9 @@ async def test_create_checkup_center_new_group_saves_center_and_records_both(
     repository.create_checkup_center.return_value = _center(mocker, id=12)
     repository.get_checkup_center.return_value = _center(mocker, id=12, group=_group(mocker, id=4))
 
-    result = await service.create_checkup_center(_create_request(), _ADMIN, _CLIENT)
+    result = await service.create_checkup_center(
+        _create_request(access_scope="CENTER_GROUP"), _ADMIN, _CLIENT
+    )
 
     repository.get_hospital_category_by_name.assert_awaited_once_with("종합병원")
     repository.get_or_create_center_group.assert_awaited_once_with("KMI")
@@ -332,6 +342,7 @@ async def test_create_checkup_center_new_group_saves_center_and_records_both(
         address_full="서울 강남구 테헤란로 123, 5층",
         group_id=4,
         is_operation=True,
+        access_scope=CenterAccessScope.CENTER_GROUP,
     )
     repository.create_checkup_center.assert_awaited_once_with(data)
     assert [call.args[0] for call in audit_service.record.await_args_list] == [
@@ -353,6 +364,7 @@ async def test_create_checkup_center_new_group_saves_center_and_records_both(
                 "address_full": "서울 강남구 테헤란로 123, 5층",
                 "group_id": 4,
                 "is_operation": True,
+                "access_scope": CenterAccessScope.CENTER_GROUP,
             },
         ),
     ]
@@ -553,6 +565,7 @@ async def test_update_checkup_center_all_fields_maps_to_db_columns(
         is_group=True,
         group_name="KMI",
         is_operation=False,
+        access_scope="CENTER_GROUP",
     )
 
     await service.update_checkup_center(12, request, _ADMIN, _CLIENT)
@@ -566,6 +579,7 @@ async def test_update_checkup_center_all_fields_maps_to_db_columns(
             "tel": "021111",
             "address_full": "서울 서초구",
             "is_operation": False,
+            "access_scope": CenterAccessScope.CENTER_GROUP,
         },
     )
 
@@ -576,7 +590,13 @@ async def test_delete_checkup_center_deletes_and_records_values_before(
     audit_service: AsyncMock,
     mocker: MockerFixture,
 ) -> None:
-    center = _center(mocker, id=12, group=_group(mocker, id=4), is_operation=False)
+    center = _center(
+        mocker,
+        id=12,
+        group=_group(mocker, id=4),
+        is_operation=False,
+        access_scope=CenterAccessScope.CENTER_GROUP,
+    )
     repository.get_checkup_center.return_value = center
 
     await service.delete_checkup_center(12, _ADMIN, _CLIENT)
@@ -595,6 +615,7 @@ async def test_delete_checkup_center_deletes_and_records_values_before(
                 "address_full": "서울 강남구 테헤란로 123, 5층",
                 "group_id": 4,
                 "is_operation": False,
+                "access_scope": CenterAccessScope.CENTER_GROUP,
             },
         )
     )

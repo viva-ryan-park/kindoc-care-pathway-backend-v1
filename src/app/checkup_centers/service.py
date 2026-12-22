@@ -154,7 +154,9 @@ class CheckupCenterService:
         try:
             async with in_transaction(DEFAULT_CONNECTION):
                 hospital_category_id = await self._hospital_category_id(request.category)
-                group_id = await self._group_id(request.is_group, request.group_name, actor, client)
+                group_id = await self._group_id(
+                    request.is_group, request.group_name or "", actor, client
+                )
                 if await self.repository.exists_checkup_center_code(request.code):
                     raise CenterCodeDuplicatedError()
                 data = CheckupCenterCreateData(
@@ -165,6 +167,7 @@ class CheckupCenterService:
                     address_full=request.address,
                     group_id=group_id,
                     is_operation=request.is_operation,
+                    access_scope=request.access_scope,
                 )
                 center = await self.repository.create_checkup_center(data)
                 await self._record(
@@ -268,6 +271,7 @@ class CheckupCenterService:
             "tel": request.tel,
             "address_full": request.address,
             "is_operation": request.is_operation,
+            "access_scope": request.access_scope,
         }
         return {name: value for name, value in values.items() if getattr(center, name) != value}
 
@@ -333,6 +337,7 @@ def _audit_values(data: CheckupCenterCreateData) -> dict[str, Any]:
         "address_full": data.address_full,
         "group_id": data.group_id,
         "is_operation": data.is_operation,
+        "access_scope": data.access_scope,
     }
 
 
@@ -346,6 +351,7 @@ def _center_values(center: CheckupCenter) -> dict[str, Any]:
         "address_full": center.address_full,
         "group_id": center.group_id,
         "is_operation": center.is_operation,
+        "access_scope": center.access_scope,
     }
 
 
@@ -360,6 +366,7 @@ def _to_response(center: CheckupCenter) -> CheckupCenterResponse:
         is_group=center.group is not None,
         group_name=_group_name(center),
         is_operation=center.is_operation,
+        access_scope=center.access_scope,
     )
 
 
@@ -379,4 +386,5 @@ def _to_list_item(center: CheckupCenter) -> CheckupCenterListItem:
         address=center.address_full,
         group_name=_group_name(center),
         is_operation=center.is_operation,
+        access_scope=center.access_scope,
     )

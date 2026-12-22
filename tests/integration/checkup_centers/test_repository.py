@@ -215,6 +215,7 @@ async def test_create_checkup_center_saves_all_fields() -> None:
             address_full="서울 강남구 테헤란로 1",
             group_id=group.id,
             is_operation=False,
+            access_scope=CenterAccessScope.CENTER_GROUP,
         )
     )
 
@@ -225,11 +226,12 @@ async def test_create_checkup_center_saves_all_fields() -> None:
         "02-1234-5678",
         "서울 강남구 테헤란로 1",
     )
-    assert (saved.hospital_category_id, saved.group_id, saved.is_operation) == (
-        category.id,
-        group.id,
-        False,
-    )
+    assert (
+        saved.hospital_category_id,
+        saved.group_id,
+        saved.is_operation,
+        saved.access_scope,
+    ) == (category.id, group.id, False, CenterAccessScope.CENTER_GROUP)
 
 
 async def test_update_checkup_center_saves_changes_only() -> None:

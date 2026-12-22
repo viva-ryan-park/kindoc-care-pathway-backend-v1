@@ -76,6 +76,7 @@ class CheckupCenterRepository:
             address_full=data.address_full,
             group_id=data.group_id,
             is_operation=data.is_operation,
+            access_scope=data.access_scope,
         )
 
     async def update_checkup_center(self, center: CheckupCenter, changes: dict[str, Any]) -> None:

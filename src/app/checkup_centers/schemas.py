@@ -5,6 +5,7 @@ from pydantic import Field, StringConstraints, model_validator
 
 from app.core.pagination import PageQuery
 from app.core.schemas import RequestSchema, Schema
+from app.enums.checkup_centers import CenterAccessScope
 
 # 병원코드: H 뒤에 숫자. DB 칸(50자)보다 짧게 둔다.
 CENTER_CODE_PATTERN = r"^H\d+$"
@@ -45,6 +46,11 @@ _GroupName = Annotated[
     str, StringConstraints(strip_whitespace=True, max_length=_GROUP_NAME_MAX_LENGTH)
 ]
 _GROUP_NAME_REQUIRED_MESSAGE = "병원대분류가 있으면 이름을 입력해야 합니다."
+_GROUP_SCOPE_WITHOUT_GROUP_MESSAGE = "병원대분류가 없으면 같은 그룹 범위를 고를 수 없습니다."
+_ACCESS_SCOPE_DESCRIPTION = (
+    "병원 담당자의 데이터 접근 범위. CENTER 는 자기 센터만, "
+    "CENTER_GROUP 은 같은 병원대분류의 센터까지"
+)
 
 
 class CheckupCenterListQuery(PageQuery):
@@ -75,6 +81,7 @@ class CheckupCenterListItem(Schema):
     address: str = Field(description="주소")
     group_name: str = Field(description="병원대분류 이름. 없으면 빈 문자열")
     is_operation: bool = Field(description="운영 여부")
+    access_scope: CenterAccessScope = Field(description=_ACCESS_SCOPE_DESCRIPTION)
 
 
 class AccessibleCenterItem(Schema):
@@ -98,6 +105,7 @@ class CheckupCenterResponse(Schema):
     is_group: bool = Field(description="병원대분류가 있는지")
     group_name: str = Field(description="병원대분류 이름. 없으면 빈 문자열")
     is_operation: bool = Field(description="운영 여부")
+    access_scope: CenterAccessScope = Field(description=_ACCESS_SCOPE_DESCRIPTION)
 
 
 class CenterGroupResponse(Schema):
@@ -114,16 +122,17 @@ class CheckupCenterCreateRequest(RequestSchema):
     tel: _Tel = Field(description="연락처")
     address: _Address = Field(description="주소")
     is_group: bool = Field(description="병원대분류가 있는지")
-    group_name: _GroupName = Field(
-        description="병원대분류 이름. isGroup 이 거짓이면 보내도 쓰지 않는다"
+    group_name: _GroupName | None = Field(
+        default=None,
+        description="병원대분류 이름. isGroup 이 참이면 필수, "
+        "거짓이면 생략할 수 있고 보내도 쓰지 않는다",
     )
     is_operation: bool = Field(default=True, description="운영 여부")
+    access_scope: CenterAccessScope = Field(description=_ACCESS_SCOPE_DESCRIPTION)
 
     @model_validator(mode="after")
-    def _check_group_name(self) -> Self:
-        # 기존과 같이 병원대분류가 있는데 이름이 비어 있으면 거절한다.
-        if self.is_group and not self.group_name:
-            raise ValueError(_GROUP_NAME_REQUIRED_MESSAGE)
+    def _check_group(self) -> Self:
+        _check_group_fields(self.is_group, self.group_name, self.access_scope)
         return self
 
 
@@ -141,12 +150,24 @@ class CheckupCenterUpdateRequest(RequestSchema):
         "거짓이면 생략할 수 있고 보내도 쓰지 않는다",
     )
     is_operation: bool = Field(description="운영 여부")
+    access_scope: CenterAccessScope = Field(description=_ACCESS_SCOPE_DESCRIPTION)
 
     @model_validator(mode="after")
-    def _check_group_name(self) -> Self:
-        if self.is_group and not self.group_name:
-            raise ValueError(_GROUP_NAME_REQUIRED_MESSAGE)
+    def _check_group(self) -> Self:
+        _check_group_fields(self.is_group, self.group_name, self.access_scope)
         return self
+
+
+def _check_group_fields(
+    is_group: bool, group_name: str | None, access_scope: CenterAccessScope
+) -> None:
+    """등록·수정 공통 검사. 틀리면 400 VALIDATION_ERROR."""
+    # 기존과 같이 병원대분류가 있는데 이름이 비어 있으면 거절한다.
+    if is_group and not group_name:
+        raise ValueError(_GROUP_NAME_REQUIRED_MESSAGE)
+    # 같은 그룹 범위는 병원대분류로 센터를 묶으므로 병원대분류가 있어야 한다.
+    if access_scope == CenterAccessScope.CENTER_GROUP and not is_group:
+        raise ValueError(_GROUP_SCOPE_WITHOUT_GROUP_MESSAGE)
 
 
 @dataclass(frozen=True)
@@ -160,3 +181,4 @@ class CheckupCenterCreateData:
     address_full: str
     group_id: int | None
     is_operation: bool
+    access_scope: CenterAccessScope
