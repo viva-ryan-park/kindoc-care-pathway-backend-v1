@@ -434,9 +434,12 @@ _CRITERIA_VALUES: dict[str, object] = {
 }
 
 
+_CRITERIA_REASON = "검사 장비 교체로 기준 조정"
+
+
 def _criteria_request(**fields: object) -> SmallCheckupCriteriaUpdateRequest:
     return SmallCheckupCriteriaUpdateRequest.model_validate(
-        {**_CRITERIA_VALUES, **fields}, by_name=True
+        {**_CRITERIA_VALUES, "reason": _CRITERIA_REASON, **fields}, by_name=True
     )
 
 
@@ -480,13 +483,16 @@ async def test_replace_criteria_first_time_creates_and_records_all_values(
         12, _criteria_request(), _ADMIN, _CLIENT
     )
 
-    repository.replace_criteria.assert_awaited_once_with(12, _CRITERIA_VALUES)
+    repository.replace_criteria.assert_awaited_once_with(
+        12, _CRITERIA_VALUES, account_id=_ADMIN.id, reason=_CRITERIA_REASON
+    )
     audit_service.record.assert_awaited_once_with(
         AuditEntry(
             action=AuditAction.SMALL_CHECKUP_CRITERIA_UPDATED,
             actor=account_actor(_ADMIN),
             target_type=AuditTargetType.SMALL_CHECKUP,
             target_id="12",
+            reason=_CRITERIA_REASON,
             before_value=None,
             after_value=_CRITERIA_VALUES,
             ip_address=_CLIENT.ip_address,
@@ -507,7 +513,12 @@ async def test_replace_criteria_changed_value_replaces_and_records_change_only(
         12, _criteria_request(male_max=70), _ADMIN, _CLIENT
     )
 
-    repository.replace_criteria.assert_awaited_once_with(12, {**_CRITERIA_VALUES, "male_max": 70.0})
+    repository.replace_criteria.assert_awaited_once_with(
+        12,
+        {**_CRITERIA_VALUES, "male_max": 70.0},
+        account_id=_ADMIN.id,
+        reason=_CRITERIA_REASON,
+    )
     entry = audit_service.record.await_args.args[0]
     assert entry.before_value == {"male_max": 60.0}
     assert entry.after_value == {"male_max": 70.0}

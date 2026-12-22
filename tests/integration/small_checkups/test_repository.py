@@ -1,15 +1,17 @@
 """소분류·해석 기준 repository 통합 테스트 (실제 MySQL)."""
 
 import pytest
+from tortoise.exceptions import IntegrityError
 from tortoise.transactions import in_transaction
 
 from app.db.config import DEFAULT_CONNECTION
-from app.db.models import SmallCheckup, SmallCheckupCriteria
+from app.db.models import Account, SmallCheckup, SmallCheckupCriteria
 from app.enums.checkup_items import SmallCheckupValueType
 from app.small_checkups.repository import SmallCheckupRepository
 from app.small_checkups.schemas import (
     SmallCheckupCreateData,
 )
+from tests.factories.accounts import create_account
 from tests.factories.checkup_items import (
     create_large_checkup,
     create_middle_checkup,
@@ -166,6 +168,7 @@ async def test_replace_criteria_deactivates_only_that_small_checkup() -> None:
     small = await create_small_checkup()
     old = await create_small_checkup_criteria(small_checkup=small)
     other = await create_small_checkup_criteria()
+    account = await create_account()
     repository = SmallCheckupRepository()
 
     created = await repository.replace_criteria(
@@ -183,9 +186,12 @@ async def test_replace_criteria_deactivates_only_that_small_checkup() -> None:
             "detail_graph_type": 1,
             "is_positive": None,
         },
+        account_id=account.id,
+        reason="기준 조정",
     )
 
     saved = await SmallCheckupCriteria.get(id=created.id)
+    assert (saved.account_id, saved.reason) == (account.id, "기준 조정")
     assert (saved.small_checkup_id, saved.is_active, saved.male_min, saved.male_max) == (
         small.id,
         True,
@@ -208,3 +214,40 @@ async def test_get_small_checkup_for_update_returns_row_or_none() -> None:
     assert found is not None
     assert found.id == small.id
     assert missing is None
+
+
+_CRITERIA_VALUES = {
+    "male_min": 41.0,
+    "male_max": None,
+    "female_min": 51.0,
+    "female_max": None,
+    "graph_male_min": 0.0,
+    "graph_male_max": 100.0,
+    "graph_female_min": 0.0,
+    "graph_female_max": 100.0,
+    "basic_graph_type": 3,
+    "detail_graph_type": 1,
+    "is_positive": None,
+}
+
+
+async def test_replace_criteria_unknown_account_raises_integrity_error() -> None:
+    small = await create_small_checkup()
+
+    with pytest.raises(IntegrityError):
+        await SmallCheckupRepository().replace_criteria(
+            small.id, _CRITERIA_VALUES, account_id=999999, reason="기준 조정"
+        )
+
+
+async def test_criteria_account_deleted_keeps_row_and_clears_account() -> None:
+    small = await create_small_checkup()
+    account = await create_account()
+    created = await SmallCheckupRepository().replace_criteria(
+        small.id, _CRITERIA_VALUES, account_id=account.id, reason="기준 조정"
+    )
+
+    await Account.filter(id=account.id).delete()
+
+    saved = await SmallCheckupCriteria.get(id=created.id)
+    assert (saved.account_id, saved.reason) == (None, "기준 조정")

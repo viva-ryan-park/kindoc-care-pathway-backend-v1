@@ -2,6 +2,7 @@ from tortoise import fields
 from tortoise.models import Model
 
 from app.db.base import BaseMixin
+from app.db.models.accounts import Account
 from app.enums.checkup_items import SmallCheckupValueType
 
 
@@ -141,6 +142,19 @@ class SmallCheckupCriteria(Model, BaseMixin):
         null=True, description="정성 기준. 거짓이면 음성이 정상, 참이면 양성이 정상"
     )
     is_active = fields.BooleanField(default=True, description="지금 쓰는 기준")
+    account: fields.ForeignKeyNullableRelation[Account] = fields.ForeignKeyField(
+        "models.Account",
+        related_name="small_checkup_criterias",
+        null=True,
+        on_delete=fields.SET_NULL,
+        description="기준을 바꾼 관리자. 마이그레이션으로 넣은 행은 비어 있다",
+    )
+    account_id: int | None
+    reason = fields.CharField(
+        max_length=255,
+        null=True,
+        description="기준을 바꾼 사유. 마이그레이션으로 넣은 행은 비어 있다",
+    )
 
     class Meta:
         table = "small_checkup_criterias"

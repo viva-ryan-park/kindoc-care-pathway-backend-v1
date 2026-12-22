@@ -31,6 +31,12 @@ _SmallCheckupUnit = Annotated[
 
 # 해석 기준 값. JSON 의 NaN·Infinity 는 DB 에 넣을 수 없어 거절한다.
 _CriteriaValue = Annotated[float, Field(allow_inf_nan=False)]
+# 해석 기준을 바꾼 사유. DB 칸과 감사 기록 reason 칸 길이(255)와 같게 둔다.
+_CRITERIA_REASON_MAX_LENGTH = 255
+_CriteriaReason = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=_CRITERIA_REASON_MAX_LENGTH),
+]
 
 
 class SmallCheckupListQuery(RequestSchema):
@@ -101,7 +107,7 @@ class SmallCheckupCriteriaResponse(Schema):
 
 
 class SmallCheckupCriteriaUpdateRequest(RequestSchema):
-    """해석 기준 바꾸기. 11칸을 모두 보낸다 (값이 없는 칸은 null).
+    """해석 기준 바꾸기. 11칸을 모두 보낸다 (값이 없는 칸은 null). 사유는 필수다.
 
     판정 방식과 기본 그래프 종류는 정해진 짝만 쓰고, 최소가 최대보다 크면 안 된다
     (둘 다 서비스에서 422 로 막는다).
@@ -124,6 +130,7 @@ class SmallCheckupCriteriaUpdateRequest(RequestSchema):
     is_positive: bool | None = Field(
         description="정성 기준. 거짓이면 음성이 정상, 참이면 양성이 정상, 없으면 판정 안 함"
     )
+    reason: _CriteriaReason = Field(description="기준을 바꾼 사유 (앞뒤 공백을 지우고 1~255자)")
 
 
 class SmallCheckupResponse(Schema):

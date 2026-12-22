@@ -119,7 +119,8 @@ async def replace_small_checkup_criteria(
     client: Annotated[ClientInfo, Depends(get_client_info)],
     service: Annotated[SmallCheckupService, Depends(get_small_checkup_service)],
 ) -> ApiResponse[SmallCheckupCriteriaResponse]:
-    """11칸을 모두 보낸다 (값이 없는 칸은 null). 지금 기준은 이력으로 남기고 새 기준을 쓴다.
+    """11칸과 사유(reason)를 모두 보낸다 (값이 없는 칸은 null). 지금 기준은 이력으로 남기고
+    새 기준을 쓴다. 새 기준과 감사 기록에 바꾼 관리자와 사유를 남긴다.
     기준이 없던 소분류는 첫 기준이 생긴다. 지금 기준과 모두 같으면 아무것도 바꾸지 않는다.
     응답은 지금 쓰는 기준이다.
 
@@ -129,7 +130,7 @@ async def replace_small_checkup_criteria(
     - 422 SMALL_CHECKUP_EVALUATION_LOCKED: 판정 항목
     - 422 SMALL_CHECKUP_CRITERIA_GRAPH_TYPE_INVALID: 판정 방식과 기본 그래프 종류가 짝이 아님
     - 422 SMALL_CHECKUP_CRITERIA_RANGE_INVALID: 최솟값이 최댓값보다 큼
-    - 400 VALIDATION_ERROR: 칸이 빠졌거나 형식이 틀림, 모르는 칸
+    - 400 VALIDATION_ERROR: 칸이 빠졌거나 형식이 틀림, 모르는 칸, 사유가 비었거나 255자를 넘음
     """
     return ok(
         await service.replace_small_checkup_criteria(

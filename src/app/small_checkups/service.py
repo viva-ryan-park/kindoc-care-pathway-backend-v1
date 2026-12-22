@@ -182,14 +182,15 @@ class SmallCheckupService:
         """해석 기준을 통째로 바꾼다. 지금 기준을 끄고 새 행을 넣는다.
 
         기준이 없으면 첫 행을 만든다. 보낸 값이 지금 기준과 모두 같으면 새 행도 기록도
-        남기지 않는다. 감사 기록은 소분류를 대상으로 바뀐 칸만 남긴다.
+        남기지 않는다 (사유도 쓰지 않는다). 새 행과 감사 기록에 바꾼 관리자와 사유를 남긴다.
+        감사 기록은 소분류를 대상으로 바뀐 칸만 남긴다.
 
         - 없는 소분류: SmallCheckupNotFoundError (404)
         - 판정 항목: SmallCheckupEvaluationLockedError (422)
         - 판정 방식과 기본 그래프 종류가 짝이 아님: SmallCheckupCriteriaGraphTypeInvalidError (422)
         - 최소가 최대보다 큼: SmallCheckupCriteriaRangeInvalidError (422)
         """
-        values = request.model_dump(by_alias=False)
+        values = request.model_dump(by_alias=False, exclude={"reason"})
         async with in_transaction(DEFAULT_CONNECTION):
             small_checkup = await self.repository.get_small_checkup_for_update(small_checkup_id)
             if small_checkup is None:
@@ -208,13 +209,16 @@ class SmallCheckupService:
                 if not after_value:
                     return _to_criteria_response(current)
                 before_value = {name: getattr(current, name) for name in after_value}
-            criteria = await self.repository.replace_criteria(small_checkup_id, values)
+            criteria = await self.repository.replace_criteria(
+                small_checkup_id, values, account_id=account.id, reason=request.reason
+            )
             await self._record(
                 AuditAction.SMALL_CHECKUP_CRITERIA_UPDATED,
                 AuditTargetType.SMALL_CHECKUP,
                 small_checkup_id,
                 account_actor(account),
                 client,
+                reason=request.reason,
                 before_value=before_value,
                 after_value=after_value,
             )
@@ -228,6 +232,7 @@ class SmallCheckupService:
         actor: AuditActor,
         client: ClientInfo,
         *,
+        reason: str | None = None,
         before_value: dict[str, Any] | None = None,
         after_value: dict[str, Any] | None = None,
     ) -> None:
@@ -237,6 +242,7 @@ class SmallCheckupService:
                 actor=actor,
                 target_type=target_type,
                 target_id=str(target_id),
+                reason=reason,
                 before_value=before_value,
                 after_value=after_value,
                 ip_address=client.ip_address,

@@ -419,6 +419,11 @@ _CRITERIA_BODY: dict[str, object] = {
 }
 
 
+_CRITERIA_REASON = "검사 장비 교체로 기준 조정"
+# 해석 기준 바꾸기 요청 본문: 11칸과 사유.
+_CRITERIA_REQUEST: dict[str, object] = {**_CRITERIA_BODY, "reason": _CRITERIA_REASON}
+
+
 def _criteria_url(small_checkup_id: int) -> str:
     return f"{_SMALL_URL}/{small_checkup_id}/criteria"
 
@@ -429,7 +434,7 @@ async def test_get_small_checkup_with_criteria_returns_active_criteria(
     headers = await _login_headers(client, account_role=AccountRole.ADMIN)
     small = await create_small_checkup()
     await create_small_checkup_criteria(small_checkup=small, is_active=False)
-    await client.put(_criteria_url(small.id), json=_CRITERIA_BODY, headers=headers)
+    await client.put(_criteria_url(small.id), json=_CRITERIA_REQUEST, headers=headers)
 
     response = await client.get(f"{_SMALL_URL}/{small.id}", headers=headers)
 
@@ -443,18 +448,23 @@ async def test_replace_criteria_first_time_returns_200_and_records_audit(
     headers = await _login_headers(client, account_role=AccountRole.ADMIN)
     small = await create_small_checkup()
 
-    response = await client.put(_criteria_url(small.id), json=_CRITERIA_BODY, headers=headers)
+    response = await client.put(_criteria_url(small.id), json=_CRITERIA_REQUEST, headers=headers)
 
     assert response.status_code == 200
     assert response.json()["data"] == _CRITERIA_BODY
     saved = await SmallCheckupCriteria.get(small_checkup_id=small.id)
     assert (saved.is_active, saved.male_max, saved.detail_graph_type) == (True, 60.0, 3)
+    assert saved.reason == _CRITERIA_REASON
     log = await AuditLog.get(action=AuditAction.SMALL_CHECKUP_CRITERIA_UPDATED)
     assert (log.actor_type, log.target_type, log.target_id) == (
         AuditActorType.ADMIN,
         AuditTargetType.SMALL_CHECKUP,
         str(small.id),
     )
+    assert log.reason == _CRITERIA_REASON
+    # 바꾼 관리자는 감사 기록의 행위자와 같은 계정이다.
+    assert saved.account_id is not None
+    assert saved.account_id == log.actor_account_id
     assert log.before_value is None
     assert log.after_value == {
         "male_min": 40.0,
@@ -476,10 +486,10 @@ async def test_replace_criteria_changed_value_keeps_old_row_inactive(
 ) -> None:
     headers = await _login_headers(client, account_role=AccountRole.ADMIN)
     small = await create_small_checkup()
-    await client.put(_criteria_url(small.id), json=_CRITERIA_BODY, headers=headers)
+    await client.put(_criteria_url(small.id), json=_CRITERIA_REQUEST, headers=headers)
 
     response = await client.put(
-        _criteria_url(small.id), json={**_CRITERIA_BODY, "maleMax": 70}, headers=headers
+        _criteria_url(small.id), json={**_CRITERIA_REQUEST, "maleMax": 70}, headers=headers
     )
 
     assert response.status_code == 200
@@ -498,9 +508,9 @@ async def test_replace_criteria_changed_value_keeps_old_row_inactive(
 async def test_replace_criteria_same_values_adds_nothing(client: AsyncClient) -> None:
     headers = await _login_headers(client, account_role=AccountRole.ADMIN)
     small = await create_small_checkup()
-    await client.put(_criteria_url(small.id), json=_CRITERIA_BODY, headers=headers)
+    await client.put(_criteria_url(small.id), json=_CRITERIA_REQUEST, headers=headers)
 
-    response = await client.put(_criteria_url(small.id), json=_CRITERIA_BODY, headers=headers)
+    response = await client.put(_criteria_url(small.id), json=_CRITERIA_REQUEST, headers=headers)
 
     assert response.status_code == 200
     assert response.json()["data"] == _CRITERIA_BODY
@@ -511,14 +521,14 @@ async def test_replace_criteria_same_values_adds_nothing(client: AsyncClient) ->
 @pytest.mark.parametrize(
     ("body", "is_evaluation_use", "error_code"),
     [
-        (_CRITERIA_BODY, True, "SMALL_CHECKUP_EVALUATION_LOCKED"),
+        (_CRITERIA_REQUEST, True, "SMALL_CHECKUP_EVALUATION_LOCKED"),
         (
-            {**_CRITERIA_BODY, "basicGraphType": 0},
+            {**_CRITERIA_REQUEST, "basicGraphType": 0},
             False,
             "SMALL_CHECKUP_CRITERIA_GRAPH_TYPE_INVALID",
         ),
         (
-            {**_CRITERIA_BODY, "femaleMin": 70, "femaleMax": 40},
+            {**_CRITERIA_REQUEST, "femaleMin": 70, "femaleMax": 40},
             False,
             "SMALL_CHECKUP_CRITERIA_RANGE_INVALID",
         ),
@@ -541,7 +551,7 @@ async def test_replace_criteria_rule_violation_returns_422(
 _FULL_CRITERIA_JSON = (
     '"maleMax": 60, "femaleMin": 45, "femaleMax": 65, "graphMaleMin": 0, "graphMaleMax": 80,'
     ' "graphFemaleMin": 0, "graphFemaleMax": 85, "basicGraphType": 2, "detailGraphType": 3,'
-    ' "isPositive": null'
+    ' "isPositive": null, "reason": "기준 조정"'
 )
 
 
@@ -571,10 +581,41 @@ async def test_replace_criteria_invalid_body_returns_400(client: AsyncClient, co
     assert not await SmallCheckupCriteria.filter(small_checkup_id=small.id).exists()
 
 
+async def test_replace_criteria_reason_strips_spaces_and_keeps_255_chars(
+    client: AsyncClient,
+) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    small = await create_small_checkup()
+    reason = "가" * 255
+
+    response = await client.put(
+        _criteria_url(small.id), json={**_CRITERIA_BODY, "reason": f"  {reason}  "}, headers=headers
+    )
+
+    assert response.status_code == 200
+    saved = await SmallCheckupCriteria.get(small_checkup_id=small.id)
+    assert saved.reason == reason
+
+
+@pytest.mark.parametrize("reason", [None, "", "   ", "가" * 256])
+async def test_replace_criteria_missing_or_bad_reason_returns_400(
+    client: AsyncClient, reason: str | None
+) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    small = await create_small_checkup()
+    body = dict(_CRITERIA_BODY) if reason is None else {**_CRITERIA_BODY, "reason": reason}
+
+    response = await client.put(_criteria_url(small.id), json=body, headers=headers)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert not await SmallCheckupCriteria.filter(small_checkup_id=small.id).exists()
+
+
 async def test_replace_criteria_unknown_id_returns_404(client: AsyncClient) -> None:
     headers = await _login_headers(client, account_role=AccountRole.ADMIN)
 
-    response = await client.put(_criteria_url(999999), json=_CRITERIA_BODY, headers=headers)
+    response = await client.put(_criteria_url(999999), json=_CRITERIA_REQUEST, headers=headers)
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "SMALL_CHECKUP_NOT_FOUND"

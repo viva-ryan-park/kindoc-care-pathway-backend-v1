@@ -86,15 +86,19 @@ class SmallCheckupRepository:
         )
 
     async def replace_criteria(
-        self, small_checkup_id: int, values: dict[str, Any]
+        self, small_checkup_id: int, values: dict[str, Any], *, account_id: int, reason: str
     ) -> SmallCheckupCriteria:
         """지금 기준을 끄고 새 기준을 넣는다. 기준 행은 고치지 않는다 (이 테이블이 이력이다).
 
-        values: 해석 기준 DB 칸 이름과 값 11개.
+        values: 해석 기준 DB 칸 이름과 값 11개. account_id·reason: 바꾼 관리자와 사유.
         """
         await SmallCheckupCriteria.filter(small_checkup_id=small_checkup_id, is_active=True).update(
             is_active=False
         )
         return await SmallCheckupCriteria.create(
-            small_checkup_id=small_checkup_id, is_active=True, **values
+            small_checkup_id=small_checkup_id,
+            is_active=True,
+            account_id=account_id,
+            reason=reason,
+            **values,
         )
