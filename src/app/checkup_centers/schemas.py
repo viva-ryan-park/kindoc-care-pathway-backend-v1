@@ -83,6 +83,7 @@ class AccessibleCenterItem(Schema):
     id: int = Field(description="센터 번호")
     code: str = Field(description="병원코드")
     name: str = Field(description="병원명")
+    is_operation: bool = Field(description="운영 여부. 병원 담당자는 운영 센터만 받아 늘 true")
 
 
 class CheckupCenterResponse(Schema):

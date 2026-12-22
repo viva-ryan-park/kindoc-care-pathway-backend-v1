@@ -604,8 +604,8 @@ async def test_list_accessible_centers_admin_returns_all_centers_by_name(
 
     assert response.status_code == 200
     assert response.json()["data"] == [
-        {"id": gangnam.id, "code": "H00001", "name": "강남센터"},
-        {"id": busan.id, "code": "H00002", "name": "부산센터"},
+        {"id": gangnam.id, "code": "H00001", "name": "강남센터", "isOperation": True},
+        {"id": busan.id, "code": "H00002", "name": "부산센터", "isOperation": False},
     ]
 
 
@@ -619,7 +619,9 @@ async def test_list_accessible_centers_scope_center_returns_own_center(
     response = await client.get(_ACCESSIBLE_URL, headers=await _hospital_headers(client, own))
 
     assert response.status_code == 200
-    assert response.json()["data"] == [{"id": own.id, "code": "H00001", "name": "강남센터"}]
+    assert response.json()["data"] == [
+        {"id": own.id, "code": "H00001", "name": "강남센터", "isOperation": True}
+    ]
 
 
 async def test_list_accessible_centers_scope_center_group_returns_operating_group_centers(
@@ -640,8 +642,8 @@ async def test_list_accessible_centers_scope_center_group_returns_operating_grou
 
     assert response.status_code == 200
     assert response.json()["data"] == [
-        {"id": gasan.id, "code": "H00001", "name": "가산센터"},
-        {"id": own.id, "code": "H00002", "name": "강남센터"},
+        {"id": gasan.id, "code": "H00001", "name": "가산센터", "isOperation": True},
+        {"id": own.id, "code": "H00002", "name": "강남센터", "isOperation": True},
     ]
 
 

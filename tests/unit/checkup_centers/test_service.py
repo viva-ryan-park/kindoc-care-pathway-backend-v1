@@ -785,11 +785,17 @@ async def test_list_accessible_centers_admin_returns_all_centers(
     service: CheckupCenterService, repository: AsyncMock, mocker: MockerFixture
 ) -> None:
     # _center 는 병원코드 H00001, 병원명 강남센터다.
-    repository.find_centers_by_ids.return_value = [_center(mocker, id=7)]
+    repository.find_centers_by_ids.return_value = [
+        _center(mocker, id=7),
+        _center(mocker, id=8, is_operation=False),
+    ]
 
     result = await service.list_accessible_centers(_ADMIN)
 
-    assert result == [AccessibleCenterItem(id=7, code="H00001", name="강남센터")]
+    assert result == [
+        AccessibleCenterItem(id=7, code="H00001", name="강남센터", is_operation=True),
+        AccessibleCenterItem(id=8, code="H00001", name="강남센터", is_operation=False),
+    ]
     repository.find_centers_by_ids.assert_awaited_once_with(None)
 
 

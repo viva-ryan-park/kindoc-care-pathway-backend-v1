@@ -180,5 +180,6 @@ async def list_accessible_centers(
 
     - 관리자: 모든 센터 (운영하지 않는 센터도)
     - 병원 담당자: 접근 범위 안의 운영 센터 (CENTER 자기 센터, CENTER_GROUP 같은 그룹)
+    - 각 센터에 운영 여부(isOperation)를 준다. 병원 담당자는 운영 센터만 받으므로 늘 true 다.
     """
     return ok(await service.list_accessible_centers(current_account))

@@ -119,12 +119,18 @@ class CheckupCenterService:
         """계정이 볼 수 있는 센터 (2026-12-17 결정). 범위는 find_accessible_center_ids 와 같다.
 
         관리자는 운영하지 않는 센터도 받는다. 목록에서 그 센터의 결과도 보기 때문이다.
+        운영 여부를 함께 주어 화면이 등록·수정 선택지에서 운영하지 않는 센터를 뺄 수 있게 한다.
         """
         center_ids = await self.find_accessible_center_ids(account)
         if center_ids == []:
             return []
         return [
-            AccessibleCenterItem(id=center.id, code=center.code, name=center.name_kor)
+            AccessibleCenterItem(
+                id=center.id,
+                code=center.code,
+                name=center.name_kor,
+                is_operation=center.is_operation,
+            )
             for center in await self.repository.find_centers_by_ids(center_ids)
         ]
 
