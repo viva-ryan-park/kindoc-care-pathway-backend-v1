@@ -382,7 +382,7 @@ async def test_list_follow_up_reports_records_search_access_log(client: AsyncCli
         "X-Request-ID": "req-follow-up-1",
     }
 
-    await _list(client, headers, sendState="AVAILABLE")
+    await _list(client, headers, sendState="AVAILABLE", search="길동")
 
     saved = await AccessLog.get()
     assert (saved.account_id, saved.actor_type, saved.center_id, saved.action) == (
@@ -393,11 +393,12 @@ async def test_list_follow_up_reports_records_search_access_log(client: AsyncCli
     )
     assert saved.checkup_result_id is None
     assert saved.detail is not None
-    assert (saved.detail["sendState"], saved.detail["startDate"], saved.detail["endDate"]) == (
-        "AVAILABLE",
-        _DAY,
-        _DAY,
-    )
+    assert (
+        saved.detail["sendState"],
+        saved.detail["search"],
+        saved.detail["startDate"],
+        saved.detail["endDate"],
+    ) == ("AVAILABLE", "길동", _DAY, _DAY)
     assert (saved.user_agent, saved.request_id) == ("Chrome/1", "req-follow-up-1")
     assert saved.ip_address is not None
 
@@ -451,3 +452,15 @@ async def test_list_admin_without_birthday_returns_null(client: AsyncClient) -> 
     data = await _list(client, await _admin_headers(client))
 
     assert data["items"][0]["targetBirthday"] is None
+
+
+async def test_list_without_search_records_no_access_log(client: AsyncClient) -> None:
+    # 기간·상태만 바꾼 조회는 개인정보로 찾은 것이 아니라 남기지 않는다.
+    center = await create_checkup_center()
+    await _given_result(center)
+    headers = await _admin_headers(client)
+
+    await _list(client, headers, sendState="AVAILABLE")
+    await _list(client, headers, search="")
+
+    assert await AccessLog.all().count() == 0

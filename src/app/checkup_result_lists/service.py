@@ -42,7 +42,7 @@ class CheckupResultListService:
         """종합소견 목록. 병원 담당자는 접근 범위 안의 운영 센터만 본다 (2026-12-17 결정).
 
         기간을 주지 않으면 종료일은 오늘(KST), 시작일은 종료일 90일 전이다 (기존과 같음).
-        조회할 때마다 열람 기록에 SEARCH 와 검색 조건(실제로 쓴 기간)을 남긴다 (2026-12-17 결정).
+        검색어를 넣은 조회만 열람 기록에 SEARCH 와 검색 조건(실제로 쓴 기간)을 남긴다.
         """
         end_date = query.end_date or datetime.now(KST).date()
         start_date = query.start_date or end_date - timedelta(days=_DEFAULT_LIST_DAYS)
@@ -57,17 +57,19 @@ class CheckupResultListService:
         )
         page = await self.repository.find_dispatches_paged(list_filter, query.summary_state, query)
         counts = await self.repository.count_summary_states(list_filter)
-        await self.access_log_service.record(
-            AccessEntry(
-                action=AccessAction.SEARCH,
-                account=account,
-                detail=query.model_copy(
-                    update={"start_date": start_date, "end_date": end_date}
-                ).model_dump(mode="json", by_alias=True),
-                ip_address=client.ip_address,
-                user_agent=client.user_agent,
+        # 개인정보(이름·생년월일)로 찾은 조회만 남긴다. 저장소가 검색어로 거르는 조건과 같다.
+        if query.search:
+            await self.access_log_service.record(
+                AccessEntry(
+                    action=AccessAction.SEARCH,
+                    account=account,
+                    detail=query.model_copy(
+                        update={"start_date": start_date, "end_date": end_date}
+                    ).model_dump(mode="json", by_alias=True),
+                    ip_address=client.ip_address,
+                    user_agent=client.user_agent,
+                )
             )
-        )
         return CheckupResultListResponse(
             items=[_to_list_item(dispatch, account) for dispatch in page.items],
             page_data=PageData(

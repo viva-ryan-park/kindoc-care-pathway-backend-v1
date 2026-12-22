@@ -178,7 +178,7 @@ class EvaluationService:
         """유소견 현황 목록. 범위·기간·열람 기록은 종합소견·추적관찰 목록과 같다.
 
         병원 담당자는 접근 범위 안의 운영 센터만 본다. 기간을 주지 않으면 종료일은 오늘(KST),
-        시작일은 종료일 90일 전이다. 조회할 때마다 열람 기록에 SEARCH 와 검색 조건을 남긴다.
+        시작일은 종료일 90일 전이다. 검색어를 넣은 조회만 열람 기록에 SEARCH 와 검색 조건을 남긴다.
         """
         list_filter, start_date, end_date = await self._build_filter(query, account)
         page = await self.repository.find_dispatches_paged(
@@ -193,17 +193,19 @@ class EvaluationService:
         dispatch_ids = [dispatch.id for dispatch in page.items]
         evaluations = await self.repository.find_judged_evaluations(dispatch_ids)
         schedules = await self.repository.find_send_schedules(dispatch_ids)
-        await self.access_log_service.record(
-            AccessEntry(
-                action=AccessAction.SEARCH,
-                account=account,
-                detail=query.model_copy(
-                    update={"start_date": start_date, "end_date": end_date}
-                ).model_dump(mode="json", by_alias=True),
-                ip_address=client.ip_address,
-                user_agent=client.user_agent,
+        # 개인정보(이름·생년월일)로 찾은 조회만 남긴다. 저장소가 검색어로 거르는 조건과 같다.
+        if query.search:
+            await self.access_log_service.record(
+                AccessEntry(
+                    action=AccessAction.SEARCH,
+                    account=account,
+                    detail=query.model_copy(
+                        update={"start_date": start_date, "end_date": end_date}
+                    ).model_dump(mode="json", by_alias=True),
+                    ip_address=client.ip_address,
+                    user_agent=client.user_agent,
+                )
             )
-        )
         evaluations_by_dispatch: dict[int, list[EvaluationListEvaluation]] = {}
         for evaluation in evaluations:
             evaluations_by_dispatch.setdefault(evaluation.dispatch_id, []).append(
