@@ -947,6 +947,56 @@ async def test_list_accounts_locked_and_long_unvisited_marks_flags(client: Async
     }
 
 
+async def test_list_accounts_active_time_locks_marked_locked(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    for email in ("kim@kindoc.care", "lee@kindoc.care", "park@kindoc.care"):
+        await create_account(email=email)
+    now = datetime.now(UTC)
+    later = now + timedelta(minutes=30)
+    await create_login_lock(scope=LoginLockScope.EMAIL, locked_until=later, email="kim@kindoc.care")
+    await create_login_lock(
+        scope=LoginLockScope.EMAIL_AND_IP,
+        locked_until=later,
+        email="lee@kindoc.care",
+        ip_address="203.0.113.7",
+    )
+    await create_login_lock(
+        scope=LoginLockScope.EMAIL,
+        locked_until=now - timedelta(minutes=1),
+        email="park@kindoc.care",
+    )
+
+    response = await client.get(_ACCOUNTS_URL, headers=headers)
+    blocked = await client.get(_ACCOUNTS_URL, params={"isLoginBlocked": "true"}, headers=headers)
+
+    flags = {item["email"]: item["isLocked"] for item in response.json()["data"]["items"]}
+    assert flags == {
+        "admin@kindoc.care": False,
+        "kim@kindoc.care": True,
+        "lee@kindoc.care": True,
+        "park@kindoc.care": False,
+    }
+    assert sorted(item["email"] for item in blocked.json()["data"]["items"]) == [
+        "kim@kindoc.care",
+        "lee@kindoc.care",
+    ]
+
+
+async def test_get_account_active_time_lock_marked_locked(client: AsyncClient) -> None:
+    headers = await _manager_headers(client)
+    target = await create_account(email="kim@kindoc.care")
+    await create_login_lock(
+        scope=LoginLockScope.EMAIL,
+        locked_until=datetime.now(UTC) + timedelta(minutes=30),
+        email="kim@kindoc.care",
+    )
+
+    response = await client.get(f"{_ACCOUNTS_URL}/{target.id}", headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["data"]["isLocked"] is True
+
+
 async def test_unlock_account_manager_returns_204_and_login_succeeds(
     client: AsyncClient,
 ) -> None:

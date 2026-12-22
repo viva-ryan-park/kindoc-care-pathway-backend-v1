@@ -173,8 +173,8 @@ class AccountListQuery(PageQuery):
     )
     is_login_blocked: bool | None = Field(
         default=None,
-        description="참이면 로그인이 막힌 계정만(실패 잠금 isLocked 또는 미사용 차단 isInactive), "
-        "거짓이면 막히지 않은 계정만",
+        description="참이면 로그인이 막힌 계정만(로그인 잠금 isLocked 또는 "
+        "미사용 차단 isInactive), 거짓이면 막히지 않은 계정만",
     )
 
 
@@ -194,7 +194,8 @@ class AccountListItem(Schema):
     is_active: bool = Field(description="사용 여부")
     is_account_manager: bool = Field(description="계정 관리 권한")
     is_locked: bool = Field(
-        description="로그인 실패가 쌓여 잠겼는지. 관리자가 잠금을 풀 때까지 로그인할 수 없다"
+        description="로그인 실패가 쌓여 지금 잠겼는지. 관리자가 풀 때까지 가는 잠금과 "
+        "아직 끝나지 않은 시간 잠금(계정 잠금, 한 IP 만 막는 IP별 잠금)을 모두 본다"
     )
     is_inactive: bool = Field(
         description="오래 접속하지 않아 로그인이 막혔는지 (보안 점검표 AC-05)"
@@ -221,7 +222,8 @@ class AccountDetailResponse(Schema):
         description="비밀번호 변경 필요 여부. 참이면 처음 비밀번호를 아직 바꾸지 않았다"
     )
     is_locked: bool = Field(
-        description="로그인 실패가 쌓여 잠겼는지. 관리자가 잠금을 풀 때까지 로그인할 수 없다"
+        description="로그인 실패가 쌓여 지금 잠겼는지. 관리자가 풀 때까지 가는 잠금과 "
+        "아직 끝나지 않은 시간 잠금(계정 잠금, 한 IP 만 막는 IP별 잠금)을 모두 본다"
     )
     is_inactive: bool = Field(
         description="오래 접속하지 않아 로그인이 막혔는지 (보안 점검표 AC-05)"

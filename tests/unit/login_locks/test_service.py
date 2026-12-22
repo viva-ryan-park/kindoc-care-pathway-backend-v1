@@ -277,9 +277,13 @@ async def test_find_locked_emails_lowercases_emails(
 ) -> None:
     repository.find_locked_emails.return_value = {"kim@kindoc.care"}
 
+    before = datetime.now(UTC)
+
     result = await service.find_locked_emails(["Kim@kindoc.care", "lee@kindoc.care"])
 
-    repository.find_locked_emails.assert_awaited_once_with(["kim@kindoc.care", "lee@kindoc.care"])
+    emails, now = repository.find_locked_emails.await_args.args
+    assert emails == ["kim@kindoc.care", "lee@kindoc.care"]
+    assert before <= now <= datetime.now(UTC)
     assert result == {"kim@kindoc.care"}
 
 
@@ -305,4 +309,9 @@ async def test_find_all_locked_emails_returns_repository_result(
 ) -> None:
     repository.find_all_locked_emails.return_value = ["kim@kindoc.care"]
 
+    before = datetime.now(UTC)
+
     assert await service.find_all_locked_emails() == ["kim@kindoc.care"]
+
+    (now,) = repository.find_all_locked_emails.await_args.args
+    assert before <= now <= datetime.now(UTC)

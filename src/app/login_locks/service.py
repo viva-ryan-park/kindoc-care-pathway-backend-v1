@@ -115,20 +115,26 @@ class LoginLockService:
         await self.repository.delete_failures(email.lower())
 
     async def find_locked_emails(self, emails: list[str]) -> set[str]:
-        """이메일 가운데 관리자가 풀 때까지 가는 잠금이 걸린 것 (소문자로 돌려준다).
+        """이메일 가운데 지금 잠금이 걸린 것 (소문자로 돌려준다).
 
-        시간이 지나면 풀리는 잠금은 보지 않는다. 계정 목록·상세의 잠금 표시에 쓴다.
+        계정 목록·상세의 잠금 표시에 쓴다. 세 잠금을 모두 본다:
+        관리자가 풀 때까지 가는 잠금, 끝나지 않은 계정 잠금과 IP별 잠금.
+        IP별 잠금은 한 IP 만 막지만, 관리자에게 풀어 달라고 하는 사람은
+        대개 그 IP 에 있어 함께 보인다.
         """
         if not emails:
             return set()
-        return await self.repository.find_locked_emails([email.lower() for email in emails])
+        return await self.repository.find_locked_emails(
+            [email.lower() for email in emails], datetime.now(UTC)
+        )
 
     async def find_all_locked_emails(self) -> list[str]:
-        """관리자가 풀 때까지 가는 잠금이 걸린 이메일 전부 (소문자). 계정 목록의 잠금 필터에 쓴다.
+        """지금 잠금이 걸린 이메일 전부 (소문자). 계정 목록의 잠금 필터에 쓴다.
 
-        이 잠금은 관리자가 풀 때만 지워지고 실패가 쌓여야 걸리므로 많지 않다.
+        기준은 find_locked_emails 와 같다. 관리자 풀기 잠금은 실패가 쌓여야 걸리고,
+        시간 잠금은 끝나면 지워지므로 많지 않다.
         """
-        return await self.repository.find_all_locked_emails()
+        return await self.repository.find_all_locked_emails(datetime.now(UTC))
 
     async def release(self, email: str) -> None:
         """관리자가 잠금을 푼다. 그 이메일의 잠금(시간 잠금 포함)과 실패를 모두 지운다."""

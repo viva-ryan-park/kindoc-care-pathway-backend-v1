@@ -46,17 +46,17 @@ class LoginLockRepository:
             email=email,
         )
 
-    async def find_locked_emails(self, emails: list[str]) -> set[str]:
-        """이메일 가운데 관리자가 풀 때까지 가는 잠금이 걸린 것."""
+    async def find_locked_emails(self, emails: list[str], now: datetime) -> set[str]:
+        """이메일 가운데 지금 잠금이 걸린 것. IP 는 가리지 않는다."""
         locked = await LoginLock.filter(
-            email__in=emails, scope=LoginLockScope.CONSECUTIVE_FAILURES
+            Q(locked_until__isnull=True) | Q(locked_until__gt=now), email__in=emails
         ).values_list("email", flat=True)
         return {str(email) for email in locked}
 
-    async def find_all_locked_emails(self) -> list[str]:
-        """관리자가 풀 때까지 가는 잠금이 걸린 이메일 전부."""
+    async def find_all_locked_emails(self, now: datetime) -> list[str]:
+        """지금 잠금이 걸린 이메일 전부. IP 는 가리지 않는다."""
         locked = (
-            await LoginLock.filter(scope=LoginLockScope.CONSECUTIVE_FAILURES)
+            await LoginLock.filter(Q(locked_until__isnull=True) | Q(locked_until__gt=now))
             .distinct()
             .values_list("email", flat=True)
         )
