@@ -139,6 +139,12 @@ class AccountResponse(Schema):
     is_password_change_required: bool = Field(
         description="비밀번호 변경 필요 여부. 참이면 바꾸기 전까지 다른 기능을 쓸 수 없다"
     )
+    is_totp_registered: bool = Field(description="2차 인증을 등록했는지")
+    is_totp_setup_required: bool = Field(
+        description="2차 인증 등록 필요 여부. 관리자가 등록하지 않았으면 참이고, "
+        "등록하기 전까지 2차 인증 등록·비밀번호 변경·로그아웃·내 정보 말고는 "
+        "403 TOTP_SETUP_REQUIRED 를 받는다"
+    )
     last_visit_at: KstDatetime | None = Field(description="마지막 접속 시각")
 
 
@@ -270,6 +276,12 @@ class LoginAccount(Schema):
     has_active_session: bool = Field(
         description="이미 로그인된 곳이 있는지. 리프레시 토큰이 아직 끝나지 않았으면 참"
     )
+    is_totp_registered: bool = Field(description="2차 인증을 등록했는지")
+    is_totp_setup_required: bool = Field(
+        description="2차 인증 등록 필요 여부. 관리자가 등록하지 않았으면 참이고, "
+        "등록하기 전까지 2차 인증 등록·비밀번호 변경·로그아웃·내 정보 말고는 "
+        "403 TOTP_SETUP_REQUIRED 를 받는다"
+    )
 
 
 class SessionAccount(Schema):
@@ -286,9 +298,28 @@ class SessionAccount(Schema):
         description="비밀번호 변경 필요 여부. 참이면 바꾸기 전까지 다른 기능을 쓸 수 없다"
     )
     refresh_token_hash: str = Field(description="리프레시 토큰 해시. 비어 있으면 로그아웃한 상태")
+    is_totp_registered: bool = Field(description="2차 인증을 등록했는지")
+    is_totp_setup_required: bool = Field(
+        description="2차 인증 등록 필요 여부. 관리자가 등록하지 않았으면 참이고, "
+        "등록하기 전까지 2차 인증 등록·비밀번호 변경·로그아웃·내 정보 말고는 "
+        "403 TOTP_SETUP_REQUIRED 를 받는다"
+    )
     is_inactive: bool = Field(
         description="오래 접속하지 않아 로그인·토큰 갱신이 막혔는지 (보안 점검표 AC-05)"
     )
+
+
+@dataclass(frozen=True)
+class TotpRegistrationData:
+    """2차 인증을 등록할 때 계정에 넣는 값. service → repository 전달용.
+
+    used_step: 등록 확인에 쓴 번호의 시간 구간. 같은 번호로 바로 로그인하지 못하게 남긴다.
+    """
+
+    account_id: int
+    totp_secret_encrypted: str
+    registered_at: datetime
+    used_step: int
 
 
 @dataclass(frozen=True)

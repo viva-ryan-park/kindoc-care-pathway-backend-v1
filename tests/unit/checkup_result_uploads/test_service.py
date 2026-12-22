@@ -51,6 +51,8 @@ _ACCOUNT = CurrentAccount(
     center_id=7,
     is_account_manager=False,
     is_password_change_required=False,
+    is_totp_registered=False,
+    is_totp_setup_required=False,
 )
 _CLIENT = ClientInfo(ip_address="203.0.113.5", user_agent="Chrome/1")
 _ROW = ["H00007", "홍길동", "1980-01-02", "M", "01012345678", "Y", "채용", "2026-12-01", None]

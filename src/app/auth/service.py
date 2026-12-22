@@ -4,7 +4,12 @@ from typing import NoReturn
 
 from tortoise.transactions import in_transaction
 
-from app.accounts.schemas import LoginCheckOutcome, PasswordChangeOutcome, SessionAccount
+from app.accounts.schemas import (
+    LoginCheckOutcome,
+    PasswordChangeOutcome,
+    SessionAccount,
+    TotpRegistrationData,
+)
 from app.accounts.service import AccountService
 from app.audit_logs.schemas import ANONYMOUS_ACTOR, AuditEntry, account_actor
 from app.audit_logs.service import AuditLogService
@@ -25,6 +30,9 @@ from app.auth.exceptions import (
     SessionExpiredError,
     SessionReplacedError,
     SessionTokenInvalidError,
+    TotpAlreadyRegisteredError,
+    TotpConfirmFailedError,
+    TotpSetupRequiredError,
     UnauthenticatedError,
 )
 from app.auth.schemas import (
@@ -36,6 +44,8 @@ from app.auth.schemas import (
     PasswordChangeRequest,
     TokenRefreshResponse,
     TokenRefreshResult,
+    TotpConfirmRequest,
+    TotpSetupResponse,
 )
 from app.core.config import Settings
 from app.core.exceptions import ApiError
@@ -43,6 +53,7 @@ from app.db.config import DEFAULT_CONNECTION
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditReason, AuditTargetType
 from app.enums.login_locks import LoginLockScope
+from app.lib.encryption import encrypt_text
 from app.lib.tokens import (
     InvalidTokenError,
     RefreshTokenClaims,
@@ -53,6 +64,7 @@ from app.lib.tokens import (
     encode_refresh_token,
     hash_token,
 )
+from app.lib.totp import build_totp_uri, generate_totp_secret, verify_totp_code
 from app.login_locks.schemas import LoginLockState
 from app.login_locks.service import LoginLockService
 
@@ -147,7 +159,11 @@ class AuthService:
             )
 
         return self._login_result(
-            tokens, account.name, account.account_role, account.is_password_change_required
+            tokens,
+            account.name,
+            account.account_role,
+            is_password_change_required=account.is_password_change_required,
+            is_totp_setup_required=account.is_totp_setup_required,
         )
 
     async def refresh(self, refresh_token: str | None, client: ClientInfo) -> TokenRefreshResult:
@@ -308,6 +324,8 @@ class AuthService:
             center_id=account.center_id,
             is_account_manager=account.is_account_manager,
             is_password_change_required=account.is_password_change_required,
+            is_totp_registered=account.is_totp_registered,
+            is_totp_setup_required=account.is_totp_setup_required,
         )
 
     def ensure_password_changed(self, account: CurrentAccount) -> None:
@@ -317,6 +335,68 @@ class AuthService:
         """
         if account.is_password_change_required:
             raise PasswordChangeRequiredError()
+
+    def ensure_totp_set_up(self, account: CurrentAccount) -> None:
+        """2차 인증을 등록해야 하는 관리자면 TotpSetupRequiredError (LG-03).
+
+        병원 담당자는 선택이라 막지 않는다. 감사 기록은 남기지 않는다.
+        """
+        if account.is_totp_setup_required:
+            raise TotpSetupRequiredError()
+
+    async def start_totp_setup(self, account: CurrentAccount) -> TotpSetupResponse:
+        """새 2차 인증 비밀값과 OTP 앱 등록 주소를 준다. 아무것도 저장하지 않는다.
+
+        사용자가 앱에 등록하고 번호를 입력하면 confirm_totp 로 비밀값과 번호를 함께 받는다.
+        서버가 등록 중인 상태를 들고 있지 않게 한다. 이미 등록했으면 TotpAlreadyRegisteredError.
+        """
+        if account.is_totp_registered:
+            raise TotpAlreadyRegisteredError()
+        email = (await self.account_service.get_account(account.id)).email
+        secret = generate_totp_secret()
+        return TotpSetupResponse(
+            secret=secret, otpauth_uri=build_totp_uri(secret, email, self.settings.totp_issuer)
+        )
+
+    async def confirm_totp(
+        self, account: CurrentAccount, request: TotpConfirmRequest, client: ClientInfo
+    ) -> None:
+        """번호가 그 비밀값으로 만든 것이면 비밀값을 암호화해 저장한다 (LG-03, LG-04).
+
+        번호가 맞아야 저장하므로, 사용자가 앱에 제대로 등록했는지 확인한 뒤에만 켜진다.
+        - 이미 등록했으면 TotpAlreadyRegisteredError
+        - 번호가 틀리면 TotpConfirmFailedError. 저장하지 않고 감사 기록도 남기지 않는다
+
+        등록과 감사 기록은 함께 저장된다.
+        """
+        if account.is_totp_registered:
+            raise TotpAlreadyRegisteredError()
+        now = datetime.now(UTC)
+        used_step = verify_totp_code(request.secret, request.code, now, None)
+        if used_step is None:
+            raise TotpConfirmFailedError()
+        data = TotpRegistrationData(
+            account_id=account.id,
+            totp_secret_encrypted=encrypt_text(
+                request.secret, self.settings.totp_encryption_key.get_secret_value()
+            ),
+            registered_at=now,
+            used_step=used_step,
+        )
+        async with in_transaction(DEFAULT_CONNECTION):
+            # 같은 계정의 등록이 동시에 오면 먼저 들어간 하나만 저장된다.
+            if not await self.account_service.register_totp(data):
+                raise TotpAlreadyRegisteredError()
+            await self.audit_service.record(
+                AuditEntry(
+                    action=AuditAction.TOTP_REGISTERED,
+                    actor=account_actor(account),
+                    target_type=AuditTargetType.ACCOUNT,
+                    target_id=str(account.id),
+                    ip_address=client.ip_address,
+                    user_agent=client.user_agent,
+                )
+            )
 
     def ensure_admin(self, account: CurrentAccount) -> None:
         """관리자가 아니면 AdminRequiredError."""
@@ -392,9 +472,13 @@ class AuthService:
                 account,
                 client,
             )
-        # 바꿨으므로 비밀번호 변경 필요 여부는 거짓이다.
+        # 바꿨으므로 비밀번호 변경 필요 여부는 거짓이다. 2차 인증 등록은 그다음 단계다.
         return self._login_result(
-            tokens, account.name, account.account_role, is_password_change_required=False
+            tokens,
+            account.name,
+            account.account_role,
+            is_password_change_required=False,
+            is_totp_setup_required=account.is_totp_setup_required,
         )
 
     def _issue_login_tokens(self, user_key: str) -> _IssuedTokens:
@@ -426,7 +510,9 @@ class AuthService:
         tokens: _IssuedTokens,
         name: str,
         account_role: AccountRole,
+        *,
         is_password_change_required: bool,
+        is_totp_setup_required: bool,
     ) -> LoginResult:
         response = LoginResponse(
             access_token=tokens.access_token,
@@ -435,6 +521,7 @@ class AuthService:
             name=name,
             account_role=account_role,
             is_password_change_required=is_password_change_required,
+            is_totp_setup_required=is_totp_setup_required,
         )
         return LoginResult(
             response=response,

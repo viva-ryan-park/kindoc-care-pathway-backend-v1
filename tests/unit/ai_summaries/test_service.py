@@ -712,6 +712,8 @@ _ADMIN = CurrentAccount(
     center_id=None,
     is_account_manager=False,
     is_password_change_required=False,
+    is_totp_registered=False,
+    is_totp_setup_required=False,
 )
 
 

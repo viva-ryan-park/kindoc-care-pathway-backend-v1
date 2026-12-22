@@ -514,6 +514,8 @@ async def test_get_account_known_id_returns_response(
         "is_active": True,
         "is_account_manager": False,
         "is_password_change_required": False,
+        "is_totp_registered": False,
+        "is_totp_setup_required": False,
         "last_visit_at": visited_at,
     }
 
@@ -987,6 +989,8 @@ _MANAGER = CurrentAccount(
     center_id=None,
     is_account_manager=True,
     is_password_change_required=False,
+    is_totp_registered=False,
+    is_totp_setup_required=False,
 )
 _CLIENT = ClientInfo(ip_address="198.51.100.9", user_agent="Chrome/1")
 
@@ -1234,6 +1238,8 @@ _SELF = CurrentAccount(
     center_id=None,
     is_account_manager=True,
     is_password_change_required=False,
+    is_totp_registered=False,
+    is_totp_setup_required=False,
 )
 
 

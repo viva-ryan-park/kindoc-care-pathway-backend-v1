@@ -6,6 +6,7 @@ from app.auth.dependencies import (
     get_auth_service,
     get_client_info,
     get_current_account_before_password_change,
+    get_current_account_before_totp_setup,
 )
 from app.auth.exceptions import RefreshCookieClearedError
 from app.auth.schemas import (
@@ -15,6 +16,8 @@ from app.auth.schemas import (
     LoginResponse,
     PasswordChangeRequest,
     TokenRefreshResponse,
+    TotpConfirmRequest,
+    TotpSetupResponse,
 )
 from app.auth.service import AuthService
 from app.core.config import Settings, get_settings
@@ -178,6 +181,56 @@ async def change_password(
     result = await service.change_password(current_account, request, client)
     _set_refresh_cookie(response, result.refresh_token, result.refresh_cookie_max_age, settings)
     return ok(result.response)
+
+
+@router.post(
+    "/totp/setup",
+    response_model=ApiResponse[TotpSetupResponse],
+    status_code=status.HTTP_200_OK,
+    summary="2차 인증 등록 준비",
+)
+async def start_totp_setup(
+    response: Response,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_before_totp_setup)],
+    service: Annotated[AuthService, Depends(get_auth_service)],
+) -> ApiResponse[TotpSetupResponse]:
+    """새 비밀값과 OTP 앱 등록 주소를 준다. 서버는 아직 아무것도 저장하지 않는다.
+
+    화면은 등록 주소로 QR 코드를 보여 주고, 사용자가 앱에 표시된 번호를 입력하면
+    받은 비밀값과 그 번호를 2차 인증 등록 확정으로 보낸다.
+    관리자는 필수, 병원 담당자는 원하면 등록한다.
+
+    - 409 TOTP_ALREADY_REGISTERED: 이미 등록함
+    - 403 PASSWORD_CHANGE_REQUIRED: 비밀번호를 바꿔야 함 (비밀번호 변경이 먼저)
+    - 401 UNAUTHENTICATED: 액세스 토큰이 맞지 않음
+    """
+    # 비밀값이 브라우저·중간 캐시에 남지 않게 한다 (LG-04).
+    response.headers["Cache-Control"] = "no-store"
+    return ok(await service.start_totp_setup(current_account))
+
+
+@router.post(
+    "/totp/confirm",
+    response_model=ApiResponse[None],
+    status_code=status.HTTP_200_OK,
+    summary="2차 인증 등록 확정",
+)
+async def confirm_totp(
+    request: TotpConfirmRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_before_totp_setup)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[AuthService, Depends(get_auth_service)],
+) -> ApiResponse[None]:
+    """번호가 맞으면 2차 인증을 등록한다. 다음 로그인부터 번호를 함께 입력한다.
+
+    - 400 VALIDATION_ERROR: 비밀값이나 번호의 모양이 틀림
+    - 422 TOTP_CONFIRM_FAILED: 번호가 맞지 않음 (저장하지 않는다)
+    - 409 TOTP_ALREADY_REGISTERED: 이미 등록함
+    - 403 PASSWORD_CHANGE_REQUIRED: 비밀번호를 바꿔야 함
+    - 401 UNAUTHENTICATED: 액세스 토큰이 맞지 않음
+    """
+    await service.confirm_totp(current_account, request, client)
+    return ok(None)
 
 
 async def handle_refresh_cookie_cleared(_request: Request, error: Exception) -> Response:

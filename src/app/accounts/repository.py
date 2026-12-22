@@ -9,6 +9,7 @@ from app.accounts.schemas import (
     AccountLoginBlockFilter,
     AccountLoginRecord,
     PasswordUpdateData,
+    TotpRegistrationData,
 )
 from app.core.pagination import PageQuery, paginate
 from app.db.models import Account, PasswordHistory
@@ -79,6 +80,20 @@ class AccountRepository:
             last_visit_ip_address=record.ip_address,
             last_visit_user_agent=record.user_agent,
         )
+
+    async def update_totp_registration(self, data: TotpRegistrationData) -> bool:
+        """2차 인증을 아직 등록하지 않은 계정에만 넣는다. 넣었으면 True.
+
+        조건을 같은 UPDATE 에 걸어, 동시에 온 두 등록 가운데 하나만 들어가게 한다.
+        """
+        updated_count = await Account.filter(
+            id=data.account_id, totp_registered_at__isnull=True
+        ).update(
+            totp_secret_encrypted=data.totp_secret_encrypted,
+            totp_registered_at=data.registered_at,
+            totp_last_used_step=data.used_step,
+        )
+        return updated_count > 0
 
     async def get_account(self, account_id: int) -> Account | None:
         # 응답에 소속 센터가 들어가므로 함께 가져온다.

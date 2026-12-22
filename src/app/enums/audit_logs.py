@@ -38,6 +38,8 @@ class AuditAction(StrEnum):
     # 이름에 password 를 넣지 않는다 (Ruff S105 가 비밀값으로 오인).
     CREDENTIAL_CHANGED = "CREDENTIAL_CHANGED"
     CREDENTIAL_CHANGE_FAILED = "CREDENTIAL_CHANGE_FAILED"
+    # 본인이 2차 인증을 등록했다 (LG-03). 비밀값·번호는 남기지 않는다.
+    TOTP_REGISTERED = "TOTP_REGISTERED"
     # 계정 관리자가 다른 계정의 비밀번호를 초기화했다. 값은 남기지 않는다.
     CREDENTIAL_RESET = "CREDENTIAL_RESET"
     # after_value 에 저장한 칸 전부.

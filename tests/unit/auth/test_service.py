@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
+import pyotp
 import pytest
 from pydantic import SecretStr
 from pytest_mock import MockerFixture
@@ -35,14 +36,23 @@ from app.auth.exceptions import (
     SessionExpiredError,
     SessionReplacedError,
     SessionTokenInvalidError,
+    TotpAlreadyRegisteredError,
+    TotpSetupRequiredError,
     UnauthenticatedError,
 )
-from app.auth.schemas import ClientInfo, CurrentAccount, LoginRequest, PasswordChangeRequest
+from app.auth.schemas import (
+    ClientInfo,
+    CurrentAccount,
+    LoginRequest,
+    PasswordChangeRequest,
+    TotpConfirmRequest,
+)
 from app.auth.service import AuthService
 from app.core.config import Settings
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditReason, AuditTargetType
 from app.enums.login_locks import LoginLockScope
+from app.lib.encryption import decrypt_text
 from app.lib.tokens import (
     decode_access_token,
     decode_refresh_token,
@@ -74,6 +84,8 @@ def account_service(mocker: MockerFixture) -> AsyncMock:
             account_role=AccountRole.USER,
             center_id=7,
             is_password_change_required=False,
+            is_totp_registered=False,
+            is_totp_setup_required=False,
             has_active_session=False,
         ),
     )
@@ -488,6 +500,8 @@ async def test_authenticate_valid_token_returns_current_account(
         center_id=7,
         is_account_manager=False,
         is_password_change_required=False,
+        is_totp_registered=False,
+        is_totp_setup_required=False,
     )
 
 
@@ -566,6 +580,8 @@ def test_ensure_admin_hospital_account_raises_admin_required(service: AuthServic
         center_id=7,
         is_account_manager=False,
         is_password_change_required=False,
+        is_totp_registered=False,
+        is_totp_setup_required=False,
     )
 
     with pytest.raises(AdminRequiredError):
@@ -581,6 +597,8 @@ def test_ensure_admin_admin_account_passes(service: AuthService) -> None:
         center_id=None,
         is_account_manager=False,
         is_password_change_required=False,
+        is_totp_registered=False,
+        is_totp_setup_required=False,
     )
 
     service.ensure_admin(account)
@@ -597,6 +615,8 @@ async def test_logout_clears_refresh_token_of_current_account(
         center_id=7,
         is_account_manager=False,
         is_password_change_required=False,
+        is_totp_registered=False,
+        is_totp_setup_required=False,
     )
 
     await service.logout(account, _CLIENT)
@@ -615,6 +635,8 @@ async def test_logout_records_logout_by_account(
         center_id=7,
         is_account_manager=False,
         is_password_change_required=False,
+        is_totp_registered=False,
+        is_totp_setup_required=False,
     )
 
     await service.logout(account, _CLIENT)
@@ -899,6 +921,8 @@ _CURRENT_ACCOUNT = CurrentAccount(
     center_id=7,
     is_account_manager=False,
     is_password_change_required=False,
+    is_totp_registered=False,
+    is_totp_setup_required=False,
 )
 _NEW_PASSWORD = "NewPassword2@"  # pragma: allowlist secret (테스트 전용 값)
 
@@ -1215,6 +1239,8 @@ def _admin(*, is_account_manager: bool) -> CurrentAccount:
         center_id=None,
         is_account_manager=is_account_manager,
         is_password_change_required=False,
+        is_totp_registered=False,
+        is_totp_setup_required=False,
     )
 
 
@@ -1320,3 +1346,55 @@ async def test_restore_known_account_failure_raises_and_records_reason_with_targ
         await service.restore(current, _CLIENT)
 
     audit_service.record.assert_awaited_once_with(_refresh_failure_entry(reason, "5"))
+
+
+def _totp_confirm_request(secret: str) -> TotpConfirmRequest:
+    return TotpConfirmRequest.model_validate(
+        {"secret": secret, "code": pyotp.TOTP(secret).now()}, by_name=True
+    )
+
+
+@pytest.mark.parametrize(("is_totp_setup_required", "is_blocked"), [(True, True), (False, False)])
+def test_ensure_totp_set_up_blocks_only_setup_required(
+    service: AuthService, is_totp_setup_required: bool, is_blocked: bool
+) -> None:
+    account = _CURRENT_ACCOUNT.model_copy(update={"is_totp_setup_required": is_totp_setup_required})
+
+    if is_blocked:
+        with pytest.raises(TotpSetupRequiredError):
+            service.ensure_totp_set_up(account)
+    else:
+        service.ensure_totp_set_up(account)
+
+
+async def test_confirm_totp_registration_lost_race_raises_already_registered(
+    service: AuthService, account_service: AsyncMock, audit_service: AsyncMock
+) -> None:
+    # 확인한 뒤 저장하기 전에 같은 계정의 다른 등록이 먼저 들어갔다.
+    account_service.register_totp.return_value = False
+    secret = pyotp.random_base32(length=32)
+
+    with pytest.raises(TotpAlreadyRegisteredError):
+        await service.confirm_totp(_CURRENT_ACCOUNT, _totp_confirm_request(secret), _CLIENT)
+
+    audit_service.record.assert_not_awaited()
+
+
+async def test_confirm_totp_valid_code_saves_encrypted_secret_and_records(
+    service: AuthService, account_service: AsyncMock, audit_service: AsyncMock
+) -> None:
+    account_service.register_totp.return_value = True
+    secret = pyotp.random_base32(length=32)
+
+    await service.confirm_totp(_CURRENT_ACCOUNT, _totp_confirm_request(secret), _CLIENT)
+
+    data = account_service.register_totp.await_args.args[0]
+    assert data.account_id == 5
+    assert decrypt_text(data.totp_secret_encrypted, TEST_TOTP_ENCRYPTION_KEY) == secret
+    entry = audit_service.record.await_args.args[0]
+    assert (entry.action, entry.target_type, entry.target_id) == (
+        AuditAction.TOTP_REGISTERED,
+        AuditTargetType.ACCOUNT,
+        "5",
+    )
+    assert (entry.actor.account_id, entry.ip_address) == (5, "203.0.113.7")

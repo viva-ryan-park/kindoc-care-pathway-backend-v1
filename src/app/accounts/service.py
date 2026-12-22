@@ -34,6 +34,7 @@ from app.accounts.schemas import (
     PasswordChangeOutcome,
     PasswordUpdateData,
     SessionAccount,
+    TotpRegistrationData,
 )
 from app.audit_logs.schemas import SYSTEM_ACTOR, AuditActor, AuditEntry, account_actor
 from app.audit_logs.service import AuditLogService
@@ -44,7 +45,7 @@ from app.core.pagination import to_page_response
 from app.core.responses import PageResponse
 from app.db.config import DEFAULT_CONNECTION
 from app.db.models import Account
-from app.enums.accounts import AccessService
+from app.enums.accounts import AccessService, AccountRole
 from app.enums.audit_logs import AuditAction, AuditReason, AuditTargetType
 from app.lib.passwords import hash_password, verify_password
 from app.login_locks.service import LoginLockService
@@ -249,6 +250,8 @@ class AccountService:
             center_id=account.center_id,
             is_password_change_required=account.is_password_change_required,
             has_active_session=_has_active_session(account),
+            is_totp_registered=_is_totp_registered(account),
+            is_totp_setup_required=_is_totp_setup_required(account),
         )
         return LoginCheck(
             outcome=LoginCheckOutcome.PASSED, account_id=account.id, account=login_account
@@ -294,8 +297,17 @@ class AccountService:
             is_account_manager=account.is_account_manager,
             is_password_change_required=account.is_password_change_required,
             refresh_token_hash=account.refresh_token_hash,
+            is_totp_registered=_is_totp_registered(account),
+            is_totp_setup_required=_is_totp_setup_required(account),
             is_inactive=_is_inactive(account, datetime.now(UTC), inactive_days),
         )
+
+    async def register_totp(self, data: TotpRegistrationData) -> bool:
+        """2차 인증을 등록한다. 이미 등록한 계정이면 아무것도 바꾸지 않고 False.
+
+        비밀값 확인·암호화와 감사 기록은 로그인을 맡은 쪽(auth)이 한다.
+        """
+        return await self.repository.update_totp_registration(data)
 
     async def replace_refresh_token(
         self,
@@ -677,6 +689,8 @@ def _to_response(account: Account) -> AccountResponse:
         is_active=account.is_active,
         is_account_manager=account.is_account_manager,
         is_password_change_required=account.is_password_change_required,
+        is_totp_registered=_is_totp_registered(account),
+        is_totp_setup_required=_is_totp_setup_required(account),
         last_visit_at=account.last_visit_at,
     )
 
@@ -693,6 +707,15 @@ def _is_inactive(account: Account, now: datetime, inactive_days: int) -> bool:
         if moment is not None
     )
     return now - started_at > timedelta(days=inactive_days)
+
+
+def _is_totp_registered(account: Account) -> bool:
+    return account.totp_registered_at is not None
+
+
+def _is_totp_setup_required(account: Account) -> bool:
+    """관리자는 2차 인증이 필수다. 병원 담당자는 선택이라 등록하지 않아도 거짓 (LG-03)."""
+    return account.account_role == AccountRole.ADMIN and not _is_totp_registered(account)
 
 
 def _has_active_session(account: Account) -> bool:

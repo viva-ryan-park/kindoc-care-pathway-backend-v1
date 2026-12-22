@@ -53,6 +53,8 @@ async def test_get_my_account_valid_token_returns_my_account(client: AsyncClient
         "isActive": True,
         "isAccountManager": False,
         "isPasswordChangeRequired": False,
+        "isTotpRegistered": False,
+        "isTotpSetupRequired": False,
     }
     # 이 요청의 접속 기록이 먼저 저장되므로 지금 시각이 나온다. 응답은 KST 다.
     assert last_visit_at.endswith("+09:00")

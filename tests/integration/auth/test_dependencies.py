@@ -95,6 +95,8 @@ async def test_current_account_valid_token_returns_account_and_records_visit(
         "centerId": account.center_id,
         "isAccountManager": False,
         "isPasswordChangeRequired": False,
+        "isTotpRegistered": False,
+        "isTotpSetupRequired": False,
     }
     saved = await Account.get(id=account.id)
     assert saved.last_visit_at is not None

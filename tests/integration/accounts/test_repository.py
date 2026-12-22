@@ -14,6 +14,7 @@ from app.accounts.schemas import (
     AccountLoginBlockFilter,
     AccountLoginRecord,
     PasswordUpdateData,
+    TotpRegistrationData,
 )
 from app.db.models import Account, PasswordHistory
 from app.enums.accounts import AccessService, AccountRole
@@ -674,3 +675,33 @@ async def test_find_accounts_paged_login_block_no_locked_emails_uses_inactivity_
     assert [account.id for account in page.items] == [
         accounts[name].id for name in ["never_visited", "old_visit", "old_release"]
     ]
+
+
+async def test_update_totp_registration_unregistered_saves_once(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account(is_totp_registered=False)
+    registered_at = datetime(2026, 12, 22, 1, 0, tzinfo=UTC)
+    data = TotpRegistrationData(
+        account_id=account.id,
+        totp_secret_encrypted="encrypted-1",  # pragma: allowlist secret (테스트 전용 값)
+        registered_at=registered_at,
+        used_step=100,
+    )
+    second = TotpRegistrationData(
+        account_id=account.id,
+        totp_secret_encrypted="encrypted-2",  # pragma: allowlist secret (테스트 전용 값)
+        registered_at=registered_at + timedelta(minutes=1),
+        used_step=102,
+    )
+
+    first_saved = await repository.update_totp_registration(data)
+    second_saved = await repository.update_totp_registration(second)
+
+    assert (first_saved, second_saved) == (True, False)
+    saved = await Account.get(id=account.id)
+    assert (saved.totp_secret_encrypted, saved.totp_registered_at, saved.totp_last_used_step) == (
+        "encrypted-1",
+        registered_at,
+        100,
+    )

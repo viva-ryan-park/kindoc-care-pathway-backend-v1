@@ -43,6 +43,8 @@ _ADMIN = CurrentAccount(
     center_id=None,
     is_account_manager=False,
     is_password_change_required=False,
+    is_totp_registered=False,
+    is_totp_setup_required=False,
 )
 _CLIENT = ClientInfo(ip_address="203.0.113.5", user_agent="Chrome/1")
 

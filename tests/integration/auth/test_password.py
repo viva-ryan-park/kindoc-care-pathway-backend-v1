@@ -66,9 +66,12 @@ async def test_change_password_valid_returns_new_tokens_and_cookie(client: Async
         "name",
         "accountRole",
         "isPasswordChangeRequired",
+        "isTotpSetupRequired",
     }
     # 바꾸기 전에는 변경이 필요한 계정이었지만, 바꿨으므로 거짓이다.
     assert data["isPasswordChangeRequired"] is False
+    # 2차 인증을 등록한 관리자다.
+    assert data["isTotpSetupRequired"] is False
     assert data["accessToken"] != access_token
     cookie = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME]
     assert (cookie["path"], cookie["max-age"], cookie["httponly"]) == (

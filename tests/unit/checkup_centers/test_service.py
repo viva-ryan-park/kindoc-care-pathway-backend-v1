@@ -41,6 +41,8 @@ _ADMIN = CurrentAccount(
     center_id=None,
     is_account_manager=False,
     is_password_change_required=False,
+    is_totp_registered=False,
+    is_totp_setup_required=False,
 )
 _HOSPITAL_USER = _ADMIN.model_copy(
     update={"id": 2, "name": "이담당", "account_role": AccountRole.USER, "center_id": 7}

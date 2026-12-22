@@ -34,9 +34,12 @@ async def test_login_valid_credentials_returns_access_token_and_account(
         "name",
         "accountRole",
         "isPasswordChangeRequired",
+        "isTotpSetupRequired",
     }
     assert (data["name"], data["accountRole"]) == ("홍길동", "ADMIN")
     assert data["isPasswordChangeRequired"] is False
+    # 2차 인증을 등록한 관리자다.
+    assert data["isTotpSetupRequired"] is False
     assert data["accessTokenExpiresAt"].endswith("+09:00")
 
 

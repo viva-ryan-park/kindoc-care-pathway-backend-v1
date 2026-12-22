@@ -8,6 +8,14 @@ from app.lib.passwords import RULE_DESCRIPTION, is_valid_password
 
 # 계정 테이블의 이메일 칸 길이와 같다.
 _EMAIL_MAX_LENGTH = 255
+# 2차 인증 비밀값(base32, 160비트)과 번호(6자리)의 모양 (lib/totp.py).
+_BASE32_160_BIT_PATTERN = r"^[A-Z2-7]{32}$"
+_TOTP_CODE_PATTERN = r"^[0-9]{6}$"
+_TOTP_SETUP_REQUIRED_DESCRIPTION = (
+    "2차 인증 등록 필요 여부. 관리자가 등록하지 않았으면 참이고, 등록하기 전까지 "
+    "2차 인증 등록·비밀번호 변경·로그아웃·내 정보 말고는 403 TOTP_SETUP_REQUIRED 를 받는다. "
+    "비밀번호 변경이 먼저다"
+)
 
 
 class LoginRequest(RequestSchema):
@@ -51,6 +59,23 @@ class LoginResponse(Schema):
         description="비밀번호 변경 필요 여부. 참이면 바꾸기 전까지 비밀번호 변경·로그아웃·"
         "내 정보 말고는 403 PASSWORD_CHANGE_REQUIRED 를 받는다"
     )
+    is_totp_setup_required: bool = Field(description=_TOTP_SETUP_REQUIRED_DESCRIPTION)
+
+
+class TotpSetupResponse(Schema):
+    """등록할 때 한 번만 보여 준다. 서버는 이 값을 저장하지 않는다 (LG-04)."""
+
+    secret: str = Field(description="2차 인증 비밀값. QR 코드를 찍지 못할 때 앱에 직접 입력한다")
+    otpauth_uri: str = Field(
+        description="OTP 앱 등록 주소 (otpauth://). 화면은 이 값으로 QR 코드를 그린다"
+    )
+
+
+class TotpConfirmRequest(RequestSchema):
+    secret: str = Field(
+        pattern=_BASE32_160_BIT_PATTERN, description="2차 인증 등록 준비에서 받은 비밀값 그대로"
+    )
+    code: str = Field(pattern=_TOTP_CODE_PATTERN, description="OTP 앱에 표시된 6자리 번호")
 
 
 class TokenRefreshResponse(Schema):
@@ -75,6 +100,8 @@ class CurrentAccount(Schema):
     is_password_change_required: bool = Field(
         description="비밀번호 변경 필요 여부. 참이면 바꾸기 전까지 다른 기능을 쓸 수 없다"
     )
+    is_totp_registered: bool = Field(description="2차 인증을 등록했는지")
+    is_totp_setup_required: bool = Field(description=_TOTP_SETUP_REQUIRED_DESCRIPTION)
 
 
 @dataclass(frozen=True)

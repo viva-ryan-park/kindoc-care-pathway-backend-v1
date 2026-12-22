@@ -45,16 +45,30 @@ async def get_current_account_before_password_change(
     return await service.authenticate(credentials.credentials if credentials else None, client)
 
 
-async def get_current_account(
+async def get_current_account_before_totp_setup(
     current_account: Annotated[CurrentAccount, Depends(get_current_account_before_password_change)],
+    service: Annotated[AuthService, Depends(get_auth_service)],
+) -> CurrentAccount:
+    """로그인한 계정. 2차 인증을 등록해야 하는 관리자도 막지 않는다.
+
+    2차 인증 등록 API 만 쓴다. 비밀번호 변경이 먼저라,
+    비밀번호를 바꿔야 하는 계정이면 403 PASSWORD_CHANGE_REQUIRED.
+    """
+    service.ensure_password_changed(current_account)
+    return current_account
+
+
+async def get_current_account(
+    current_account: Annotated[CurrentAccount, Depends(get_current_account_before_totp_setup)],
     service: Annotated[AuthService, Depends(get_auth_service)],
 ) -> CurrentAccount:
     """로그인한 계정. 로그인이 필요한 API 는 기본으로 이 의존성을 쓴다.
 
     확인에 실패하면 401 UNAUTHENTICATED. 화면은 토큰을 갱신하고 다시 요청한다.
-    비밀번호를 바꿔야 하는 계정이면 403 PASSWORD_CHANGE_REQUIRED.
+    비밀번호를 바꿔야 하는 계정이면 403 PASSWORD_CHANGE_REQUIRED,
+    그다음 2차 인증을 등록해야 하는 관리자면 403 TOTP_SETUP_REQUIRED.
     """
-    service.ensure_password_changed(current_account)
+    service.ensure_totp_set_up(current_account)
     return current_account
 
 

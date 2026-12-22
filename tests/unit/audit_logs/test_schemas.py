@@ -15,6 +15,8 @@ def _account(account_role: AccountRole, center_id: int | None) -> CurrentAccount
         center_id=center_id,
         is_account_manager=False,
         is_password_change_required=False,
+        is_totp_registered=False,
+        is_totp_setup_required=False,
     )
 
 

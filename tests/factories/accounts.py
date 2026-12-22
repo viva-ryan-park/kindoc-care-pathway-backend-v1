@@ -7,6 +7,9 @@ from uuid import uuid4
 from app.accounts.schemas import SessionAccount
 from app.db.models import Account, CheckupCenter
 from app.enums.accounts import AccessService, AccountRole
+from app.lib.encryption import encrypt_text
+from app.lib.totp import generate_totp_secret
+from tests.totp_test_keys import TEST_TOTP_ENCRYPTION_KEY
 
 _sequence = count(1)
 
@@ -15,6 +18,8 @@ PASSWORD = "Password1!"  # pragma: allowlist secret (테스트 전용 값)
 PASSWORD_HASH = (
     "$2b$04$LeShabqvLWm5ac7wv090i./Q3udNE9hvVkDHJpoZgfJ3pfh5cvzeW"  # pragma: allowlist secret
 )
+# 2차 인증을 등록한 계정의 비밀값. 시험을 돌릴 때마다 새로 만든다.
+TOTP_SECRET = generate_totp_secret()
 
 
 async def create_account(
@@ -27,8 +32,15 @@ async def create_account(
     is_password_change_required: bool = False,
     refresh_token_hash: str = "",
     refresh_token_expires_at: datetime | None = None,
+    is_totp_registered: bool | None = None,
 ) -> Account:
-    """DB 에 저장한다 (통합 테스트용). 이메일을 주지 않으면 겹치지 않는 주소를 붙인다."""
+    """DB 에 저장한다 (통합 테스트용). 이메일을 주지 않으면 겹치지 않는 주소를 붙인다.
+
+    is_totp_registered: 주지 않으면 관리자는 2차 인증을 등록한 상태(비밀값 TOTP_SECRET),
+    병원 담당자는 등록하지 않은 상태로 만든다. 관리자는 등록해야 API 를 쓸 수 있기 때문이다.
+    """
+    if is_totp_registered is None:
+        is_totp_registered = account_role == AccountRole.ADMIN
     return await Account.create(
         user_key=str(uuid4()),
         email=email or f"account{next(_sequence)}@kindoc.care",
@@ -42,6 +54,10 @@ async def create_account(
         is_password_change_required=is_password_change_required,
         refresh_token_hash=refresh_token_hash,
         refresh_token_expires_at=refresh_token_expires_at,
+        totp_secret_encrypted=(
+            encrypt_text(TOTP_SECRET, TEST_TOTP_ENCRYPTION_KEY) if is_totp_registered else None
+        ),
+        totp_registered_at=datetime.now(UTC) if is_totp_registered else None,
     )
 
 
@@ -59,6 +75,7 @@ def build_account(
     is_password_change_required: bool = False,
     refresh_token_hash: str = "",
     refresh_token_expires_at: datetime | None = None,
+    totp_registered_at: datetime | None = None,
 ) -> Account:
     """DB 에 저장하지 않은 모델 객체 (단위 테스트용). 소속 센터를 함께 조회한 상태로 만든다."""
     now = datetime.now(UTC)
@@ -77,6 +94,7 @@ def build_account(
         is_password_change_required=is_password_change_required,
         refresh_token_hash=refresh_token_hash,
         refresh_token_expires_at=refresh_token_expires_at,
+        totp_registered_at=totp_registered_at,
         created_at=now,
         updated_at=now,
     )
@@ -96,6 +114,8 @@ def build_session_account(
     is_password_change_required: bool = False,
     refresh_token_hash: str = "a" * 64,
     is_inactive: bool = False,
+    is_totp_registered: bool = False,
+    is_totp_setup_required: bool = False,
 ) -> SessionAccount:
     """계정 서비스가 돌려주는 토큰 계정 (단위 테스트용)."""
     return SessionAccount(
@@ -108,5 +128,7 @@ def build_session_account(
         is_account_manager=is_account_manager,
         is_password_change_required=is_password_change_required,
         refresh_token_hash=refresh_token_hash,
+        is_totp_registered=is_totp_registered,
+        is_totp_setup_required=is_totp_setup_required,
         is_inactive=is_inactive,
     )
