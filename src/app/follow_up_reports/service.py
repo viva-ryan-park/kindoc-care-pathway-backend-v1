@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from loguru import logger
 from tortoise.transactions import in_transaction
@@ -40,6 +40,7 @@ from app.follow_up_reports.schemas import (
     SendStateResponse,
 )
 from app.integrations.innerpink.preview_tokens import PreviewTokenIssuer, PreviewUserType
+from app.lib.masking import mask_birthday, mask_name
 from app.lib.timezones import KST, kst_day_range, to_kst
 
 # 목록 기간을 주지 않았을 때 (기존과 같음)
@@ -98,7 +99,7 @@ class FollowUpReportService:
             )
         )
         return FollowUpReportListResponse(
-            items=[_to_list_item(dispatch) for dispatch in page.items],
+            items=[_to_list_item(dispatch, account) for dispatch in page.items],
             page_data=PageData(
                 page=page.page, pages=page.pages, size=page.size, total=page.total or 0
             ),
@@ -242,7 +243,9 @@ def follow_up_send_state(dispatch: CheckupResultDispatch) -> FollowUpSendState:
     return FollowUpSendState.UNAVAILABLE
 
 
-def _to_list_item(dispatch: CheckupResultDispatch) -> FollowUpReportListItem:
+def _to_list_item(
+    dispatch: CheckupResultDispatch, account: CurrentAccount
+) -> FollowUpReportListItem:
     checkup_result = dispatch.checkup_result
     center = checkup_result.center
     return FollowUpReportListItem(
@@ -251,8 +254,8 @@ def _to_list_item(dispatch: CheckupResultDispatch) -> FollowUpReportListItem:
         checkup_type=checkup_result.checkup_type,
         center_code=center.code,
         center_name=center.name_kor,
-        target_name=checkup_result.target_name,
-        target_birthday=checkup_result.target_birthday,
+        target_name=_target_name(checkup_result.target_name, account),
+        target_birthday=_target_birthday(checkup_result.target_birthday, account),
         target_gender=checkup_result.target_gender,
         checkup_date=to_kst(checkup_result.checkup_date).date(),
         is_third_party=dispatch.is_third_party,
@@ -302,3 +305,19 @@ def _ids(
 ) -> list[int]:
     """조건에 맞는 진행 상태의 검진 결과 번호. 작은 번호부터."""
     return sorted(dispatch.checkup_result_id for dispatch in dispatches if condition(dispatch))
+
+
+def _target_name(name: str, account: CurrentAccount) -> str:
+    """관리자에게는 가린다. 병원 담당자는 자기 센터 수검자라 그대로 본다 (보안 기준서 AU-07)."""
+    return mask_name(name) if account.account_role == AccountRole.ADMIN else name
+
+
+def _target_birthday(birthday: date | None, account: CurrentAccount) -> str | None:
+    """관리자에게는 연도만 보인다 (보안 기준서 AU-07)."""
+    if birthday is None:
+        return None
+    return (
+        mask_birthday(birthday)
+        if account.account_role == AccountRole.ADMIN
+        else birthday.isoformat()
+    )

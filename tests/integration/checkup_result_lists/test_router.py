@@ -93,8 +93,8 @@ async def test_list_checkup_results_returns_items_page_and_counts(client: AsyncC
                 "checkupType": "RECRUIT",
                 "centerCode": "H00007",
                 "centerName": "강남센터",
-                "targetName": "홍길동",
-                "targetBirthday": "1980-01-02",
+                "targetName": "홍*동",
+                "targetBirthday": "1980-**-**",
                 "targetGender": 2,
                 "checkupDate": "2026-12-01",
                 "isThirdParty": True,
@@ -376,3 +376,44 @@ async def test_list_checkup_results_rejected_query_records_nothing(client: Async
     )
 
     assert await AccessLog.all().count() == 0
+
+
+async def test_list_admin_masks_name_and_birthday_but_searches_original(
+    client: AsyncClient,
+) -> None:
+    center = await create_checkup_center()
+    two_letters = await _given_result(center, name="김수", birthday=date(1990, 5, 6))
+    await _given_result(center, name="홍길동")
+
+    data = await _list(client, await _admin_headers(client), search="1990-05-06")
+
+    assert _ids(data) == [two_letters.id]
+    assert (data["items"][0]["targetName"], data["items"][0]["targetBirthday"]) == (
+        "김*",
+        "1990-**-**",
+    )
+
+
+async def test_list_hospital_user_shows_original_name_and_birthday(
+    client: AsyncClient,
+) -> None:
+    center = await create_checkup_center()
+    await _given_result(center, name="홍길동", birthday=date(1980, 1, 2))
+    account = await create_account(account_role=AccountRole.USER, center_id=center.id)
+
+    data = await _list(client, await _headers(client, account))
+
+    assert (data["items"][0]["targetName"], data["items"][0]["targetBirthday"]) == (
+        "홍길동",
+        "1980-01-02",
+    )
+
+
+async def test_list_admin_without_birthday_returns_null(client: AsyncClient) -> None:
+    center = await create_checkup_center()
+    checkup_result = await _given_result(center)
+    await CheckupResult.filter(id=checkup_result.id).update(target_birthday=None)
+
+    data = await _list(client, await _admin_headers(client))
+
+    assert data["items"][0]["targetBirthday"] is None

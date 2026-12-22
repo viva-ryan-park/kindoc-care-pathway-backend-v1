@@ -69,8 +69,12 @@ class FollowUpReportListItem(Schema):
     checkup_type: CheckupType = Field(description="검진 타입")
     center_code: str = Field(description="병원코드")
     center_name: str = Field(description="병원명")
-    target_name: str = Field(description="수검자 이름")
-    target_birthday: date | None = Field(description="수검자 생년월일")
+    target_name: str = Field(
+        description="수검자 이름. 관리자에게는 첫·끝 글자만 보인다 (홍*동, 두 글자는 김*)"
+    )
+    target_birthday: str | None = Field(
+        description="수검자 생년월일 (YYYY-MM-DD). 관리자에게는 연도만 보인다 (1980-**-**)"
+    )
     target_gender: int | None = Field(description="수검자 성별. 1 남, 2 여")
     checkup_date: date = Field(description="검진일 (KST)")
     is_third_party: bool = Field(description="정보제공동의")

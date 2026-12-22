@@ -65,6 +65,7 @@ from app.evaluations.schemas import (
 )
 from app.integrations.msghub.client import SUCCESS_CODE, MsgHubClient, MsgHubMessage
 from app.integrations.msghub.exceptions import MsgHubRequestError
+from app.lib.masking import mask_birthday, mask_name
 from app.lib.timezones import KST, kst_day_range, to_kst
 
 # 목록 기간을 주지 않았을 때 (기존과 같음)
@@ -217,6 +218,7 @@ class EvaluationService:
                     dispatch,
                     evaluations_by_dispatch.get(dispatch.id, []),
                     schedules_by_dispatch.get(dispatch.id, []),
+                    account,
                 )
                 for dispatch in page.items
             ],
@@ -782,6 +784,7 @@ def _to_list_item(
     dispatch: CheckupResultDispatch,
     evaluations: list[EvaluationListEvaluation],
     schedules: list[CheckupResultEvaluationSendSchedule],
+    account: CurrentAccount,
 ) -> EvaluationListItem:
     checkup_result = dispatch.checkup_result
     center = checkup_result.center
@@ -791,8 +794,8 @@ def _to_list_item(
         checkup_type=checkup_result.checkup_type,
         center_code=center.code,
         center_name=center.name_kor,
-        target_name=checkup_result.target_name,
-        target_birthday=checkup_result.target_birthday,
+        target_name=_target_name(checkup_result.target_name, account),
+        target_birthday=_target_birthday(checkup_result.target_birthday, account),
         target_gender=checkup_result.target_gender,
         checkup_date=to_kst(checkup_result.checkup_date).date(),
         is_third_party=dispatch.is_third_party,
@@ -983,3 +986,19 @@ def _to_csv_row(
         "상태": _STATE_LABELS[EvaluationState(dispatch.evaluation_state)],
         **{group: "\n---\n".join(items) for group, items in texts.items()},
     }
+
+
+def _target_name(name: str, account: CurrentAccount) -> str:
+    """관리자에게는 가린다. 병원 담당자는 자기 센터 수검자라 그대로 본다 (보안 기준서 AU-07)."""
+    return mask_name(name) if account.account_role == AccountRole.ADMIN else name
+
+
+def _target_birthday(birthday: date | None, account: CurrentAccount) -> str | None:
+    """관리자에게는 연도만 보인다 (보안 기준서 AU-07)."""
+    if birthday is None:
+        return None
+    return (
+        mask_birthday(birthday)
+        if account.account_role == AccountRole.ADMIN
+        else birthday.isoformat()
+    )

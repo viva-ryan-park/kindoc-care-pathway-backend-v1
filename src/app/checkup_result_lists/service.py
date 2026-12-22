@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from app.access_logs.schemas import AccessEntry
 from app.access_logs.service import AccessLogService
@@ -14,7 +14,9 @@ from app.checkup_result_lists.schemas import (
 from app.core.responses import PageData
 from app.db.models import CheckupResultDispatch
 from app.enums.access_logs import AccessAction
+from app.enums.accounts import AccountRole
 from app.enums.checkup_results import SummaryState
+from app.lib.masking import mask_birthday, mask_name
 from app.lib.timezones import KST, kst_day_range, to_kst
 
 # 목록 기간을 주지 않았을 때 (기존과 같음)
@@ -67,7 +69,7 @@ class CheckupResultListService:
             )
         )
         return CheckupResultListResponse(
-            items=[_to_list_item(dispatch) for dispatch in page.items],
+            items=[_to_list_item(dispatch, account) for dispatch in page.items],
             page_data=PageData(
                 page=page.page, pages=page.pages, size=page.size, total=page.total or 0
             ),
@@ -75,7 +77,9 @@ class CheckupResultListService:
         )
 
 
-def _to_list_item(dispatch: CheckupResultDispatch) -> CheckupResultListItem:
+def _to_list_item(
+    dispatch: CheckupResultDispatch, account: CurrentAccount
+) -> CheckupResultListItem:
     checkup_result = dispatch.checkup_result
     center = checkup_result.center
     return CheckupResultListItem(
@@ -84,8 +88,8 @@ def _to_list_item(dispatch: CheckupResultDispatch) -> CheckupResultListItem:
         checkup_type=checkup_result.checkup_type,
         center_code=center.code,
         center_name=center.name_kor,
-        target_name=checkup_result.target_name,
-        target_birthday=checkup_result.target_birthday,
+        target_name=_target_name(checkup_result.target_name, account),
+        target_birthday=_target_birthday(checkup_result.target_birthday, account),
         target_gender=checkup_result.target_gender,
         checkup_date=to_kst(checkup_result.checkup_date).date(),
         is_third_party=dispatch.is_third_party,
@@ -93,4 +97,20 @@ def _to_list_item(dispatch: CheckupResultDispatch) -> CheckupResultListItem:
         # 저장소가 거르고 정렬한 값과 같다 (소견 수정 시각, 없으면 처음 만든 시각)
         edited_at=dispatch.summary_edited_at or dispatch.created_at,
         account_name=None if dispatch.account is None else dispatch.account.name,
+    )
+
+
+def _target_name(name: str, account: CurrentAccount) -> str:
+    """관리자에게는 가린다. 병원 담당자는 자기 센터 수검자라 그대로 본다 (보안 기준서 AU-07)."""
+    return mask_name(name) if account.account_role == AccountRole.ADMIN else name
+
+
+def _target_birthday(birthday: date | None, account: CurrentAccount) -> str | None:
+    """관리자에게는 연도만 보인다 (보안 기준서 AU-07)."""
+    if birthday is None:
+        return None
+    return (
+        mask_birthday(birthday)
+        if account.account_role == AccountRole.ADMIN
+        else birthday.isoformat()
     )
