@@ -20,15 +20,14 @@ from app.enums.checkup_centers import CenterAccessScope
 from app.enums.checkup_results import CheckupType, SendState, SummaryKind, SummaryState
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
+from tests.logins import post_login
 
 _URL = "/api/v1/checkup-results"
 _OLD_EDITED_AT = datetime(2026, 12, 2, 1, tzinfo=UTC)
 
 
 async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
-    response = await client.post(
-        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": account.email, "password": PASSWORD})
     return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
 
 

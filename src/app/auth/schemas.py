@@ -28,6 +28,12 @@ class LoginRequest(RequestSchema):
         "처음에는 거짓으로 보내고, DUPLICATE_SESSION 을 받은 뒤 "
         "사용자가 확인하면 참으로 다시 보낸다",
     )
+    totp_code: str | None = Field(
+        default=None,
+        pattern=_TOTP_CODE_PATTERN,
+        description="2차 인증 번호 (6자리). 처음에는 보내지 않고, "
+        "TOTP_REQUIRED 를 받은 뒤 넣어 다시 보낸다",
+    )
 
 
 class PasswordChangeRequest(RequestSchema):

@@ -20,6 +20,7 @@ from app.enums.checkup_results import (
 from app.lib.timezones import KST, to_kst
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
+from tests.logins import post_login
 
 _URL = "/api/v1/follow-up-reports"
 # 기간을 정해 부르는 테스트가 쓰는 하루 (KST 2026-12-01)
@@ -29,9 +30,7 @@ _ZERO_COUNTS = {state.value: 0 for state in FollowUpSendState}
 
 
 async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
-    response = await client.post(
-        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": account.email, "password": PASSWORD})
     return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
 
 

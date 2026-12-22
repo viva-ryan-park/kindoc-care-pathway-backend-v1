@@ -13,8 +13,8 @@ from app.db.models import Account, AuditLog, LoginFailure
 from app.enums.audit_logs import AuditAction, AuditReason
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.login_locks import create_login_failures
+from tests.logins import post_login
 
-_LOGIN_URL = "/api/v1/auth/login"
 _REFRESH_URL = "/api/v1/auth/refresh"
 _EMAIL = "kim@kindoc.care"
 _WRONG_PASSWORD = "Wrong1234!"  # pragma: allowlist secret (테스트 전용 값)
@@ -40,8 +40,8 @@ async def _set_moments(
 async def _login(
     client: AsyncClient, password: str = PASSWORD, *, is_force: bool = False
 ) -> Response:
-    return await client.post(
-        _LOGIN_URL, json={"email": _EMAIL, "password": password, "isForce": is_force}
+    return await post_login(
+        client, json={"email": _EMAIL, "password": password, "isForce": is_force}
     )
 
 

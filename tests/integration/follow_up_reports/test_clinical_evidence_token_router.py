@@ -9,6 +9,7 @@ from httpx import AsyncClient
 from app.enums.accounts import AccountRole
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
+from tests.logins import post_login
 from tests.rsa_test_keys import TEST_PREVIEW_PUBLIC_KEY
 
 _URL = "/api/v1/clinical-evidence-reports/token"
@@ -26,9 +27,7 @@ async def test_clinical_evidence_token_returns_token_for_caller(
     account = await create_account(
         account_role=role, center_id=None if center is None else center.id
     )
-    login = await client.post(
-        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
-    )
+    login = await post_login(client, json={"email": account.email, "password": PASSWORD})
     headers = {"Authorization": f"Bearer {login.json()['data']['accessToken']}"}
 
     response = await client.post(_URL, headers=headers)

@@ -18,6 +18,7 @@ from tests.factories.checkup_results import (
     create_checkup_result_dispatch,
     create_checkup_result_memo,
 )
+from tests.logins import post_login
 
 
 def _url(dispatch: CheckupResultDispatch, memo_id: int | None = None) -> str:
@@ -26,9 +27,7 @@ def _url(dispatch: CheckupResultDispatch, memo_id: int | None = None) -> str:
 
 
 async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
-    response = await client.post(
-        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": account.email, "password": PASSWORD})
     return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
 
 

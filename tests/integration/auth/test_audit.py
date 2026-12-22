@@ -13,8 +13,8 @@ from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
+from tests.logins import post_login
 
-_LOGIN_URL = "/api/v1/auth/login"
 _HEADERS = {"X-Forwarded-For": "198.51.100.9", "User-Agent": "Chrome/1"}
 _WRONG_PASSWORD = "wrong-password"  # pragma: allowlist secret
 
@@ -22,8 +22,8 @@ _WRONG_PASSWORD = "wrong-password"  # pragma: allowlist secret
 async def _login(
     client: AsyncClient, *, password: str = PASSWORD, is_force: bool = False
 ) -> Response:
-    return await client.post(
-        _LOGIN_URL,
+    return await post_login(
+        client,
         json={"email": "kim@kindoc.care", "password": password, "isForce": is_force},
         headers=_HEADERS,
     )
@@ -167,7 +167,11 @@ async def test_refresh_success_saves_no_log(client: AsyncClient) -> None:
     )
 
     assert await _logs(AuditAction.REFRESH_FAILED) == []
-    assert len(await AuditLog.all()) == 1  # 로그인 성공 한 건뿐
+    # 로그인 때 남은 두 건뿐이다 (관리자라 2차 인증 확인도 남는다).
+    assert {log.action for log in await AuditLog.all()} == {
+        AuditAction.LOGIN_SUCCEEDED,
+        AuditAction.TOTP_VERIFIED,
+    }
 
 
 async def test_login_log_save_fails_does_not_save_refresh_token(

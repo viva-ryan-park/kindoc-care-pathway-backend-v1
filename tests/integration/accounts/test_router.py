@@ -13,13 +13,14 @@ from app.lib.passwords import verify_password
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
 from tests.factories.login_locks import create_login_failures, create_login_lock
+from tests.logins import post_login
 
 _ME_URL = "/api/v1/accounts/me"
 _ACCOUNTS_URL = "/api/v1/accounts"
 
 
 async def _login(client: AsyncClient, email: str) -> str:
-    response = await client.post("/api/v1/auth/login", json={"email": email, "password": PASSWORD})
+    response = await post_login(client, json={"email": email, "password": PASSWORD})
     access_token: str = response.json()["data"]["accessToken"]
     return access_token
 
@@ -850,9 +851,7 @@ async def test_reset_account_password_then_change_back_to_previous_is_rejected(
     await client.put(
         f"{_ACCOUNTS_URL}/{target.id}/password", headers=headers, json={"password": _RESET_PASSWORD}
     )
-    login = await client.post(
-        "/api/v1/auth/login", json={"email": "kim@kindoc.care", "password": _RESET_PASSWORD}
-    )
+    login = await post_login(client, json={"email": "kim@kindoc.care", "password": _RESET_PASSWORD})
     target_token = login.json()["data"]["accessToken"]
 
     response = await client.post(
@@ -972,9 +971,7 @@ async def test_unlock_account_manager_returns_204_and_login_succeeds(
     assert log.target_id == str(target.id)
     assert log.before_value == {"is_locked": True, "is_inactive": True}
     assert (log.ip_address, log.user_agent) == ("198.51.100.9", "Chrome/1")
-    login = await client.post(
-        "/api/v1/auth/login", json={"email": "kim@kindoc.care", "password": PASSWORD}
-    )
+    login = await post_login(client, json={"email": "kim@kindoc.care", "password": PASSWORD})
     assert login.status_code == 200
 
 

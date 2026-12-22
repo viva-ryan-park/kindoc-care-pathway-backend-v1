@@ -12,6 +12,7 @@ from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
+from tests.logins import post_login
 
 _URL = "/api/v1/audit-logs"
 # 로그인할 때 남는 기록(지금 시각)과 겹치지 않게 지난 날짜를 쓴다
@@ -21,9 +22,7 @@ _IN_PERIOD = datetime(2020, 1, 1, 1, tzinfo=UTC)
 
 
 async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
-    response = await client.post(
-        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": account.email, "password": PASSWORD})
     return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
 
 

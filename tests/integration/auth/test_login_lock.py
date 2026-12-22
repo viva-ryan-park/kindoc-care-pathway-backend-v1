@@ -8,6 +8,7 @@ from app.db.models import AuditLog, LoginFailure, LoginLock
 from app.enums.audit_logs import AuditAction
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.login_locks import create_login_failures
+from tests.logins import post_login
 
 _EMAIL = "kim@kindoc.care"
 _IP = "203.0.113.7"
@@ -21,8 +22,8 @@ async def _login(
     password: str = PASSWORD,
     ip: str = _IP,
 ) -> Response:
-    return await client.post(
-        "/api/v1/auth/login",
+    return await post_login(
+        client,
         json={"email": email, "password": password, "isForce": True},
         headers={"X-Forwarded-For": ip},
     )

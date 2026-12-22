@@ -705,3 +705,27 @@ async def test_update_totp_registration_unregistered_saves_once(
         registered_at,
         100,
     )
+
+
+async def test_update_totp_last_used_step_only_moves_forward(
+    repository: AccountRepository,
+) -> None:
+    account = await create_account()
+
+    first = await repository.update_totp_last_used_step(account.id, 100)
+    same = await repository.update_totp_last_used_step(account.id, 100)
+    earlier = await repository.update_totp_last_used_step(account.id, 99)
+    later = await repository.update_totp_last_used_step(account.id, 101)
+
+    assert (first, same, earlier, later) == (True, False, False, True)
+    assert (await Account.get(id=account.id)).totp_last_used_step == 101
+
+
+async def test_update_totp_last_used_step_unregistered_returns_false(
+    repository: AccountRepository,
+) -> None:
+    # 비밀번호 확인 뒤 2차 인증이 재설정된 계정에 쓴 구간을 남기지 않는다.
+    account = await create_account(is_totp_registered=False)
+
+    assert await repository.update_totp_last_used_step(account.id, 100) is False
+    assert (await Account.get(id=account.id)).totp_last_used_step is None

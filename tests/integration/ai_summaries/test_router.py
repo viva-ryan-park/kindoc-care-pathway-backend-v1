@@ -14,6 +14,7 @@ from app.enums.checkup_results import SendState, SummaryKind, SummaryState
 from tests.conftest import TEST_AI_CALLBACK_API_KEY
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_results import create_checkup_result_dispatch
+from tests.logins import post_login
 
 _KEY_HEADERS = {"x-adoc-api-key": TEST_AI_CALLBACK_API_KEY}
 
@@ -41,9 +42,7 @@ async def _state_logs(dispatch_id: int) -> list[tuple[str, int | None]]:
 
 async def _admin_headers(client: AsyncClient) -> dict[str, str]:
     account: Account = await create_account(account_role=AccountRole.ADMIN)
-    response = await client.post(
-        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": account.email, "password": PASSWORD})
     return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
 
 

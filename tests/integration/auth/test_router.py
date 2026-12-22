@@ -9,8 +9,8 @@ from app.auth.router import REFRESH_COOKIE_NAME
 from app.db.models import Account, AuditLog
 from app.lib.tokens import hash_token
 from tests.factories.accounts import PASSWORD, create_account
+from tests.logins import post_login
 
-_LOGIN_URL = "/api/v1/auth/login"
 _REFRESH_URL = "/api/v1/auth/refresh"
 _LOGOUT_URL = "/api/v1/auth/logout"
 _REFRESH_COOKIE_URL = "/api/v1/auth/refresh-cookie"
@@ -21,9 +21,7 @@ async def test_login_valid_credentials_returns_access_token_and_account(
 ) -> None:
     await create_account(email="kim@kindoc.care")
 
-    response = await client.post(
-        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": "kim@kindoc.care", "password": PASSWORD})
 
     assert response.status_code == 200
     data = response.json()["data"]
@@ -46,9 +44,7 @@ async def test_login_valid_credentials_returns_access_token_and_account(
 async def test_login_valid_credentials_sets_refresh_token_cookie(client: AsyncClient) -> None:
     await create_account(email="kim@kindoc.care")
 
-    response = await client.post(
-        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": "kim@kindoc.care", "password": PASSWORD})
 
     cookie = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME]
     assert cookie.value
@@ -64,8 +60,8 @@ async def test_login_valid_credentials_saves_refresh_token_hash_and_client(
 ) -> None:
     account = await create_account(email="kim@kindoc.care")
 
-    response = await client.post(
-        _LOGIN_URL,
+    response = await post_login(
+        client,
         json={"email": "kim@kindoc.care", "password": PASSWORD},
         headers={"X-Forwarded-For": "1.2.3.4, 203.0.113.7", "User-Agent": "Mozilla/5.0"},
     )
@@ -83,8 +79,8 @@ async def test_login_valid_credentials_saves_refresh_token_hash_and_client(
 async def test_login_wrong_password_returns_401_login_failed(client: AsyncClient) -> None:
     account = await create_account(email="kim@kindoc.care")
 
-    response = await client.post(
-        _LOGIN_URL,
+    response = await post_login(
+        client,
         json={"email": "kim@kindoc.care", "password": "wrong-password"},  # pragma: allowlist secret
     )
 
@@ -96,9 +92,7 @@ async def test_login_wrong_password_returns_401_login_failed(client: AsyncClient
 
 
 async def test_login_unknown_email_returns_401_login_failed(client: AsyncClient) -> None:
-    response = await client.post(
-        _LOGIN_URL, json={"email": "nobody@kindoc.care", "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": "nobody@kindoc.care", "password": PASSWORD})
 
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "LOGIN_FAILED"
@@ -107,16 +101,14 @@ async def test_login_unknown_email_returns_401_login_failed(client: AsyncClient)
 async def test_login_stopped_account_returns_403_account_stopped(client: AsyncClient) -> None:
     await create_account(email="kim@kindoc.care", is_active=False)
 
-    response = await client.post(
-        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": "kim@kindoc.care", "password": PASSWORD})
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "ACCOUNT_STOPPED"
 
 
 async def test_login_invalid_email_returns_400_validation_error(client: AsyncClient) -> None:
-    response = await client.post(_LOGIN_URL, json={"email": "not-an-email", "password": PASSWORD})
+    response = await post_login(client, json={"email": "not-an-email", "password": PASSWORD})
 
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
@@ -130,9 +122,7 @@ async def test_login_active_session_without_force_returns_409_duplicate_session(
         email="kim@kindoc.care", refresh_token_hash="a" * 64, refresh_token_expires_at=expires_at
     )
 
-    response = await client.post(
-        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": "kim@kindoc.care", "password": PASSWORD})
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "DUPLICATE_SESSION"
@@ -148,8 +138,8 @@ async def test_login_active_session_with_force_replaces_refresh_token(client: As
         refresh_token_expires_at=datetime.now(UTC) + timedelta(minutes=30),
     )
 
-    response = await client.post(
-        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD, "isForce": True}
+    response = await post_login(
+        client, json={"email": "kim@kindoc.care", "password": PASSWORD, "isForce": True}
     )
 
     assert response.status_code == 200
@@ -165,9 +155,7 @@ async def test_login_expired_session_logs_in_without_force(client: AsyncClient) 
         refresh_token_expires_at=datetime.now(UTC) - timedelta(minutes=1),
     )
 
-    response = await client.post(
-        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": "kim@kindoc.care", "password": PASSWORD})
 
     assert response.status_code == 200
 
@@ -177,9 +165,9 @@ async def test_login_twice_without_force_returns_409_duplicate_session(
 ) -> None:
     await create_account(email="kim@kindoc.care")
     body = {"email": "kim@kindoc.care", "password": PASSWORD}
-    await client.post(_LOGIN_URL, json=body)
+    await post_login(client, json=body)
 
-    response = await client.post(_LOGIN_URL, json=body)
+    response = await post_login(client, json=body)
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "DUPLICATE_SESSION"
@@ -187,9 +175,7 @@ async def test_login_twice_without_force_returns_409_duplicate_session(
 
 async def _login(client: AsyncClient) -> str:
     """로그인하고 받은 리프레시 토큰 쿠키 값을 돌려준다."""
-    response = await client.post(
-        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": "kim@kindoc.care", "password": PASSWORD})
     return SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME].value
 
 
@@ -292,9 +278,7 @@ async def test_login_stopped_account_does_not_touch_cookie(client: AsyncClient) 
     # 로그인의 사용 중지는 쿠키를 지우는 오류가 아니다. 갱신에서만 지운다.
     await create_account(email="kim@kindoc.care", is_active=False)
 
-    response = await client.post(
-        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": "kim@kindoc.care", "password": PASSWORD})
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "ACCOUNT_STOPPED"
@@ -303,9 +287,7 @@ async def test_login_stopped_account_does_not_touch_cookie(client: AsyncClient) 
 
 async def _login_with_access_token(client: AsyncClient) -> tuple[str, str]:
     """로그인하고 액세스 토큰과 리프레시 토큰 쿠키 값을 돌려준다."""
-    response = await client.post(
-        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": "kim@kindoc.care", "password": PASSWORD})
     refresh_token = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME].value
     return response.json()["data"]["accessToken"], refresh_token
 
@@ -352,9 +334,7 @@ async def test_logout_then_login_without_force_succeeds(client: AsyncClient) -> 
     access_token, _ = await _login_with_access_token(client)
     await _logout(client, access_token)
 
-    response = await client.post(
-        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": "kim@kindoc.care", "password": PASSWORD})
 
     assert response.status_code == 200
 
@@ -405,7 +385,7 @@ async def test_restore_valid_cookie_returns_access_token_without_extending(
     client: AsyncClient,
 ) -> None:
     account = await create_account(email="kim@kindoc.care")
-    login = await client.post(_LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD})
+    login = await post_login(client, json={"email": "kim@kindoc.care", "password": PASSWORD})
     current = SimpleCookie(login.headers["set-cookie"])[REFRESH_COOKIE_NAME].value
     logged_in = await Account.get(id=account.id)
 

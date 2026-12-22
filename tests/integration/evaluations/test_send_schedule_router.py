@@ -28,6 +28,7 @@ from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
 from tests.factories.checkup_items import create_small_checkup
 from tests.factories.checkup_results import create_checkup_result, create_checkup_result_dispatch
+from tests.logins import post_login
 
 _TODAY = datetime.now(KST).date()
 _TEMPLATE_CODE = "EVAL_SEND"
@@ -62,9 +63,7 @@ def _url(dispatch: CheckupResultDispatch, evaluation_id: int, *, cancel: bool = 
 
 
 async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
-    response = await client.post(
-        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": account.email, "password": PASSWORD})
     return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
 
 

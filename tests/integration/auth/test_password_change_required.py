@@ -9,17 +9,15 @@ from httpx import AsyncClient
 
 from app.auth.router import REFRESH_COOKIE_NAME
 from tests.factories.accounts import PASSWORD, create_account
+from tests.logins import post_login
 
-_LOGIN_URL = "/api/v1/auth/login"
 _ME_URL = "/api/v1/accounts/me"
 _NEW_PASSWORD = "Second2@pass"  # pragma: allowlist secret (테스트 전용 값)
 
 
 async def _login(client: AsyncClient) -> tuple[str, str]:
     """로그인하고 액세스 토큰과 리프레시 토큰 쿠키 값을 돌려준다."""
-    response = await client.post(
-        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": "kim@kindoc.care", "password": PASSWORD})
     refresh_token = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME].value
     return response.json()["data"]["accessToken"], refresh_token
 
@@ -31,9 +29,7 @@ def _bearer(access_token: str) -> dict[str, str]:
 async def test_login_change_required_succeeds_with_change_required(client: AsyncClient) -> None:
     await create_account(email="kim@kindoc.care", is_password_change_required=True)
 
-    response = await client.post(
-        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": "kim@kindoc.care", "password": PASSWORD})
 
     assert response.status_code == 200
     assert response.json()["data"]["isPasswordChangeRequired"] is True

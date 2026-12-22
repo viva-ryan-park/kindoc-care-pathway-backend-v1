@@ -310,6 +310,14 @@ class SessionAccount(Schema):
 
 
 @dataclass(frozen=True)
+class TotpCredential:
+    """로그인 때 2차 인증 번호를 확인하려고 읽는 값. 응답으로 내보내지 않는다 (LG-04)."""
+
+    totp_secret_encrypted: str
+    last_used_step: int | None
+
+
+@dataclass(frozen=True)
 class TotpRegistrationData:
     """2차 인증을 등록할 때 계정에 넣는 값. service → repository 전달용.
 

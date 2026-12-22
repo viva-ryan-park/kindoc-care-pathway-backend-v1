@@ -35,6 +35,7 @@ from app.accounts.schemas import (
     PasswordChangeCheck,
     PasswordChangeOutcome,
     PasswordUpdateData,
+    TotpCredential,
 )
 from app.accounts.service import AccountService
 from app.audit_logs.schemas import SYSTEM_ACTOR, AuditEntry, account_actor
@@ -1666,3 +1667,24 @@ async def test_update_account_unknown_center_code_raises_not_found_and_saves_not
     center_service.get_center_id_by_code.assert_awaited_once_with("H99")
     repository.update_account.assert_not_awaited()
     audit_service.record.assert_not_awaited()
+
+
+async def test_get_totp_credential_unregistered_returns_none(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    repository.get_account.return_value = build_account(id=5)
+
+    assert await service.get_totp_credential(5) is None
+
+
+async def test_get_totp_credential_registered_returns_encrypted_secret_and_step(
+    service: AccountService, repository: AsyncMock
+) -> None:
+    account = build_account(id=5)
+    account.totp_secret_encrypted = "encrypted"  # pragma: allowlist secret (테스트 전용 값)
+    account.totp_last_used_step = 100
+    repository.get_account.return_value = account
+
+    credential = await service.get_totp_credential(5)
+
+    assert credential == TotpCredential(totp_secret_encrypted="encrypted", last_used_step=100)

@@ -14,6 +14,7 @@ from app.enums.login_locks import LoginLockScope
 from app.lib.passwords import RULE_DESCRIPTION, verify_password
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.login_locks import create_login_failures, create_login_lock
+from tests.logins import post_login
 
 _NEW_PASSWORD = "Restore1!pass"  # pragma: allowlist secret (테스트 전용 값)
 _EMAIL = "kim@kindoc.care"
@@ -50,9 +51,7 @@ async def test_unlock_account_manager_unlocks_and_new_password_logs_in(
     assert saved.inactivity_released_at is not None
     [history] = await PasswordHistory.filter(account_id=account.id)
     assert history.password_hash == account.password_hash
-    login = await client.post(
-        "/api/v1/auth/login", json={"email": _EMAIL, "password": _NEW_PASSWORD}
-    )
+    login = await post_login(client, json={"email": _EMAIL, "password": _NEW_PASSWORD})
     assert login.status_code == 200
 
 

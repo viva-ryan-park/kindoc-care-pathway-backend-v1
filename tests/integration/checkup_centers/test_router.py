@@ -15,6 +15,7 @@ from tests.factories.checkup_centers import (
     create_checkup_center,
     create_hospital_category,
 )
+from tests.logins import post_login
 
 _CENTERS_URL = "/api/v1/checkup-centers"
 _GROUPS_URL = "/api/v1/center-groups"
@@ -22,9 +23,7 @@ _GROUPS_URL = "/api/v1/center-groups"
 
 async def _admin_headers(client: AsyncClient) -> dict[str, str]:
     account = await create_account(account_role=AccountRole.ADMIN)
-    response = await client.post(
-        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": account.email, "password": PASSWORD})
     return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
 
 
@@ -205,9 +204,7 @@ async def test_center_apis_hospital_account_returns_403(client: AsyncClient, url
     account = await create_account(
         account_role=AccountRole.USER, center_id=(await create_checkup_center()).id
     )
-    login = await client.post(
-        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
-    )
+    login = await post_login(client, json={"email": account.email, "password": PASSWORD})
     headers = {"Authorization": f"Bearer {login.json()['data']['accessToken']}"}
 
     response = await client.get(url, headers=headers)
@@ -493,9 +490,7 @@ async def test_create_update_checkup_center_hospital_account_returns_403(
 ) -> None:
     center = await create_checkup_center()
     account = await create_account(account_role=AccountRole.USER, center_id=center.id)
-    login = await client.post(
-        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
-    )
+    login = await post_login(client, json={"email": account.email, "password": PASSWORD})
     headers = {"Authorization": f"Bearer {login.json()['data']['accessToken']}"}
     url = _CENTERS_URL if method == "POST" else f"{_CENTERS_URL}/{center.id}"
 
@@ -580,9 +575,7 @@ async def test_delete_checkup_center_unknown_id_returns_404(client: AsyncClient)
 async def test_delete_checkup_center_hospital_account_returns_403(client: AsyncClient) -> None:
     center = await create_checkup_center()
     account = await create_account(account_role=AccountRole.USER, center_id=center.id)
-    login = await client.post(
-        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
-    )
+    login = await post_login(client, json={"email": account.email, "password": PASSWORD})
     headers = {"Authorization": f"Bearer {login.json()['data']['accessToken']}"}
 
     response = await client.delete(f"{_CENTERS_URL}/{center.id}", headers=headers)
@@ -596,9 +589,7 @@ _ACCESSIBLE_URL = f"{_CENTERS_URL}/accessible"
 
 async def _hospital_headers(client: AsyncClient, center: CheckupCenter) -> dict[str, str]:
     account = await create_account(account_role=AccountRole.USER, center_id=center.id)
-    response = await client.post(
-        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": account.email, "password": PASSWORD})
     return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
 
 

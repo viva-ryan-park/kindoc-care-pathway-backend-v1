@@ -32,6 +32,7 @@ from app.lib.timezones import KST
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_items import create_small_checkup
 from tests.factories.checkup_results import create_checkup_result_dispatch
+from tests.logins import post_login
 
 _TODAY = datetime.now(KST).date()
 _YESTERDAY = _TODAY - timedelta(days=1)
@@ -49,9 +50,7 @@ async def log_table() -> AsyncIterator[str]:
 
 async def _headers(client: AsyncClient) -> dict[str, str]:
     account: Account = await create_account(account_role=AccountRole.ADMIN)
-    response = await client.post(
-        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": account.email, "password": PASSWORD})
     return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
 
 

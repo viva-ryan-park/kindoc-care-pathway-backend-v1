@@ -9,7 +9,8 @@ from app.enums.login_locks import LoginLockScope
 class LoginFailure(Model, BaseMixin):
     """로그인 실패 한 번 (없는 아이디, 틀린 비밀번호). 잠금 판정에만 쓴다.
 
-    비밀번호가 맞거나 관리자가 잠금을 풀면 그 이메일의 행을 지운다.
+    틀린 2차 인증 번호도 실패로 센다. 비밀번호(2차 인증을 등록했으면 번호까지)가 맞거나
+    관리자가 잠금을 풀면 그 이메일의 행을 지운다.
     오래된 행은 실패를 저장할 때 함께 지운다 (login_locks/service.py). 내역은 감사 기록에 남는다.
     """
 

@@ -40,6 +40,11 @@ class AuditAction(StrEnum):
     CREDENTIAL_CHANGE_FAILED = "CREDENTIAL_CHANGE_FAILED"
     # 본인이 2차 인증을 등록했다 (LG-03). 비밀값·번호는 남기지 않는다.
     TOTP_REGISTERED = "TOTP_REGISTERED"
+    # 로그인 때 2차 인증 번호가 맞았다. LOGIN_SUCCEEDED 와 함께 남는다.
+    TOTP_VERIFIED = "TOTP_VERIFIED"
+    # 로그인 때 2차 인증 번호가 틀렸거나 이미 쓴 번호다. 로그인 실패로 센다.
+    # 번호를 보내지 않은 첫 요청(TOTP_REQUIRED)은 남기지 않는다.
+    TOTP_FAILED = "TOTP_FAILED"
     # 계정 관리자가 다른 계정의 비밀번호를 초기화했다. 값은 남기지 않는다.
     CREDENTIAL_RESET = "CREDENTIAL_RESET"
     # after_value 에 저장한 칸 전부.
@@ -125,3 +130,7 @@ class AuditReason(StrEnum):
     REQUIRED_CHANGE = "REQUIRED_CHANGE"
     # CREDENTIAL_CHANGE_FAILED: 새 비밀번호가 현재 또는 최근 비밀번호와 같다
     CREDENTIAL_REUSED = "CREDENTIAL_REUSED"
+    # TOTP_FAILED: 번호가 틀렸다
+    WRONG_TOTP_CODE = "WRONG_TOTP_CODE"
+    # TOTP_FAILED: 같은 시간 구간의 번호를 이미 썼다
+    TOTP_REUSED = "TOTP_REUSED"

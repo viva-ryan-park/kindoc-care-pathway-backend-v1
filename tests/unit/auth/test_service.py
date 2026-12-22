@@ -15,6 +15,7 @@ from app.accounts.schemas import (
     LoginCheckOutcome,
     PasswordChangeCheck,
     PasswordChangeOutcome,
+    TotpCredential,
 )
 from app.accounts.service import AccountService
 from app.audit_logs.schemas import ANONYMOUS_ACTOR, AuditActor, AuditEntry
@@ -37,6 +38,7 @@ from app.auth.exceptions import (
     SessionReplacedError,
     SessionTokenInvalidError,
     TotpAlreadyRegisteredError,
+    TotpInvalidError,
     TotpSetupRequiredError,
     UnauthenticatedError,
 )
@@ -52,7 +54,7 @@ from app.core.config import Settings
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditReason, AuditTargetType
 from app.enums.login_locks import LoginLockScope
-from app.lib.encryption import decrypt_text
+from app.lib.encryption import decrypt_text, encrypt_text
 from app.lib.tokens import (
     decode_access_token,
     decode_refresh_token,
@@ -1398,3 +1400,60 @@ async def test_confirm_totp_valid_code_saves_encrypted_secret_and_records(
         "5",
     )
     assert (entry.actor.account_id, entry.ip_address) == (5, "203.0.113.7")
+
+
+def _registered_login(
+    account_service: AsyncMock, secret: str, *, last_used_step: int | None
+) -> None:
+    """2차 인증을 등록한 계정으로 비밀번호 확인을 통과하게 한다."""
+    check = account_service.verify_login.return_value
+    account_service.verify_login.return_value = check.__class__(
+        outcome=check.outcome,
+        account_id=check.account_id,
+        account=check.account.model_copy(update={"is_totp_registered": True}),
+    )
+    account_service.get_totp_credential.return_value = TotpCredential(
+        totp_secret_encrypted=encrypt_text(secret, TEST_TOTP_ENCRYPTION_KEY),
+        last_used_step=last_used_step,
+    )
+
+
+def _request_with_code(code: str) -> LoginRequest:
+    return LoginRequest.model_validate(
+        {"email": "kim@kindoc.care", "password": PASSWORD, "totp_code": code}, by_name=True
+    )
+
+
+async def test_login_code_used_concurrently_raises_totp_invalid_reused(
+    service: AuthService,
+    account_service: AsyncMock,
+    audit_service: AsyncMock,
+    login_lock_service: AsyncMock,
+) -> None:
+    # 확인한 뒤 저장하기 전에 같은 번호로 들어온 다른 로그인이 먼저 저장됐다.
+    secret = pyotp.random_base32(length=32)
+    _registered_login(account_service, secret, last_used_step=None)
+    account_service.record_totp_use.return_value = False
+
+    with pytest.raises(TotpInvalidError):
+        await service.login(_request_with_code(pyotp.TOTP(secret).now()), _CLIENT)
+
+    login_lock_service.record_failure.assert_awaited_once()
+    actions = [call.args[0].action for call in audit_service.record.await_args_list]
+    assert actions == [AuditAction.TOTP_FAILED]
+    assert audit_service.record.await_args.args[0].reason == AuditReason.TOTP_REUSED
+
+
+async def test_login_totp_reset_after_password_check_raises_login_failed(
+    service: AuthService, account_service: AsyncMock, login_lock_service: AsyncMock
+) -> None:
+    # 비밀번호 확인과 비밀값 조회 사이에 다른 관리자가 2차 인증을 재설정했다.
+    secret = pyotp.random_base32(length=32)
+    _registered_login(account_service, secret, last_used_step=None)
+    account_service.get_totp_credential.return_value = None
+
+    with pytest.raises(LoginFailedError):
+        await service.login(_request_with_code(pyotp.TOTP(secret).now()), _CLIENT)
+
+    login_lock_service.record_failure.assert_not_awaited()
+    account_service.record_login.assert_not_awaited()

@@ -13,8 +13,8 @@ from app.enums.audit_logs import AuditAction, AuditActorType, AuditReason
 from app.lib.passwords import verify_password
 from app.lib.tokens import hash_token
 from tests.factories.accounts import PASSWORD, PASSWORD_HASH, create_account
+from tests.logins import post_login
 
-_LOGIN_URL = "/api/v1/auth/login"
 _PASSWORD_URL = "/api/v1/auth/password"  # pragma: allowlist secret
 _REFRESH_URL = "/api/v1/auth/refresh"
 _ME_URL = "/api/v1/accounts/me"
@@ -27,8 +27,8 @@ _FOURTH_PASSWORD = "Fourth4$pass"  # pragma: allowlist secret
 
 async def _login(client: AsyncClient, password: str = PASSWORD) -> tuple[str, str]:
     """로그인하고 액세스 토큰과 리프레시 토큰 쿠키 값을 돌려준다."""
-    response = await client.post(
-        _LOGIN_URL, json={"email": "kim@kindoc.care", "password": password, "isForce": True}
+    response = await post_login(
+        client, json={"email": "kim@kindoc.care", "password": password, "isForce": True}
     )
     refresh_token = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME].value
     return response.json()["data"]["accessToken"], refresh_token
@@ -116,9 +116,9 @@ async def test_change_password_then_login_needs_new_password(client: AsyncClient
     await create_account(email="kim@kindoc.care")
     await _change_from_login(client, PASSWORD, _SECOND_PASSWORD)
 
-    old = await client.post(_LOGIN_URL, json={"email": "kim@kindoc.care", "password": PASSWORD})
-    new = await client.post(
-        _LOGIN_URL,
+    old = await post_login(client, json={"email": "kim@kindoc.care", "password": PASSWORD})
+    new = await post_login(
+        client,
         json={"email": "kim@kindoc.care", "password": _SECOND_PASSWORD, "isForce": True},
     )
 

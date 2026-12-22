@@ -50,7 +50,14 @@ async def login(
 
     오래 접속하지 않아 막힌 계정이면 403 ACCOUNT_INACTIVE. 관리자가 풀어야 한다.
 
+    2차 인증을 등록한 계정이면 비밀번호가 맞은 뒤 번호를 확인한다.
+    - 번호를 보내지 않았으면 401 TOTP_REQUIRED. 번호 입력란을 보여 주고 totpCode 를 붙여 다시 보낸다
+    - 번호가 틀렸거나 이미 쓴 번호면 401 TOTP_INVALID. 로그인 실패로 세어 잠금이 걸릴 수 있다
+
     이미 로그인된 곳이 있으면 409 DUPLICATE_SESSION. 사용자가 확인하면 is_force=true 로 다시 보낸다.
+    같은 번호를 다시 보내도 된다.
+
+    isTotpSetupRequired 가 참이면 2차 인증을 등록해야 다른 API 를 쓸 수 있다.
 
     리프레시 토큰은 Set-Cookie 로 준다.
     """

@@ -31,6 +31,7 @@ from tests.factories.checkup_items import (
     create_small_checkup,
     create_small_checkup_criteria,
 )
+from tests.logins import post_login
 
 # KST 2026-12-01 0시
 _CHECKUP_DATE = datetime(2026, 11, 30, 15, tzinfo=UTC)
@@ -38,9 +39,7 @@ _EDITED_AT = datetime(2026, 12, 2, 1, tzinfo=UTC)
 
 
 async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
-    response = await client.post(
-        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": account.email, "password": PASSWORD})
     return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
 
 

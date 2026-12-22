@@ -17,6 +17,7 @@ from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.lib.encryption import decrypt_text
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
+from tests.logins import post_login
 from tests.totp_test_keys import TEST_TOTP_ENCRYPTION_KEY
 
 _ACCOUNT_URL = "/test-only/totp-current-account"
@@ -44,7 +45,7 @@ def _test_routes(app: FastAPI) -> None:
 
 async def _login(client: AsyncClient) -> dict[str, str]:
     """로그인하고 Authorization 헤더를 돌려준다."""
-    response = await client.post(_LOGIN_URL, json={"email": _EMAIL, "password": PASSWORD})
+    response = await post_login(client, json={"email": _EMAIL, "password": PASSWORD})
     return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
 
 

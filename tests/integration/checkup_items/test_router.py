@@ -13,6 +13,7 @@ from tests.factories.checkup_items import (
     create_middle_checkup,
     create_small_checkup,
 )
+from tests.logins import post_login
 
 _LARGE_URL = "/api/v1/large-checkups"
 _MIDDLE_URL = "/api/v1/middle-checkups"
@@ -22,9 +23,7 @@ async def _login_headers(
     client: AsyncClient, *, account_role: AccountRole, center_id: int | None = None
 ) -> dict[str, str]:
     account = await create_account(account_role=account_role, center_id=center_id)
-    response = await client.post(
-        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": account.email, "password": PASSWORD})
     return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
 
 

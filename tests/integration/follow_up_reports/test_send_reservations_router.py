@@ -19,6 +19,7 @@ from app.enums.checkup_results import CheckupType, SendState, SummaryState
 from app.lib.timezones import KST
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
+from tests.logins import post_login
 
 _URL = "/api/v1/follow-up-reports/send-reservations"
 _OLD_EDITED_AT = datetime(2026, 12, 2, 1, tzinfo=UTC)
@@ -29,9 +30,7 @@ def _tomorrow() -> date:
 
 
 async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
-    response = await client.post(
-        "/api/v1/auth/login", json={"email": account.email, "password": PASSWORD}
-    )
+    response = await post_login(client, json={"email": account.email, "password": PASSWORD})
     return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
 
 

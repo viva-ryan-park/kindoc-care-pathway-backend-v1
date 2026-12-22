@@ -5,6 +5,7 @@ from typing import NoReturn
 from tortoise.transactions import in_transaction
 
 from app.accounts.schemas import (
+    LoginAccount,
     LoginCheckOutcome,
     PasswordChangeOutcome,
     SessionAccount,
@@ -32,6 +33,8 @@ from app.auth.exceptions import (
     SessionTokenInvalidError,
     TotpAlreadyRegisteredError,
     TotpConfirmFailedError,
+    TotpInvalidError,
+    TotpRequiredError,
     TotpSetupRequiredError,
     UnauthenticatedError,
 )
@@ -53,7 +56,7 @@ from app.db.config import DEFAULT_CONNECTION
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditReason, AuditTargetType
 from app.enums.login_locks import LoginLockScope
-from app.lib.encryption import encrypt_text
+from app.lib.encryption import decrypt_text, encrypt_text
 from app.lib.tokens import (
     InvalidTokenError,
     RefreshTokenClaims,
@@ -114,16 +117,27 @@ class AuthService:
             request.email, request.password, inactive_days=self.settings.account_inactive_days
         )
         if check.outcome in _FAILED_REASONS:
-            await self._fail_login(check.outcome, request, client, check.account_id)
-        await self.login_lock_service.clear_failures(request.email)
+            await self._fail_login(
+                AuditAction.LOGIN_FAILED,
+                _FAILED_REASONS[check.outcome],
+                LoginFailedError,
+                request,
+                client,
+                check.account_id,
+            )
         account = check.account
         if account is None:
             # 비밀번호는 맞았지만 사용 중지·미사용으로 막힌 계정이다.
+            await self.login_lock_service.clear_failures(request.email)
             reason, error = _REJECTED_CHECKS[check.outcome]
             await self._record_login_problem(
                 AuditAction.LOGIN_REJECTED, reason, request, client, check.account_id
             )
             raise error()
+        totp_step = await self._verify_login_totp(account, request, client)
+        # 비밀번호와 2차 인증 번호가 모두 맞았으므로 쌓인 실패를 지운다 (LG-02).
+        # 비밀번호만 맞았을 때 지우면, 비밀번호를 아는 사람이 번호를 끝없이 넣어 볼 수 있다.
+        await self.login_lock_service.clear_failures(request.email)
         if account.has_active_session and not request.is_force:
             await self._record_login_problem(
                 AuditAction.LOGIN_REJECTED,
@@ -135,7 +149,85 @@ class AuthService:
             raise DuplicateSessionError()
 
         tokens = self._issue_login_tokens(account.user_key)
+        try:
+            await self._save_login(account, totp_step, tokens, request, client)
+        except _TotpReusedError:
+            # 트랜잭션이 되돌려진 뒤에 남긴다. 안에서 남기면 함께 사라진다.
+            await self._fail_login(
+                AuditAction.TOTP_FAILED,
+                AuditReason.TOTP_REUSED,
+                TotpInvalidError,
+                request,
+                client,
+                account.id,
+            )
+
+        return self._login_result(
+            tokens,
+            account.name,
+            account.account_role,
+            is_password_change_required=account.is_password_change_required,
+            is_totp_setup_required=account.is_totp_setup_required,
+        )
+
+    async def _verify_login_totp(
+        self, account: LoginAccount, request: LoginRequest, client: ClientInfo
+    ) -> int | None:
+        """2차 인증을 등록한 계정이면 번호를 확인하고 그 시간 구간을 돌려준다 (LG-03).
+
+        - 등록하지 않은 계정은 None
+        - 번호가 없으면 TotpRequiredError. 실패로 세지 않고 감사 기록도 남기지 않는다
+        - 틀렸거나 이미 쓴 구간이면 로그인 실패로 세고 TotpInvalidError (잠금이 걸리면 잠금 오류)
+
+        쓴 구간은 여기서 남기지 않고 로그인을 저장할 때 남긴다.
+        중복 로그인으로 거절된 뒤 같은 번호로 다시 보낼 수 있게 한다.
+        """
+        if not account.is_totp_registered:
+            return None
+        if request.totp_code is None:
+            raise TotpRequiredError()
+        credential = await self.account_service.get_totp_credential(account.id)
+        if credential is None:
+            # 비밀번호 확인과 이 조회 사이에 2차 인증이 재설정되었다. 처음부터 다시 로그인한다.
+            raise LoginFailedError()
+        secret = decrypt_text(
+            credential.totp_secret_encrypted, self.settings.totp_encryption_key.get_secret_value()
+        )
+        now = datetime.now(UTC)
+        step = verify_totp_code(secret, request.totp_code, now, credential.last_used_step)
+        if step is None:
+            # 응답은 같고 감사 기록의 이유만 나눈다. 이미 쓴 구간의 맞는 번호면 재사용이다.
+            is_reused = (
+                credential.last_used_step is not None
+                and verify_totp_code(secret, request.totp_code, now, None) is not None
+            )
+            await self._fail_login(
+                AuditAction.TOTP_FAILED,
+                AuditReason.TOTP_REUSED if is_reused else AuditReason.WRONG_TOTP_CODE,
+                TotpInvalidError,
+                request,
+                client,
+                account.id,
+            )
+        return step
+
+    async def _save_login(
+        self,
+        account: LoginAccount,
+        totp_step: int | None,
+        tokens: _IssuedTokens,
+        request: LoginRequest,
+        client: ClientInfo,
+    ) -> None:
+        """리프레시 토큰·접속 기록과 감사 기록을 함께 저장한다.
+
+        같은 번호로 동시에 들어온 로그인은 하나만 통과하고, 나머지는 _TotpReusedError 로 되돌린다.
+        """
         async with in_transaction(DEFAULT_CONNECTION):
+            if totp_step is not None and not await self.account_service.record_totp_use(
+                account.id, totp_step
+            ):
+                raise _TotpReusedError()
             await self.account_service.record_login(
                 account.id,
                 refresh_token_hash=tokens.refresh_token_hash,
@@ -157,14 +249,18 @@ class AuthService:
                     user_agent=client.user_agent,
                 )
             )
-
-        return self._login_result(
-            tokens,
-            account.name,
-            account.account_role,
-            is_password_change_required=account.is_password_change_required,
-            is_totp_setup_required=account.is_totp_setup_required,
-        )
+            if totp_step is not None:
+                await self.audit_service.record(
+                    AuditEntry(
+                        action=AuditAction.TOTP_VERIFIED,
+                        actor=account_actor(account),
+                        target_type=AuditTargetType.ACCOUNT,
+                        target_id=str(account.id),
+                        login_email=request.email,
+                        ip_address=client.ip_address,
+                        user_agent=client.user_agent,
+                    )
+                )
 
     async def refresh(self, refresh_token: str | None, client: ClientInfo) -> TokenRefreshResult:
         """쿠키의 리프레시 토큰으로 새 액세스·리프레시 토큰을 발급한다.
@@ -551,23 +647,25 @@ class AuthService:
 
     async def _fail_login(
         self,
-        outcome: LoginCheckOutcome,
+        action: AuditAction,
+        reason: AuditReason,
+        error: type[ApiError],
         request: LoginRequest,
         client: ClientInfo,
         account_id: int | None,
     ) -> NoReturn:
-        """없는 아이디·틀린 비밀번호를 실패로 세고 남긴 뒤 오류를 낸다.
+        """없는 아이디·틀린 비밀번호·틀린 2차 인증 번호를 실패로 세고 남긴 뒤 error 를 낸다.
+
+        세 가지 모두 같은 실패 횟수와 잠금 기준을 쓴다 (LG-02).
 
         이번 실패로 잠금이 걸렸으면 그 잠금도 남기고, 이 요청부터 잠금 오류를 준다.
         """
         lock = await self.login_lock_service.record_failure(
             request.email, account_id, client.ip_address
         )
-        await self._record_login_problem(
-            AuditAction.LOGIN_FAILED, _FAILED_REASONS[outcome], request, client, account_id
-        )
+        await self._record_login_problem(action, reason, request, client, account_id)
         if lock is None:
-            raise LoginFailedError()
+            raise error()
         await self._record_login_problem(
             AuditAction.LOGIN_LOCKED,
             _LOCKED_REASONS[lock.scope],
@@ -622,6 +720,13 @@ class AuthService:
                 user_agent=client.user_agent,
             )
         )
+
+
+class _TotpReusedError(Exception):
+    """로그인을 저장하는 트랜잭션 안에서 같은 번호가 먼저 쓰인 것을 알았다.
+
+    트랜잭션을 되돌린 뒤 실패로 세려고 쓴다. 밖으로 나가지 않는다.
+    """
 
 
 @dataclass(frozen=True)

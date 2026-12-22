@@ -199,3 +199,21 @@ class TotpConfirmFailedError(BusinessRuleError):
 
     code = "TOTP_CONFIRM_FAILED"
     message = "인증 번호가 맞지 않습니다. 앱에 표시된 번호를 다시 입력해 주세요."
+
+
+class TotpRequiredError(UnauthorizedError):
+    """아이디·비밀번호는 맞았고 2차 인증 번호가 필요하다 (LG-03). 토큰은 주지 않았다.
+
+    실패로 세지 않는다. 화면은 번호 입력란을 보여 주고,
+    같은 아이디·비밀번호에 totpCode 를 붙여 다시 로그인한다.
+    """
+
+    code = "TOTP_REQUIRED"
+    message = "2차 인증 번호를 입력해 주세요."
+
+
+class TotpInvalidError(UnauthorizedError):
+    """2차 인증 번호가 틀렸거나 이미 쓴 번호다. 로그인 실패로 세어 잠금에 들어간다 (LG-02)."""
+
+    code = "TOTP_INVALID"
+    message = "2차 인증 번호가 맞지 않습니다. 앱에 표시된 새 번호를 입력해 주세요."

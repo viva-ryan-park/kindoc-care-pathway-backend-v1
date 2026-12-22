@@ -22,6 +22,7 @@ from app.db.models import Account, AuditLog
 from app.enums.accounts import AccountRole
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
+from tests.logins import post_login
 
 _ACCOUNT_URL = "/test-only/current-account"
 _ADMIN_URL = "/test-only/current-admin"
@@ -60,7 +61,7 @@ def _test_routes(app: FastAPI) -> None:
 
 async def _login(client: AsyncClient, email: str = "kim@kindoc.care") -> tuple[str, str]:
     """로그인하고 액세스 토큰과 리프레시 토큰 쿠키 값을 돌려준다."""
-    response = await client.post("/api/v1/auth/login", json={"email": email, "password": PASSWORD})
+    response = await post_login(client, json={"email": email, "password": PASSWORD})
     refresh_token = SimpleCookie(response.headers["set-cookie"])[REFRESH_COOKIE_NAME].value
     return response.json()["data"]["accessToken"], refresh_token
 
