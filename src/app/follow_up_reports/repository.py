@@ -11,7 +11,6 @@ from app.enums.checkup_results import (
     FollowUpReportDateType,
     FollowUpSendState,
     SendState,
-    SummaryState,
 )
 from app.follow_up_reports.schemas import FollowUpReportListFilter
 
@@ -22,10 +21,8 @@ _SEND_STATE_ORDER = tuple(FollowUpSendState)
 def send_state_condition(send_state: FollowUpSendState) -> Q:
     """발송 상태 하나에 드는 진행 상태 조건."""
     match send_state:
-        case FollowUpSendState.UNAVAILABLE:
-            return Q(send_state__isnull=True) & ~Q(summary_state=SummaryState.SUMMARY_CONFIRM)
         case FollowUpSendState.AVAILABLE:
-            return Q(send_state__isnull=True, summary_state=SummaryState.SUMMARY_CONFIRM)
+            return Q(send_state__isnull=True)
         case _:
             return Q(send_state=SendState(send_state.value))
 
@@ -80,14 +77,13 @@ class FollowUpReportRepository:
         ).select_related("checkup_result")
 
     async def find_state_logs(self, dispatch_id: int) -> list[CheckupResultDispatchStateLog]:
-        """종합소견·발송 상태 이력. 최신순이다. 바꾼 사람을 함께 읽는다.
+        """발송 상태 이력. 최신순이다. 바꾼 사람을 함께 읽는다.
 
-        유소견 이력은 넣지 않는다.
+        종합소견·유소견 이력은 넣지 않는다.
         """
         return (
             await CheckupResultDispatchStateLog.filter(
-                dispatch_id=dispatch_id,
-                state_type__in=[DispatchStateType.SUMMARY, DispatchStateType.SEND],
+                dispatch_id=dispatch_id, state_type=DispatchStateType.SEND
             )
             .select_related("account")
             .order_by("-id")

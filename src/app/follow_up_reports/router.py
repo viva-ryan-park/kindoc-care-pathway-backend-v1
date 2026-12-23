@@ -33,10 +33,10 @@ async def list_follow_up_reports(
     client: Annotated[ClientInfo, Depends(get_client_info)],
     service: Annotated[FollowUpReportService, Depends(get_follow_up_report_service)],
 ) -> ApiResponse[FollowUpReportListResponse]:
-    """발송 상태 순(발송불가 → 발송가능 → 발송예약 → 발송성공 → 발송실패 → 발송취소),
+    """발송 상태 순(발송가능 → 발송예약 → 발송성공 → 발송실패 → 발송취소),
     등록(수정)일시 최근 순.
 
-    발송 상태가 없는 결과는 소견확정이면 발송가능, 아니면 발송불가다.
+    발송 상태가 없는 결과는 발송가능이다. 검진 결과를 등록하면 바로 발송가능이다.
     병원 담당자는 접근 범위 안의 운영 센터만 본다. 병원코드를 고르면 그 안에서 겹치는 센터만 본다.
     기간을 주지 않으면 최근 90일(KST)이다.
     발송 상태별 건수는 발송 상태 필터를 뺀 같은 조건으로 센다.
@@ -58,10 +58,10 @@ async def list_follow_up_state_logs(
     current_account: Annotated[CurrentAccount, Depends(get_current_account)],
     service: Annotated[FollowUpReportService, Depends(get_follow_up_report_service)],
 ) -> ApiResponse[list[FollowUpStateLogItem]]:
-    """종합소견 상태와 발송 상태가 바뀐 이력. 최신순이고 이력이 없으면 빈 목록이다.
+    """발송 상태가 바뀐 이력. 최신순이고 이력이 없으면 빈 목록이다.
 
-    변경 내용은 추적관찰 목록과 같은 발송 상태다. 종합소견 상태 줄은 확정이면 발송가능,
-    아니면 발송불가다. 숨기는 줄은 없다.
+    변경 내용은 추적관찰 목록과 같은 발송 상태다. 검진 결과를 등록하면 발송가능 줄이 남고,
+    검진 결과를 고친 일은 남지 않는다.
     병원 담당자가 보면 같은 그룹 병원 담당자가 아닌 변경자(관리자 등)는 null 이다.
     수검자 개인정보가 없어 열람 기록은 남기지 않는다.
 
@@ -84,14 +84,13 @@ async def reserve_follow_up_send(
 ) -> ApiResponse[SendReservationResponse]:
     """고른 검진 결과의 추적관찰 보고서를 발송 예약한다. 이미 예약했으면 날짜를 바꾼다.
 
-    종합소견 확정인 건만 받고, 발송 상태(발송성공 포함)는 보지 않는다.
+    발송 상태(발송성공 포함)는 보지 않는다.
     하나라도 안 되면 아무것도 예약하지 않는다. 아래 순서로 보고 details 에 번호를 담는다.
     발송 상태·발송일·발송 수정 시각·작성자를 바꾸고 상태 이력에 발송예약 줄을 남긴다.
 
     - 400 VALIDATION_ERROR: 번호가 없음, 발송일이 오늘이거나 지남
     - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과 (details 에 checkupResultIds)
     - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과 (details 에 checkupResultIds)
-    - 409 FOLLOW_UP_SEND_NOT_AVAILABLE: 종합소견 확정 전 (details 에 summaryNotConfirmed)
     """
     return ok(await service.reserve_send(request, current_account))
 

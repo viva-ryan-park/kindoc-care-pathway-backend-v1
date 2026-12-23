@@ -123,7 +123,7 @@ async def test_get_checkup_result_returns_target_checkup_groups_and_latest_summa
         "id": checkup_result.id,
         "resvType": "WALK_IN",
         "summaryState": "AI_SUMMARY_SUCCESS",
-        "sendState": "UNAVAILABLE",
+        "sendState": "AVAILABLE",
         "target": {
             "name": "홍길동",
             "gender": 1,
@@ -208,25 +208,15 @@ async def test_get_checkup_result_without_summary_details_and_writer(client: Asy
 
 
 @pytest.mark.parametrize(
-    ("summary_state", "send_state", "expected"),
-    [
-        (SummaryState.AI_SUMMARY_SUCCESS, None, "UNAVAILABLE"),
-        (SummaryState.SUMMARY_CONFIRM, None, "AVAILABLE"),
-        (SummaryState.SUMMARY_CONFIRM, SendState.WAIT, "WAIT"),
-        (SummaryState.SUMMARY_CONFIRM, SendState.CANCEL, "CANCEL"),
-    ],
+    ("send_state", "expected"),
+    [(None, "AVAILABLE"), (SendState.WAIT, "WAIT"), (SendState.CANCEL, "CANCEL")],
 )
 async def test_get_checkup_result_send_state_follows_follow_up_list_rule(
-    client: AsyncClient,
-    summary_state: SummaryState,
-    send_state: SendState | None,
-    expected: str,
+    client: AsyncClient, send_state: SendState | None, expected: str
 ) -> None:
     center = await create_checkup_center()
     checkup_result, dispatch = await _given_result(center)
-    await CheckupResultDispatch.filter(id=dispatch.id).update(
-        summary_state=summary_state, send_state=send_state
-    )
+    await CheckupResultDispatch.filter(id=dispatch.id).update(send_state=send_state)
     admin = await create_account(account_role=AccountRole.ADMIN)
 
     response = await _get(client, await _headers(client, admin), checkup_result.id)

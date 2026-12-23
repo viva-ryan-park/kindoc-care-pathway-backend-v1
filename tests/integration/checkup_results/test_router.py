@@ -79,11 +79,19 @@ async def _given_hdl() -> None:
 
 
 async def _state_logs(dispatch_id: int) -> list[tuple[str, str, int | None]]:
-    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서. 유소견 이력은 따로 본다."""
+    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서. 발송·유소견 이력은 따로 본다."""
     logs = await CheckupResultDispatchStateLog.filter(
-        dispatch_id=dispatch_id, state_type__not=DispatchStateType.EVALUATION
+        dispatch_id=dispatch_id, state_type=DispatchStateType.SUMMARY
     ).order_by("id")
     return [(log.state_type, log.state, log.account_id) for log in logs]
+
+
+async def _send_logs(dispatch_id: int) -> list[tuple[str, int | None]]:
+    """추적관찰 보고서 발송 상태 이력 (상태, 바꾼 계정). 남긴 순서."""
+    logs = await CheckupResultDispatchStateLog.filter(
+        dispatch_id=dispatch_id, state_type=DispatchStateType.SEND
+    ).order_by("id")
+    return [(log.state, log.account_id) for log in logs]
 
 
 async def _evaluation_logs(dispatch_id: int) -> list[tuple[str, int | None]]:
@@ -165,6 +173,8 @@ async def test_create_checkup_result_saves_all_and_returns_201(
         ("SUMMARY", "REGISTERED", admin.id),
         ("SUMMARY", "AI_SUMMARY_PROCESSING", None),
     ]
+    # 등록하면 바로 발송가능이다
+    assert await _send_logs(dispatch.id) == [("AVAILABLE", admin.id)]
     assert summary.status == SummaryKind.HUMAN_PRIMARY
     assert summary.account_id == admin.id
     [log] = await AuditLog.filter(target_type=AuditTargetType.CHECKUP_RESULT)

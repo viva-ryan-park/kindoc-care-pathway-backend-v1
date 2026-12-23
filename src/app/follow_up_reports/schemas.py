@@ -121,8 +121,7 @@ class FollowUpStateLogChanger(Schema):
 class FollowUpStateLogItem(Schema):
     id: int = Field(description="상태 이력 번호")
     send_state: FollowUpSendState = Field(
-        description="바뀐 뒤 추적관찰 발송 상태. 종합소견 상태 줄은 확정이면 AVAILABLE, "
-        "아니면 UNAVAILABLE"
+        description="바뀐 뒤 추적관찰 발송 상태. 검진 결과를 등록한 줄은 AVAILABLE"
     )
     send_date: date | None = Field(description="발송 예약할 때 고른 날짜")
     changed_at: KstDatetime = Field(description="바꾼 시각")

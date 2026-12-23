@@ -16,6 +16,7 @@ from app.db.models import (
 from app.enums.checkup_results import (
     CheckupType,
     DispatchStateType,
+    FollowUpSendState,
     ReservationType,
     SummaryKind,
     SummaryState,
@@ -202,4 +203,16 @@ class CheckupResultRepository:
             account_id=account_id,
             state_type=DispatchStateType.SUMMARY,
             state=state,
+        )
+
+    async def create_send_available_log(self, dispatch_id: int, account_id: int) -> None:
+        """추적관찰 보고서 발송가능 이력 한 줄. 등록하는 트랜잭션 안에서 부른다.
+
+        진행 상태의 send_state 는 발송예약 전이라 비워 둔다.
+        """
+        await CheckupResultDispatchStateLog.create(
+            dispatch_id=dispatch_id,
+            account_id=account_id,
+            state_type=DispatchStateType.SEND,
+            state=FollowUpSendState.AVAILABLE,
         )

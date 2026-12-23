@@ -144,11 +144,9 @@ class CheckupResultDateType(StrEnum):
 
 
 class FollowUpSendState(StrEnum):
-    """추적관찰 목록의 발송 상태. 발송 상태가 없는 건을 소견확정 여부로 나눈다."""
+    """추적관찰 목록의 발송 상태. 발송 상태가 없는 건은 발송가능이다."""
 
-    # 발송불가: 소견 확정 전이고 발송 상태가 없음
-    UNAVAILABLE = "UNAVAILABLE"
-    # 발송가능: 소견확정이고 발송 상태가 없음
+    # 발송가능: 발송 상태가 없음. 검진 결과를 등록하면 바로 이 상태다
     AVAILABLE = "AVAILABLE"
     # 발송예약
     WAIT = "WAIT"

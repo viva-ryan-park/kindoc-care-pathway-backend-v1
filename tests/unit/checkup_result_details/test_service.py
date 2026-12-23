@@ -127,7 +127,7 @@ async def test_get_checkup_result_records_view_after_reading(
     assert response.checkup.checkup_date == date(2026, 12, 1)
     assert response.edited_at == datetime(2026, 12, 1, tzinfo=UTC)
     assert response.created_at == datetime(2026, 12, 1, tzinfo=UTC)
-    assert response.send_state == FollowUpSendState.UNAVAILABLE
+    assert response.send_state == FollowUpSendState.AVAILABLE
 
 
 async def test_get_checkup_result_unknown_raises_not_found_without_record(

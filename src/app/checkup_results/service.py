@@ -320,6 +320,8 @@ class CheckupResultService:
             checkup_result.id, _dispatch_data(prepared, account)
         )
         await self._log_registered(dispatch.id, account)
+        # 등록하면 바로 발송가능이다. 수정·덮어쓰기는 발송 이력에 남기지 않는다
+        await self.repository.create_send_available_log(dispatch.id, account.id)
         if prepared.hospital_summary:
             await self._create_hospital_summary(dispatch.id, prepared.hospital_summary, account)
         return checkup_result.id, dispatch

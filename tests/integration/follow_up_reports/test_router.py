@@ -124,17 +124,12 @@ async def test_list_follow_up_reports_returns_items_page_and_counts(client: Asyn
     }
 
 
-async def test_list_follow_up_reports_unconfirmed_without_send_state_is_unavailable(
+async def test_list_follow_up_reports_without_send_state_is_available(
     client: AsyncClient,
 ) -> None:
-    # 발송 상태가 없으면 소견확정만 발송가능, 나머지는 발송불가
+    # 발송 상태가 없으면 종합소견 상태와 관계없이 발송가능
     center = await create_checkup_center()
-    unavailable = [
-        await _given_result(center, summary_state=state)
-        for state in SummaryState
-        if state != SummaryState.SUMMARY_CONFIRM
-    ]
-    available = await _given_result(center, summary_state=SummaryState.SUMMARY_CONFIRM)
+    available = [await _given_result(center, summary_state=state) for state in SummaryState]
     # 발송 상태가 있으면 소견 상태와 관계없이 발송 상태를 따른다
     sent = await _given_result(
         center, summary_state=SummaryState.REGISTERED, send_state=SendState.SUCCESS
@@ -142,25 +137,32 @@ async def test_list_follow_up_reports_unconfirmed_without_send_state_is_unavaila
     headers = await _admin_headers(client)
 
     data = await _list(client, headers)
-    only_unavailable = await _list(client, headers, sendState="UNAVAILABLE")
     only_available = await _list(client, headers, sendState="AVAILABLE")
 
     states = {item["id"]: item["sendState"] for item in data["items"]}
     assert states == {
-        **{result.id: "UNAVAILABLE" for result in unavailable},
-        available.id: "AVAILABLE",
+        **{result.id: "AVAILABLE" for result in available},
         sent.id: "SUCCESS",
     }
     assert data["sendStateCounts"] == {
         **_ZERO_COUNTS,
-        "UNAVAILABLE": len(unavailable),
-        "AVAILABLE": 1,
+        "AVAILABLE": len(available),
         "SUCCESS": 1,
     }
-    assert sorted(_ids(only_unavailable)) == sorted(result.id for result in unavailable)
-    assert _ids(only_available) == [available.id]
-    assert only_available["pageData"]["total"] == 1
+    assert sorted(_ids(only_available)) == sorted(result.id for result in available)
+    assert only_available["pageData"]["total"] == len(available)
     assert only_available["sendStateCounts"] == data["sendStateCounts"]
+
+
+async def test_list_follow_up_reports_removed_unavailable_state_returns_400(
+    client: AsyncClient,
+) -> None:
+    response = await client.get(
+        _URL, params={"sendState": "UNAVAILABLE"}, headers=await _admin_headers(client)
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
 async def test_list_follow_up_reports_orders_by_send_state_then_edited_at_then_id(
@@ -178,12 +180,10 @@ async def test_list_follow_up_reports_orders_by_send_state_then_edited_at_then_i
     available_old = await _given_result(center)
     available_same = await _given_result(center)
     available_new = await _given_result(center, edited_at=later)
-    unavailable = await _given_result(center, summary_state=SummaryState.REGISTERED)
 
     data = await _list(client, await _admin_headers(client))
 
     assert _ids(data) == [
-        unavailable.id,
         available_new.id,
         available_old.id,
         available_same.id,

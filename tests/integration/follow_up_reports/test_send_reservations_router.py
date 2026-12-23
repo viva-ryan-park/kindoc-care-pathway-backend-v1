@@ -37,7 +37,7 @@ async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
 async def _given_result(
     center: CheckupCenter,
     *,
-    summary_state: SummaryState = SummaryState.SUMMARY_CONFIRM,
+    summary_state: SummaryState = SummaryState.REGISTERED,
     send_state: SendState | None = None,
     writer: Account | None = None,
 ) -> tuple[CheckupResult, CheckupResultDispatch]:
@@ -99,7 +99,7 @@ async def test_reserve_send_sets_wait_date_editor_and_logs(client: AsyncClient) 
         )
         assert saved.send_edited_at is not None
         assert saved.send_edited_at > _OLD_EDITED_AT
-        assert saved.summary_state == SummaryState.SUMMARY_CONFIRM
+        assert saved.summary_state == SummaryState.REGISTERED
         logs = await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch.id)
         assert [(log.state_type, log.state, log.send_date, log.account_id) for log in logs] == [
             ("SEND", "WAIT", send_date, reserver.id)
@@ -127,24 +127,25 @@ async def test_reserve_send_any_send_state_reserves_again(
     assert (saved.send_state, saved.send_date) == (SendState.WAIT, _tomorrow())
 
 
-async def test_reserve_send_not_confirmed_rejects_all(client: AsyncClient) -> None:
+@pytest.mark.parametrize("summary_state", list(SummaryState))
+async def test_reserve_send_any_summary_state_reserves(
+    client: AsyncClient, summary_state: SummaryState
+) -> None:
+    # 등록하면 바로 발송할 수 있다. 종합소견 상태는 보지 않는다
     headers = await _headers(client, await create_account(account_role=AccountRole.ADMIN))
-    center = await create_checkup_center()
-    confirmed, confirmed_dispatch = await _given_result(center)
-    draft, _ = await _given_result(center, summary_state=SummaryState.AI_SUMMARY_SUCCESS)
+    checkup_result, dispatch = await _given_result(
+        await create_checkup_center(), summary_state=summary_state
+    )
 
     response = await _reserve(
         client,
         headers,
-        {"checkupResultIds": [confirmed.id, draft.id], "sendDate": _tomorrow().isoformat()},
+        {"checkupResultIds": [checkup_result.id], "sendDate": _tomorrow().isoformat()},
     )
 
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "FOLLOW_UP_SEND_NOT_AVAILABLE"
-    assert response.json()["error"]["details"] == [{"summaryNotConfirmed": [draft.id]}]
-    saved = await CheckupResultDispatch.get(id=confirmed_dispatch.id)
-    assert saved.send_state is None
-    assert not await CheckupResultDispatchStateLog.exists()
+    assert response.status_code == 200, response.text
+    saved = await CheckupResultDispatch.get(id=dispatch.id)
+    assert saved.send_state == SendState.WAIT
 
 
 async def test_reserve_send_missing_result_returns_404_with_ids(client: AsyncClient) -> None:
@@ -166,13 +167,11 @@ async def test_reserve_send_missing_result_returns_404_with_ids(client: AsyncCli
     assert (await CheckupResultDispatch.get(id=dispatch.id)).send_state is None
 
 
-async def test_reserve_send_out_of_scope_returns_403_before_not_confirmed(
-    client: AsyncClient,
-) -> None:
+async def test_reserve_send_out_of_scope_returns_403_with_ids(client: AsyncClient) -> None:
     own = await create_checkup_center()
     other = await create_checkup_center()
     account = await create_account(account_role=AccountRole.USER, center_id=own.id)
-    mine, _ = await _given_result(own, summary_state=SummaryState.REGISTERED)
+    mine, _ = await _given_result(own)
     theirs, _ = await _given_result(other)
 
     response = await _reserve(

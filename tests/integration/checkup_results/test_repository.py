@@ -28,6 +28,7 @@ from app.enums.checkup_results import (
     DispatchStateType,
     EvaluationSendStatus,
     EvaluationState,
+    FollowUpSendState,
     ReservationType,
     SummaryKind,
     SummaryState,
@@ -371,3 +372,18 @@ async def test_create_summary_state_log_saves_summary_type_state_and_account() -
     assert log.state == SummaryState.REGISTERED
     assert log.account_id == account.id
     assert log.send_date is None
+
+
+async def test_create_send_available_log_saves_send_type_state_and_account() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    account = await create_account()
+
+    await CheckupResultRepository().create_send_available_log(dispatch.id, account.id)
+
+    log = await CheckupResultDispatchStateLog.get(dispatch_id=dispatch.id)
+    assert log.state_type == DispatchStateType.SEND
+    assert log.state == FollowUpSendState.AVAILABLE
+    assert log.account_id == account.id
+    assert log.send_date is None
+    # 진행 상태는 발송예약 전이라 비어 있다
+    assert (await CheckupResultDispatch.get(id=dispatch.id)).send_state is None

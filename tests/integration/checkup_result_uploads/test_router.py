@@ -52,11 +52,19 @@ async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
 
 
 async def _state_logs(dispatch_id: int) -> list[tuple[str, str, int | None]]:
-    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서. 유소견 이력은 따로 본다."""
+    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서. 발송·유소견 이력은 따로 본다."""
     logs = await CheckupResultDispatchStateLog.filter(
-        dispatch_id=dispatch_id, state_type__not=DispatchStateType.EVALUATION
+        dispatch_id=dispatch_id, state_type=DispatchStateType.SUMMARY
     ).order_by("id")
     return [(log.state_type, log.state, log.account_id) for log in logs]
+
+
+async def _send_logs(dispatch_id: int) -> list[tuple[str, int | None]]:
+    """추적관찰 보고서 발송 상태 이력 (상태, 바꾼 계정). 남긴 순서."""
+    logs = await CheckupResultDispatchStateLog.filter(
+        dispatch_id=dispatch_id, state_type=DispatchStateType.SEND
+    ).order_by("id")
+    return [(log.state, log.account_id) for log in logs]
 
 
 async def _evaluation_logs(dispatch_id: int) -> list[tuple[str, int | None]]:
@@ -243,6 +251,7 @@ async def test_upload_bulk_creates_rows_and_records_audit(
         "REGISTERED",
         "AI_SUMMARY_PROCESSING",
     ]
+    assert await _send_logs(dispatch.id) == [("AVAILABLE", admin.id)]
     assert innerpink.paths() == ["/queue/enqueue", "/queue/enqueue"]
     logs = await AuditLog.filter(action=AuditAction.CHECKUP_RESULT_CREATED).order_by("id")
     assert [log.target_id for log in logs] == [str(result.id) for result in results]
@@ -289,6 +298,8 @@ async def test_upload_bulk_existing_result_overwrites_values_and_state(
         ("SUMMARY", "REGISTERED", uploader.id),
         ("SUMMARY", "AI_SUMMARY_PROCESSING", None),
     ]
+    # 덮어쓰기는 발송 이력에 남기지 않는다. 등록할 때 남은 한 줄뿐이다
+    assert await _send_logs(dispatch.id) == [("AVAILABLE", first_admin.id)]
     log = await AuditLog.get(action=AuditAction.CHECKUP_RESULT_UPDATED)
     assert log.target_id == str(checkup_result_id)
 

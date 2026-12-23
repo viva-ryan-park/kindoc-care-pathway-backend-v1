@@ -20,6 +20,7 @@ from app.enums.checkup_results import (
     CheckupType,
     DispatchStateType,
     EvaluationState,
+    FollowUpSendState,
     SendState,
     SummaryState,
 )
@@ -71,65 +72,66 @@ async def _state_logs(client: AsyncClient, headers: dict[str, str], checkup_resu
 async def test_list_state_logs_returns_send_states_newest_first(client: AsyncClient) -> None:
     admin = await create_account(account_role=AccountRole.ADMIN)
     checkup_result, dispatch = await _given_result(await create_checkup_center())
-    registered = await _log(dispatch, DispatchStateType.SUMMARY, SummaryState.REGISTERED, admin)
-    ai = await _log(dispatch, DispatchStateType.SUMMARY, SummaryState.AI_SUMMARY_SUCCESS)
-    confirm = await _log(dispatch, DispatchStateType.SUMMARY, SummaryState.SUMMARY_CONFIRM, admin)
+    available = await _log(dispatch, DispatchStateType.SEND, FollowUpSendState.AVAILABLE, admin)
     wait = await _log(
         dispatch, DispatchStateType.SEND, SendState.WAIT, admin, send_date=date(2026, 12, 20)
     )
+    # 시스템이 바꾼 줄은 변경자가 없다
+    success = await _log(dispatch, DispatchStateType.SEND, SendState.SUCCESS)
 
     response = await _state_logs(client, await _headers(client, admin), checkup_result.id)
 
     assert response.status_code == 200, response.text
     items = response.json()["data"]
     assert [(item["id"], item["sendState"]) for item in items] == [
+        (success.id, "SUCCESS"),
         (wait.id, "WAIT"),
-        (confirm.id, "AVAILABLE"),
-        (ai.id, "UNAVAILABLE"),
-        (registered.id, "UNAVAILABLE"),
+        (available.id, "AVAILABLE"),
     ]
-    assert items[0]["sendDate"] == "2026-12-20"
-    assert items[1]["sendDate"] is None
-    assert items[0]["changer"] == {"id": admin.id, "name": admin.name}
-    assert items[2]["changer"] is None
+    assert items[1]["sendDate"] == "2026-12-20"
+    assert items[2]["sendDate"] is None
+    assert items[1]["changer"] == {"id": admin.id, "name": admin.name}
+    assert items[0]["changer"] is None
     assert items[0]["changedAt"].endswith("+09:00")
 
 
-async def test_list_state_logs_shows_every_row_after_send_result(client: AsyncClient) -> None:
-    # 발송 결과 뒤의 종합소견 줄도 숨기지 않는다
+async def test_list_state_logs_shows_every_send_row(client: AsyncClient) -> None:
+    # 발송 결과 앞뒤의 줄을 숨기지 않는다
     admin = await create_account(account_role=AccountRole.ADMIN)
     checkup_result, dispatch = await _given_result(await create_checkup_center())
-    for state_type, state in [
-        (DispatchStateType.SEND, SendState.SUCCESS),
-        (DispatchStateType.SEND, SendState.CANCEL),
-        (DispatchStateType.SUMMARY, SummaryState.AI_SUMMARY_SUCCESS),
-        (DispatchStateType.SUMMARY, SummaryState.SUMMARY_CONFIRM),
-        (DispatchStateType.SEND, SendState.FAIL),
+    for state in [
+        FollowUpSendState.AVAILABLE,
+        SendState.WAIT,
+        SendState.CANCEL,
+        SendState.WAIT,
+        SendState.FAIL,
     ]:
-        await _log(dispatch, state_type, state, admin)
+        await _log(dispatch, DispatchStateType.SEND, state, admin)
 
     response = await _state_logs(client, await _headers(client, admin), checkup_result.id)
 
     assert [item["sendState"] for item in response.json()["data"]] == [
         "FAIL",
-        "AVAILABLE",
-        "UNAVAILABLE",
+        "WAIT",
         "CANCEL",
-        "SUCCESS",
+        "WAIT",
+        "AVAILABLE",
     ]
 
 
-async def test_list_state_logs_leaves_out_evaluation_logs(client: AsyncClient) -> None:
-    # 유소견 이력은 추적관찰 이력에 넣지 않는다
+async def test_list_state_logs_leaves_out_summary_and_evaluation_logs(
+    client: AsyncClient,
+) -> None:
+    # 종합소견·유소견 이력은 추적관찰 이력에 넣지 않는다
     admin = await create_account(account_role=AccountRole.ADMIN)
     checkup_result, dispatch = await _given_result(await create_checkup_center())
-    summary = await _log(dispatch, DispatchStateType.SUMMARY, SummaryState.AI_SUMMARY_PROCESSING)
+    await _log(dispatch, DispatchStateType.SUMMARY, SummaryState.SUMMARY_CONFIRM)
     await _log(dispatch, DispatchStateType.EVALUATION, EvaluationState.AI_PROCESSING)
     send = await _log(dispatch, DispatchStateType.SEND, SendState.WAIT, admin)
 
     response = await _state_logs(client, await _headers(client, admin), checkup_result.id)
 
-    assert [item["id"] for item in response.json()["data"]] == [send.id, summary.id]
+    assert [item["id"] for item in response.json()["data"]] == [send.id]
 
 
 async def test_list_state_logs_without_logs_returns_empty(client: AsyncClient) -> None:
@@ -155,8 +157,8 @@ async def test_list_state_logs_hospital_user_sees_only_same_group_hospital_chang
     # 관리자는 센터가 있어도 가린다
     admin = await create_account(account_role=AccountRole.ADMIN, center_id=sibling.id)
     checkup_result, dispatch = await _given_result(sibling)
-    await _log(dispatch, DispatchStateType.SUMMARY, SummaryState.REGISTERED, other_user)
-    await _log(dispatch, DispatchStateType.SUMMARY, SummaryState.SUMMARY_CONFIRM, admin)
+    await _log(dispatch, DispatchStateType.SEND, FollowUpSendState.AVAILABLE, other_user)
+    await _log(dispatch, DispatchStateType.SEND, SendState.WAIT, admin)
     await _log(dispatch, DispatchStateType.SEND, SendState.WAIT, sibling_user)
     await _log(dispatch, DispatchStateType.SEND, SendState.CANCEL, viewer)
 

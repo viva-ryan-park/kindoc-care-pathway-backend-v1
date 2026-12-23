@@ -91,11 +91,19 @@ async def _registered(client: AsyncClient, headers: dict[str, str], **fields: An
 
 
 async def _state_logs(dispatch_id: int) -> list[tuple[str, str, int | None]]:
-    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서. 유소견 이력은 따로 본다."""
+    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서. 발송·유소견 이력은 따로 본다."""
     logs = await CheckupResultDispatchStateLog.filter(
-        dispatch_id=dispatch_id, state_type__not=DispatchStateType.EVALUATION
+        dispatch_id=dispatch_id, state_type=DispatchStateType.SUMMARY
     ).order_by("id")
     return [(log.state_type, log.state, log.account_id) for log in logs]
+
+
+async def _send_logs(dispatch_id: int) -> list[tuple[str, int | None]]:
+    """추적관찰 보고서 발송 상태 이력 (상태, 바꾼 계정). 남긴 순서."""
+    logs = await CheckupResultDispatchStateLog.filter(
+        dispatch_id=dispatch_id, state_type=DispatchStateType.SEND
+    ).order_by("id")
+    return [(log.state, log.account_id) for log in logs]
 
 
 async def _evaluation_logs(dispatch_id: int) -> list[tuple[str, int | None]]:
@@ -174,6 +182,8 @@ async def test_update_checkup_result_changes_all_and_returns_200(
         ("SUMMARY", "REGISTERED", editor.id),
         ("SUMMARY", "AI_SUMMARY_PROCESSING", None),
     ]
+    # 수정은 발송 이력에 남기지 않는다. 등록할 때 남은 한 줄뿐이다
+    assert [state for state, _ in await _send_logs(dispatch.id)] == ["AVAILABLE"]
     summaries = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
     assert [(summary.summary, summary.status, summary.account_id) for summary in summaries] == [
         ("재검 필요", SummaryKind.HUMAN_PRIMARY, editor.id)

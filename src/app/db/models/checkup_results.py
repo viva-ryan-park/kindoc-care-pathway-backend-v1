@@ -347,7 +347,8 @@ class CheckupResultDispatchStateLog(Model, BaseMixin):
         max_length=20,
         description="바꾼 상태. SUMMARY 소견, SEND 발송, EVALUATION 유소견",
     )
-    # 세 enum 가운데 하나라 문자열로 둔다. state_type 이 SUMMARY 면 SummaryState, SEND 면 SendState,
+    # 세 enum 가운데 하나라 문자열로 둔다. state_type 이 SUMMARY 면 SummaryState,
+    # SEND 면 FollowUpSendState(등록하면 AVAILABLE, 그 뒤는 SendState 와 같은 값),
     # EVALUATION 이면 EvaluationState.
     # 길이는 summary_state 와 같은 30 이다.
     state = fields.CharField(max_length=30, description="바뀐 뒤 상태")

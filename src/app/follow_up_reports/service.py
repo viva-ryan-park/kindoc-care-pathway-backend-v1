@@ -13,16 +13,10 @@ from app.db.config import DEFAULT_CONNECTION
 from app.db.models import Account, CheckupResultDispatch, CheckupResultDispatchStateLog
 from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
-from app.enums.checkup_results import (
-    DispatchStateType,
-    FollowUpSendState,
-    SendState,
-    SummaryState,
-)
+from app.enums.checkup_results import FollowUpSendState, SendState
 from app.follow_up_reports.exceptions import (
     CheckupResultAccessDeniedError,
     CheckupResultNotFoundError,
-    FollowUpSendNotAvailableError,
     FollowUpSendNotReservedError,
 )
 from app.follow_up_reports.repository import FollowUpReportRepository
@@ -130,12 +124,11 @@ class FollowUpReportService:
     ) -> SendReservationResponse:
         """추적관찰 보고서를 발송 예약한다. 이미 예약했으면 날짜를 바꾼다.
 
-        종합소견 확정인 건만 받는다. 발송 상태는 보지 않는다 (성공 뒤 다시
-        예약도 된다). 하나라도 안 되면 아무것도 예약하지 않는다.
+        발송 상태는 보지 않는다 (성공 뒤 다시 예약도 된다).
+        하나라도 안 되면 아무것도 예약하지 않는다.
 
         - 없는 결과: CheckupResultNotFoundError (404, details 에 번호)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403, details 에 번호)
-        - 종합소견 확정 전: FollowUpSendNotAvailableError (409, details 에 번호)
         """
         checkup_result_ids = list(dict.fromkeys(request.checkup_result_ids))
         async with in_transaction(DEFAULT_CONNECTION):
@@ -151,13 +144,6 @@ class FollowUpReportService:
                 )
             ):
                 raise CheckupResultAccessDeniedError(details=[{"checkupResultIds": denied}])
-            if not_confirmed := _ids(
-                dispatches,
-                lambda dispatch: dispatch.summary_state != SummaryState.SUMMARY_CONFIRM,
-            ):
-                raise FollowUpSendNotAvailableError(
-                    details=[{"summaryNotConfirmed": not_confirmed}]
-                )
             await self.repository.reserve_send(
                 [dispatch.id for dispatch in dispatches], request.send_date, account.id
             )
@@ -238,11 +224,9 @@ def _preview_user_type(account: CurrentAccount) -> PreviewUserType:
 
 def follow_up_send_state(dispatch: CheckupResultDispatch) -> FollowUpSendState:
     """진행 상태 한 줄의 추적관찰 발송 상태. 저장소의 send_state_condition 과 같은 규칙이다."""
-    if dispatch.send_state is not None:
-        return FollowUpSendState(dispatch.send_state.value)
-    if dispatch.summary_state == SummaryState.SUMMARY_CONFIRM:
+    if dispatch.send_state is None:
         return FollowUpSendState.AVAILABLE
-    return FollowUpSendState.UNAVAILABLE
+    return FollowUpSendState(dispatch.send_state.value)
 
 
 def _to_list_item(
@@ -275,20 +259,11 @@ def _to_state_log_item(
     changer = _visible_changer(log.account, accessible_center_ids)
     return FollowUpStateLogItem(
         id=log.id,
-        send_state=_log_send_state(log),
+        send_state=FollowUpSendState(log.state),
         send_date=log.send_date,
         changed_at=log.created_at,
         changer=FollowUpStateLogChanger(id=changer.id, name=changer.name) if changer else None,
     )
-
-
-def _log_send_state(log: CheckupResultDispatchStateLog) -> FollowUpSendState:
-    """이력 한 줄의 추적관찰 발송 상태. 목록과 같은 값이다."""
-    if log.state_type == DispatchStateType.SEND:
-        return FollowUpSendState(SendState(log.state).value)
-    if log.state == SummaryState.SUMMARY_CONFIRM:
-        return FollowUpSendState.AVAILABLE
-    return FollowUpSendState.UNAVAILABLE
 
 
 def _visible_changer(

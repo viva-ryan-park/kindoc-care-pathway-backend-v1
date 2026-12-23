@@ -15,16 +15,6 @@ class CheckupResultAccessDeniedError(ForbiddenError):
     message = "이 센터의 데이터를 다룰 권한이 없습니다."
 
 
-class FollowUpSendNotAvailableError(ConflictError):
-    """종합소견 확정 전에는 추적관찰 보고서를 발송 예약하지 않는다.
-
-    details 에 확정 전인 검진 결과 번호를 담는다.
-    """
-
-    code = "FOLLOW_UP_SEND_NOT_AVAILABLE"
-    message = "종합소견을 확정한 검진 결과만 발송 예약할 수 있습니다."
-
-
 class FollowUpSendNotReservedError(ConflictError):
     """발송예약인 건만 발송 예약 취소한다."""
 

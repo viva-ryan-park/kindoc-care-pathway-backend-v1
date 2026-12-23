@@ -244,7 +244,6 @@ async def test_list_follow_up_reports_maps_items_and_fills_zero_counts(
     assert response.items[1].edited_at == datetime(2026, 12, 2, tzinfo=UTC)
     assert response.items[1].account_name is None
     assert response.send_state_counts == {
-        FollowUpSendState.UNAVAILABLE: 0,
         FollowUpSendState.AVAILABLE: 0,
         FollowUpSendState.WAIT: 2,
         FollowUpSendState.SUCCESS: 0,
@@ -288,26 +287,16 @@ async def test_list_follow_up_reports_records_search_with_used_period(
 
 
 @pytest.mark.parametrize(
-    ("summary_state", "send_state", "expected"),
+    ("send_state", "expected"),
     [
-        *[
-            (state, None, FollowUpSendState.UNAVAILABLE)
-            for state in SummaryState
-            if state != SummaryState.SUMMARY_CONFIRM
-        ],
-        (SummaryState.SUMMARY_CONFIRM, None, FollowUpSendState.AVAILABLE),
-        *[(SummaryState.REGISTERED, state, FollowUpSendState(state.value)) for state in SendState],
+        (None, FollowUpSendState.AVAILABLE),
+        *[(state, FollowUpSendState(state.value)) for state in SendState],
     ],
 )
-def test_follow_up_send_state_splits_unsent_by_confirm(
-    mocker: MockerFixture,
-    summary_state: SummaryState,
-    send_state: SendState | None,
-    expected: FollowUpSendState,
+def test_follow_up_send_state_without_send_state_is_available(
+    mocker: MockerFixture, send_state: SendState | None, expected: FollowUpSendState
 ) -> None:
-    dispatch = mocker.Mock(
-        spec=CheckupResultDispatch, summary_state=summary_state, send_state=send_state
-    )
+    dispatch = mocker.Mock(spec=CheckupResultDispatch, send_state=send_state)
 
     assert follow_up_send_state(dispatch) == expected
 
