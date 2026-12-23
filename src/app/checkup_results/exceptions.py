@@ -27,15 +27,6 @@ class CheckupResultDuplicatedError(ConflictError):
     message = "이미 등록된 검진 결과가 있습니다. 상세 화면에서 수정해 주세요."
 
 
-class CheckupResultLockedError(ConflictError):
-    """일괄 등록이 덮어쓰려는 결과가 소견확정이거나 발송 상태가 있다."""
-
-    code = "CHECKUP_RESULT_LOCKED"
-    message = (
-        "소견을 확정했거나 발송한 검진 결과는 덮어쓸 수 없습니다. 상세 화면에서 수정해 주세요."
-    )
-
-
 class CheckupResultNotFoundError(NotFoundError):
     """상세(checkup_result_details)와 같은 코드다."""
 
@@ -48,20 +39,3 @@ class CheckupResultNotEditableError(BusinessRuleError):
 
     code = "CHECKUP_RESULT_NOT_EDITABLE"
     message = "현장에서 등록한 검진 결과만 수정할 수 있습니다."
-
-
-class CheckupResultConfirmedError(ConflictError):
-    """소견을 확정한 결과는 확정을 취소한 뒤 고친다. 일괄 등록의 덮어쓰기 막기와 같은 코드다."""
-
-    code = "CHECKUP_RESULT_LOCKED"
-    message = "소견을 확정한 검진 결과는 확정을 취소한 뒤 수정할 수 있습니다."
-
-
-class CheckupResultSentError(ConflictError):
-    """발송 상태가 있는 결과는 고치지 않는다. 일괄 등록의 덮어쓰기 막기와 같은 코드다.
-
-    발송을 만들 때 다시 본다.
-    """
-
-    code = "CHECKUP_RESULT_LOCKED"
-    message = "발송한 검진 결과는 수정할 수 없습니다."

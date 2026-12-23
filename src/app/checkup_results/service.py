@@ -16,12 +16,9 @@ from app.checkup_centers.service import CheckupCenterService
 from app.checkup_result_values.service import CheckupResultValueService
 from app.checkup_results.exceptions import (
     CenterAccessDeniedError,
-    CheckupResultConfirmedError,
     CheckupResultDuplicatedError,
-    CheckupResultLockedError,
     CheckupResultNotEditableError,
     CheckupResultNotFoundError,
-    CheckupResultSentError,
     CheckupResultValueEmptyError,
     ThirdPartyConsentRequiredError,
 )
@@ -114,10 +111,9 @@ class CheckupResultService:
         """일괄 등록 한 줄을 저장한다. 같은 결과가 있으면 덮어쓴다.
 
         검사는 개별 등록과 같고, 같은 결과가 있을 때만 다르다.
-        - 소견확정 전이고 발송 상태가 없으면: 결과 값을 모두 바꾸고
-          종합소견 상태를 등록완료로 되돌린다. 병원 소견은 지금과 다를 때만 한 줄 더하고,
-          비어 있으면 그대로 둔다
-        - 소견확정이거나 발송 상태가 있으면: CheckupResultLockedError (409)
+        결과 값을 모두 바꾸고 종합소견 상태를 등록완료로 되돌린다. 발송 상태와 관계없이 덮어쓰고,
+        발송 상태와 발송일은 그대로 둔다. 병원 소견은 지금과 다를 때만 한 줄 더하고,
+        비어 있으면 그대로 둔다.
         """
         prepared = await self._prepare(data, account)
         try:
@@ -152,6 +148,7 @@ class CheckupResultService:
         """검진 결과를 고친다. 등록할 때 넣은 모든 칸을 바꾼다.
 
         결과 값은 모두 바꾸고, 종합소견 상태는 등록완료로 되돌린다.
+        발송 상태와 관계없이 고치고, 발송 상태와 발송일은 그대로 둔다.
         저장한 뒤 AI 서버에 큐 재등록을 보내고, 바뀐 종합소견 상태를 돌려준다.
         병원 소견이 지금과 다르면 한 줄 더한다(지우면 빈 글).
         검사는 등록과 같고, 그 앞에 아래를 본다.
@@ -159,8 +156,6 @@ class CheckupResultService:
         - 없는 결과: CheckupResultNotFoundError (404)
         - 지금 센터를 다룰 수 없음: CenterAccessDeniedError (403)
         - 현장 결과가 아님: CheckupResultNotEditableError (422)
-        - 소견확정: CheckupResultConfirmedError (409)
-        - 발송 상태가 있음: CheckupResultSentError (409)
         - 고친 결과가 다른 결과와 겹침: CheckupResultDuplicatedError (409)
         """
         prepared: _PreparedResult | None = None
@@ -180,12 +175,6 @@ class CheckupResultService:
                     raise CenterAccessDeniedError()
                 if dispatch.resv_type != ReservationType.WALK_IN:
                     raise CheckupResultNotEditableError()
-                if dispatch.summary_state == SummaryState.SUMMARY_CONFIRM:
-                    raise CheckupResultConfirmedError(
-                        details=[{"checkupResultId": checkup_result_id}]
-                    )
-                if dispatch.send_state is not None:
-                    raise CheckupResultSentError(details=[{"checkupResultId": checkup_result_id}])
                 prepared = await self._prepare(_walk_in_data(request), account)
                 duplicate_id = await self._find_duplicate_id(prepared, exclude_id=checkup_result_id)
                 if duplicate_id is not None:
@@ -330,11 +319,6 @@ class CheckupResultService:
         self, checkup_result_id: int, prepared: _PreparedResult, account: CurrentAccount
     ) -> None:
         dispatch = await self.repository.get_dispatch_for_update(checkup_result_id)
-        if (
-            dispatch.summary_state == SummaryState.SUMMARY_CONFIRM
-            or dispatch.send_state is not None
-        ):
-            raise CheckupResultLockedError(details=[{"checkupResultId": checkup_result_id}])
         await self.repository.update_checkup_type(checkup_result_id, prepared.data.checkup_type)
         await self.repository.delete_checkup_result_details(checkup_result_id)
         await self.repository.create_checkup_result_details(checkup_result_id, prepared.details)

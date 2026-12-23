@@ -1,6 +1,6 @@
 """검진 결과 일괄 등록 API 통합 테스트 — HTTP 요청부터 DB 까지."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from io import BytesIO
 from typing import Any
 from urllib.parse import quote
@@ -28,6 +28,7 @@ from app.enums.checkup_items import SmallCheckupValueType
 from app.enums.checkup_results import (
     CheckupType,
     DispatchStateType,
+    SendState,
     SummaryKind,
     SummaryState,
 )
@@ -360,33 +361,36 @@ async def test_upload_bulk_ch673_is_saved_as_result_value(client: AsyncClient) -
     assert not await CheckupResultSummary.filter(dispatch_id=dispatch.id).exists()
 
 
-async def test_upload_bulk_confirmed_result_fails_row_and_keeps_values(
-    client: AsyncClient, innerpink: FakeInnerpink
+@pytest.mark.parametrize(
+    ("summary_state", "send_state"),
+    [
+        (SummaryState.SUMMARY_CONFIRM, None),
+        *[(SummaryState.REGISTERED, state) for state in SendState],
+    ],
+)
+async def test_upload_bulk_confirmed_or_sent_result_overwrites_and_keeps_send(
+    client: AsyncClient, summary_state: SummaryState, send_state: SendState | None
 ) -> None:
+    # 발송한 뒤에도 덮어쓴다. 발송 상태와 발송일은 그대로다
     headers = await _admin_headers(client)
     center = await create_checkup_center(code="H00007")
     await _given_hdl()
     checkup_result_id = await _single_create(client, headers, center)
+    send_date = date(2026, 12, 3) if send_state else None
     await CheckupResultDispatch.filter(checkup_result_id=checkup_result_id).update(
-        summary_state=SummaryState.SUMMARY_CONFIRM
+        summary_state=summary_state, send_state=send_state, send_date=send_date
     )
 
     data = await _upload(client, headers, _xlsx(_row("H00007", 70)))
 
     assert data["rows"] == [
-        {
-            "row": 4,
-            "status": "FAILED",
-            "reason": "CHECKUP_RESULT_LOCKED",
-            "smallCheckupCodes": None,
-        }
+        {"row": 4, "status": "UPDATED", "reason": None, "smallCheckupCodes": None}
     ]
     details = await CheckupResultDetail.filter(checkup_result_id=checkup_result_id)
-    assert [detail.value for detail in details] == ["35"]
+    assert [detail.value for detail in details] == ["70"]
     dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
-    # 등록할 때 남긴 두 줄뿐이고, 실패한 줄은 AI 서버에 보내지 않는다
-    assert len(await _state_logs(dispatch.id)) == 2
-    assert innerpink.paths() == ["/queue/enqueue"]
+    assert (dispatch.send_state, dispatch.send_date) == (send_state, send_date)
+    assert [state for state, _ in await _send_logs(dispatch.id)] == ["AVAILABLE"]
 
 
 async def test_upload_bulk_same_person_twice_in_file_later_row_overwrites(

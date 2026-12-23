@@ -25,7 +25,6 @@ from app.checkup_result_values.service import CheckupResultValueService
 from app.checkup_results.exceptions import (
     CenterAccessDeniedError,
     CheckupResultDuplicatedError,
-    CheckupResultLockedError,
     CheckupResultValueEmptyError,
     ThirdPartyConsentRequiredError,
 )
@@ -46,7 +45,7 @@ from app.db.models import CheckupResult, CheckupResultDispatch, SmallCheckup, Sm
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.enums.checkup_items import SmallCheckupValueType
-from app.enums.checkup_results import CheckupType, SendState, SummaryKind, SummaryState
+from app.enums.checkup_results import CheckupType, SummaryKind, SummaryState
 from app.lib.timezones import KST
 
 _ADMIN = CurrentAccount(
@@ -493,17 +492,9 @@ def _bulk_data(**fields: Any) -> WalkInCheckupResultData:
     return WalkInCheckupResultData(**values)
 
 
-def _given_existing(
-    repository: AsyncMock,
-    mocker: MockerFixture,
-    *,
-    summary_state: SummaryState = SummaryState.AI_SUMMARY_SUCCESS,
-    send_state: SendState | None = None,
-) -> None:
+def _given_existing(repository: AsyncMock, mocker: MockerFixture) -> None:
     repository.find_duplicate_checkup_result_id.return_value = 10
-    repository.get_dispatch_for_update.return_value = mocker.Mock(
-        spec=CheckupResultDispatch, id=20, summary_state=summary_state, send_state=send_state
-    )
+    repository.get_dispatch_for_update.return_value = mocker.Mock(spec=CheckupResultDispatch, id=20)
 
 
 def _bulk_audit(action: AuditAction) -> AuditEntry:
@@ -617,35 +608,6 @@ async def test_save_bulk_checkup_result_existing_overwrites_and_resets_state(
         ),
     )
     audit_service.record.assert_awaited_once_with(_bulk_audit(AuditAction.CHECKUP_RESULT_UPDATED))
-
-
-@pytest.mark.parametrize(
-    ("summary_state", "send_state"),
-    [
-        (SummaryState.SUMMARY_CONFIRM, None),
-        (SummaryState.AI_SUMMARY_SUCCESS, SendState.WAIT),
-        (SummaryState.REGISTERED, SendState.CANCEL),
-    ],
-)
-async def test_save_bulk_checkup_result_confirmed_or_sent_raises_locked(
-    service: CheckupResultService,
-    repository: AsyncMock,
-    value_repository: AsyncMock,
-    audit_service: AsyncMock,
-    mocker: MockerFixture,
-    summary_state: SummaryState,
-    send_state: SendState | None,
-) -> None:
-    value_repository.find_small_checkups_by_codes.return_value = [_small_checkup(mocker)]
-    _given_existing(repository, mocker, summary_state=summary_state, send_state=send_state)
-
-    with pytest.raises(CheckupResultLockedError) as raised:
-        await service.save_bulk_checkup_result(_bulk_data(), _HOSPITAL_USER, _CLIENT)
-
-    assert raised.value.details == [{"checkupResultId": 10}]
-    repository.delete_checkup_result_details.assert_not_awaited()
-    repository.reset_walk_in_dispatch.assert_not_awaited()
-    audit_service.record.assert_not_awaited()
 
 
 async def test_save_bulk_checkup_result_runs_same_checks_as_single(

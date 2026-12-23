@@ -31,7 +31,7 @@ from app.checkup_result_uploads.service import (
     SHEET_TITLE,
     CheckupResultUploadService,
 )
-from app.checkup_results.exceptions import CheckupResultLockedError
+from app.checkup_results.exceptions import CheckupResultValueEmptyError
 from app.checkup_results.schemas import (
     CheckupResultSaveResult,
     CheckupResultValueData,
@@ -608,7 +608,7 @@ async def test_upload_bulk_returns_each_saved_result_once(
 async def test_upload_bulk_failed_row_is_not_sent(
     service: CheckupResultUploadService, checkup_result_service: AsyncMock
 ) -> None:
-    checkup_result_service.save_bulk_checkup_result.side_effect = CheckupResultLockedError()
+    checkup_result_service.save_bulk_checkup_result.side_effect = CheckupResultValueEmptyError()
 
     result = await service.upload_bulk("결과.xlsx", _xlsx(_row("55")), _ACCOUNT, _CLIENT)
 

@@ -411,58 +411,53 @@ async def test_update_checkup_result_keeps_confirmed_evaluation(
     assert await _evaluation_logs(dispatch.id) == [("AI_PROCESSING", None)]
 
 
-async def test_update_checkup_result_confirmed_returns_409_and_saves_nothing(
-    client: AsyncClient,
+@pytest.mark.parametrize("send_state", list(SendState))
+async def test_update_checkup_result_any_send_state_saves_and_keeps_send(
+    client: AsyncClient, send_state: SendState
 ) -> None:
-    # 소견을 확정했으면 확정을 취소한 뒤 고친다.
+    # 발송한 뒤에도 고칠 수 있다. 발송 상태·발송일·발송 수정 시각은 그대로다
     headers = await _admin_headers(client)
     await create_checkup_center(code="H00007")
     await _given_items()
     checkup_result_id = await _registered(client, headers)
-    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
-    dispatch.summary_state = SummaryState.SUMMARY_CONFIRM
-    await dispatch.save()
-
-    response = await client.put(
-        f"{_URL}/{checkup_result_id}", json=_body(targetName="김철수"), headers=headers
+    send_edited_at = datetime(2026, 12, 2, 1, tzinfo=UTC)
+    await CheckupResultDispatch.filter(checkup_result_id=checkup_result_id).update(
+        send_state=send_state, send_date=date(2026, 12, 3), send_edited_at=send_edited_at
     )
 
-    assert response.status_code == 409
-    assert response.json()["error"] == {
-        "code": "CHECKUP_RESULT_LOCKED",
-        "message": "소견을 확정한 검진 결과는 확정을 취소한 뒤 수정할 수 있습니다.",
-        "details": [{"checkupResultId": checkup_result_id}],
-    }
-    assert (await CheckupResult.get(id=checkup_result_id)).target_name == "홍길동"
-    await dispatch.refresh_from_db()
-    assert dispatch.summary_state == SummaryState.SUMMARY_CONFIRM
-    # 등록할 때 남긴 두 줄(등록완료, 소견생성중)뿐이다
-    assert len(await _state_logs(dispatch.id)) == 2
-    assert not await AuditLog.filter(action=AuditAction.CHECKUP_RESULT_UPDATED).exists()
+    response = await client.put(
+        f"{_URL}/{checkup_result_id}",
+        json=_body(details=[{"smallCheckupCode": "CH131", "value": "70"}]),
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    details = await CheckupResultDetail.filter(checkup_result_id=checkup_result_id)
+    assert [detail.value for detail in details] == ["70"]
+    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
+    assert (dispatch.send_state, dispatch.send_date, dispatch.send_edited_at) == (
+        send_state,
+        date(2026, 12, 3),
+        send_edited_at,
+    )
+    assert [state for state, _ in await _send_logs(dispatch.id)] == ["AVAILABLE"]
 
 
-async def test_update_checkup_result_sent_returns_409_and_saves_nothing(
-    client: AsyncClient,
-) -> None:
+async def test_update_checkup_result_confirmed_summary_saves(client: AsyncClient) -> None:
     headers = await _admin_headers(client)
     await create_checkup_center(code="H00007")
     await _given_items()
     checkup_result_id = await _registered(client, headers)
     await CheckupResultDispatch.filter(checkup_result_id=checkup_result_id).update(
-        send_state=SendState.WAIT
+        summary_state=SummaryState.SUMMARY_CONFIRM
     )
 
     response = await client.put(
         f"{_URL}/{checkup_result_id}", json=_body(targetName="김철수"), headers=headers
     )
 
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "CHECKUP_RESULT_LOCKED"
-    assert response.json()["error"]["details"] == [{"checkupResultId": checkup_result_id}]
-    assert (await CheckupResult.get(id=checkup_result_id)).target_name == "홍길동"
-    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
-    assert len(await _state_logs(dispatch.id)) == 2
-    assert not await AuditLog.filter(action=AuditAction.CHECKUP_RESULT_UPDATED).exists()
+    assert response.status_code == 200, response.text
+    assert (await CheckupResult.get(id=checkup_result_id)).target_name == "김철수"
 
 
 async def test_update_checkup_result_adoc_returns_422(client: AsyncClient) -> None:
