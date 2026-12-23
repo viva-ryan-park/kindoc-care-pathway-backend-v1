@@ -164,7 +164,7 @@ async def test_list_checkup_centers_no_category_skips_category_lookup(
     repository.find_checkup_centers_paged.assert_awaited_once_with(
         query, search=None, hospital_category_id=None, is_operation=None, group_id=None
     )
-    # 병원대분류가 없으면 기존과 같이 빈 문자열.
+    # 병원대분류가 없으면 빈 문자열.
     assert result.items[0].group_name == ""
 
 

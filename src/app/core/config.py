@@ -67,35 +67,35 @@ class Settings(BaseSettings):
     refresh_cookie_secure: bool = True
 
     # AI 서버(이너핑크). 키는 기본값을 두지 않는다. 값이 빠지면 앱이 시작할 때 실패한다.
-    # 개발·QA·운영은 https 만 쓴다 (2026-12-18 결정). 로컬·테스트만 더미 서버의 http 를 허용한다.
+    # 개발·QA·운영은 https 만 쓴다. 로컬·테스트만 더미 서버의 http 를 허용한다.
     innerpink_base_url: str = Field(min_length=1)
-    # 보낼 때 Authorization 헤더에 그대로 싣는다 (기존과 같음).
+    # 보낼 때 Authorization 헤더에 그대로 싣는다.
     innerpink_api_key: SecretStr = Field(min_length=1)
     # AI 서버가 콜백에 x-adoc-api-key 로 싣는 키. 콜백 주소에서만 확인한다 (64자 이상).
     ai_callback_api_key: SecretStr = Field(min_length=64)
-    # 큐 등록 본문의 현장 수검자 키(WALKIN#…)를 만드는 HMAC 키 (64자 이상, 2026-12-18 결정).
+    # 큐 등록 본문의 현장 수검자 키(WALKIN#…)를 만드는 HMAC 키 (64자 이상).
     # 바꾸면 같은 사람의 키가 달라진다.
     ai_user_key_secret: SecretStr = Field(min_length=64)
     # 연결 3초·응답 10초. 연결 실패와 502·503·504 에만 다시 보낸다 (응답 지연은 다시 보내지 않음).
     innerpink_connect_timeout_seconds: float = Field(default=3, gt=0)
     innerpink_read_timeout_seconds: float = Field(default=10, gt=0)
     innerpink_retry_count: int = Field(default=2, ge=0)
-    # 소견생성중·등록완료가 이만큼 지나면 종합소견 재생성을 허용한다 (2026-12-18 결정, 10분).
+    # 소견생성중·등록완료가 이만큼 지나면 종합소견 재생성을 허용한다 (10분).
     ai_regenerate_wait_seconds: int = Field(default=600, ge=1)
-    # 추적관찰 보고서 미리보기(이너핑크 결과 페이지) 토큰을 서명하는 RSA 개인 키 (2026-12-18 결정).
+    # 추적관찰 보고서 미리보기(이너핑크 결과 페이지) 토큰을 서명하는 RSA 개인 키.
     # 이너핑크는 짝이 되는 공개 키로 확인한다. 기본값을 두지 않는다. 값이 빠지거나 RSA 개인 키가
-    # 아니면 앱이 시작할 때 실패한다 (기존과 다름: 기존은 발급할 때 500).
+    # 아니면 앱이 시작할 때 실패한다.
     innerpink_preview_jwt_private_key: SecretStr
-    # 미리보기 토큰 유효 시간(초). 웹이 미리보기를 열 때마다 새로 받는다 (기존과 같음, 10초).
+    # 미리보기 토큰 유효 시간(초). 웹이 미리보기를 열 때마다 새로 받는다 (10초).
     innerpink_preview_token_seconds: int = Field(default=10, ge=1)
 
     # 메시지허브(LG U+) msg_hub DB 접속 주소. 개발·QA·운영은 필수, 로컬·테스트는 없으면
-    # 알림톡을 메시지허브에 넣지 않고 건너뛴다 (2026-12-21 결정). 비밀번호가 들어 있다.
+    # 알림톡을 메시지허브에 넣지 않고 건너뛴다. 비밀번호가 들어 있다.
     msghub_database_url: SecretStr | None = None
-    # 알림톡 링크에 쓰는 착한의사 웹 주소 (기존 ADOC_WEB_URL). 개발·QA·운영은 필수.
+    # 알림톡 링크에 쓰는 착한의사 웹 주소. 개발·QA·운영은 필수.
     adoc_web_url: str | None = None
     # 유소견 안내 알림톡을 보내는 시각 (KST). 모든 환경에서 고른 날 + 이 시각이다
-    # (2026-12-21 결정, 운영 14:00). 기존은 운영이 아니면 등록한 때 + 5분이었다.
+    # (운영 14:00).
     evaluation_alimtalk_send_time: time = time(14, 0)
 
     @field_validator("totp_encryption_key")
@@ -118,7 +118,7 @@ class Settings(BaseSettings):
     def _require_msghub_outside_local(self) -> Self:
         """개발·QA·운영에서 메시지허브 접속 주소나 착한의사 웹 주소가 없으면 시작하지 않는다.
 
-        설정 누락을 발송일이 아니라 배포할 때 알기 위해서다 (2026-12-21 결정).
+        설정 누락을 발송일이 아니라 배포할 때 알기 위해서다.
         """
         if self.environment in ("local", "test"):
             return self
@@ -132,7 +132,7 @@ class Settings(BaseSettings):
     def _load_preview_private_key(self) -> Self:
         """미리보기 개인 키를 PEM 으로 바꿔 두고 RSA 개인 키인지 본다.
 
-        기존과 같은 세 형식(PEM, `\\n` 으로 적은 PEM, base64)을 받는다.
+        세 형식(PEM, `\\n` 으로 적은 PEM, base64)을 받는다.
         """
         pem = normalize_pem(self.innerpink_preview_jwt_private_key.get_secret_value())
         try:

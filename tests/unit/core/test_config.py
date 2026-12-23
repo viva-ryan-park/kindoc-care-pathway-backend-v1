@@ -134,7 +134,7 @@ def _stored_key(settings: Settings) -> str:
     ids=["pem", "escaped-newline", "base64", "spaces"],
 )
 def test_settings_preview_key_accepts_legacy_formats(written: str) -> None:
-    # 기존(adoc-backend)과 같은 세 형식을 받아 PEM 으로 바꿔 둔다
+    # 세 형식을 받아 PEM 으로 바꿔 둔다
     settings = _settings(innerpink_preview_jwt_private_key=SecretStr(written))
 
     assert _stored_key(settings) == TEST_PREVIEW_PRIVATE_KEY.strip()

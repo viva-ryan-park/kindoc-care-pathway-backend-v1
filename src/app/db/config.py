@@ -13,7 +13,7 @@ from app.core.config import get_settings
 _SESSION_INIT_SQL = "SET time_zone = '+00:00'"
 
 
-# 우리 DB 연결 이름. 연결이 둘 이상이라 트랜잭션은 이 이름을 준다 (기존과 같음, 규약 §9)
+# 우리 DB 연결 이름. 연결이 둘 이상이라 트랜잭션은 이 이름을 준다 (규약 §9)
 DEFAULT_CONNECTION = "default"
 # 메시지허브(LG U+) msg_hub DB 의 연결·앱 이름
 MSGHUB_CONNECTION = "msghub"
@@ -25,7 +25,7 @@ def build_tortoise_config(
     """우리 DB 연결과, 접속 정보가 있으면 메시지허브 연결을 만든다.
 
     메시지허브 앱에는 migrations 를 주지 않는다. 우리 테이블이 아니라 마이그레이션이 건드리지
-    않는다. 세션 시간대도 바꾸지 않는다 (기존과 같음). 시각은 UTC 로 넣는다.
+    않는다. 세션 시간대도 바꾸지 않는다. 시각은 UTC 로 넣는다.
     """
     connection = expand_db_url(database_url)
     connection["credentials"]["init_command"] = _SESSION_INIT_SQL

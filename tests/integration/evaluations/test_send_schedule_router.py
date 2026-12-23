@@ -155,7 +155,7 @@ async def test_set_send_schedule_reserves_and_moves_to_sending(client: AsyncClie
     ]
     saved = await CheckupResultDispatch.get(id=dispatch.id)
     assert saved.evaluation_state == EvaluationState.SENDING
-    # 발송일은 작성자를 바꾸지 않고 유소견 수정 시각만 채운다 (기존과 같음)
+    # 발송일은 작성자를 바꾸지 않고 유소견 수정 시각만 채운다
     assert (saved.account_id, saved.evaluation_edited_at is not None) == (None, True)
     assert await _states(dispatch) == [("SENDING", admin.id)]
 
@@ -316,7 +316,7 @@ async def test_cancel_send_schedule_cancels_and_keeps_sending(client: AsyncClien
     }
     assert [row[2] for row in await _schedules(dispatch)] == [EvaluationSendStatus.CANCEL]
     saved = await CheckupResultDispatch.get(id=dispatch.id)
-    # 줄이 남아 있으므로 발송 중을 지킨다 (기존과 같음: 예약한 적이 있으면 발송 관리 중)
+    # 줄이 남아 있으므로 발송 중을 지킨다 (예약한 적이 있으면 발송 관리 중)
     assert saved.evaluation_state == EvaluationState.SENDING
     assert saved.evaluation_edited_at is not None
     assert await _states(dispatch) == []
@@ -418,7 +418,7 @@ async def test_set_send_schedule_again_replaces_msghub_row(client: AsyncClient) 
 
 
 async def test_set_send_schedule_when_old_row_taken_returns_409(client: AsyncClient) -> None:
-    # 메시지허브가 이미 가져간 알림톡은 바꾸지 않는다 (2026-12-21 결정)
+    # 메시지허브가 이미 가져간 알림톡은 바꾸지 않는다
     _admin, headers = await _admin_headers(client)
     dispatch, (evaluation,) = await _given()
     old = await _given_schedule(dispatch, evaluation, EvaluationSendStatus.RESERVED)
@@ -449,7 +449,7 @@ async def test_set_send_schedule_without_template_returns_502(client: AsyncClien
 
 
 async def test_set_send_schedule_without_consent_skips_msghub(client: AsyncClient) -> None:
-    # 정보제공동의하지 않은 결과는 알림톡을 보내지 않는다 (기존과 같음)
+    # 정보제공동의하지 않은 결과는 알림톡을 보내지 않는다
     _admin, headers = await _admin_headers(client)
     dispatch, (evaluation,) = await _given()
     await CheckupResultDispatch.filter(id=dispatch.id).update(is_third_party=False)
@@ -487,7 +487,7 @@ async def test_cancel_send_schedule_when_row_taken_returns_409(client: AsyncClie
 
 
 async def test_set_send_schedule_uses_latest_template(client: AsyncClient) -> None:
-    # 템플릿 행이 여럿이면 마지막에 넣은 행을 쓴다 (2026-12-21 결정)
+    # 템플릿 행이 여럿이면 마지막에 넣은 행을 쓴다
     _admin, headers = await _admin_headers(client)
     dispatch, (evaluation,) = await _given()
     await Notification.create(

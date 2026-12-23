@@ -94,7 +94,7 @@ async def test_confirm_summary_any_summary_state_saves_and_returns_confirm(
     mocker: MockerFixture,
     summary_state: SummaryState,
 ) -> None:
-    # 지금 종합소견 상태는 보지 않는다 (기존과 같음)
+    # 지금 종합소견 상태는 보지 않는다
     repository.find_dispatch_for_update.return_value = _dispatch(
         mocker, summary_state=summary_state
     )
@@ -205,7 +205,7 @@ async def test_cancel_summary_confirm_with_send_state_clears_send(
     mocker: MockerFixture,
     send_state: SendState,
 ) -> None:
-    # 발송 상태가 무엇이든 비운다. 정정 발송 길을 열어 둔다 (2026-12-18 결정)
+    # 발송 상태가 무엇이든 비운다. 정정 발송 길을 열어 둔다
     repository.find_dispatch_for_update.return_value = _dispatch(
         mocker, summary_state=SummaryState.SUMMARY_CONFIRM, send_state=send_state
     )

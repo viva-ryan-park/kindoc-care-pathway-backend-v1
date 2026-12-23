@@ -179,7 +179,7 @@ async def test_regenerate_summary_ai_server_failure_returns_502_and_keeps_state(
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "AI_SUMMARY_REQUEST_FAILED"
     saved = await CheckupResultDispatch.get(id=dispatch.id)
-    # 이미 있는 AI 소견이 실패로 보이지 않게 그대로 둔다 (2026-12-18 결정)
+    # 이미 있는 AI 소견이 실패로 보이지 않게 그대로 둔다
     assert saved.summary_state == SummaryState.AI_SUMMARY_SUCCESS
     assert saved.transaction_id is None
     assert await _state_logs(dispatch.id) == []

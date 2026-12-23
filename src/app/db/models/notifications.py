@@ -7,11 +7,10 @@ from app.db.base import BaseMixin
 
 
 class Notification(Model, BaseMixin):
-    """알림 메시지 (기존 notifications 와 같은 칸, 2026-12-21 결정).
+    """알림 메시지.
 
     알림톡 템플릿 코드와 본문을 담는다. 행은 담당자가 넣는다. 유소견 안내 알림톡은
-    msg_type EVALUATION_SEND_SCHEDULE, send_type KAKAO 행을 쓴다 (기존과 같음).
-    기존의 기업 플랫폼(platform_id) 칸은 Pathway 에 그 테이블이 없어 뺐다 (기존과 다름).
+    msg_type EVALUATION_SEND_SCHEDULE, send_type KAKAO 행을 쓴다.
     """
 
     template_code = fields.CharField(

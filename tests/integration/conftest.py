@@ -30,7 +30,7 @@ class FakeInnerpink:
 
     status_codes: dict[str, int] = field(default_factory=dict)
     requests: list[httpx.Request] = field(default_factory=list)
-    # 주소별 응답 본문. 유소견 재판정은 본문 success 가 참이어야 받은 것이다 (기존과 같음)
+    # 주소별 응답 본문. 유소견 재판정은 본문 success 가 참이어야 받은 것이다
     bodies: dict[str, Any] = field(
         default_factory=lambda: {"/finding-classification/regenerate": {"success": True}}
     )

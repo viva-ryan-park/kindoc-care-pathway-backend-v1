@@ -84,7 +84,7 @@ async def test_success_callback_replaces_evaluations_and_returns_legacy_body(
         headers=_KEY_HEADERS,
     )
 
-    # 기존 응답 그대로: envelope 없음, snake_case, 숫자 상태(3 = 분류 성공)·등급, 실패 사유 없음
+    # AI 서버가 받는 응답: envelope 없음, snake_case, 숫자 상태(3 = 분류 성공)·등급, 실패 사유 없음
     assert response.status_code == 201
     assert response.json() == {
         "result_key": result_key,
@@ -353,7 +353,7 @@ async def test_callback_unknown_result_key_returns_legacy_404(
         headers=_KEY_HEADERS,
     )
 
-    # 기존 실패 콜백은 500 이었다. 성공 콜백과 같이 404 로 맞춘다 (2026-12-18 결정)
+    # 실패 콜백도 성공 콜백과 같이 404 다
     assert response.status_code == 404
     assert response.json() == {
         "status": 404,

@@ -316,7 +316,7 @@ async def test_upload_bulk_lookup_missed_retries_and_overwrites(
 async def test_upload_bulk_overwrite_same_or_blank_hospital_summary_keeps_it(
     client: AsyncClient, hospital: str | None
 ) -> None:
-    # 덮어쓸 때 같은 글이거나 빈 칸이면 병원 소견을 그대로 둔다 (2026-12-18 결정)
+    # 덮어쓸 때 같은 글이거나 빈 칸이면 병원 소견을 그대로 둔다
     headers = await _admin_headers(client)
     center = await create_checkup_center(code="H00007")
     await _given_hdl()
@@ -331,7 +331,7 @@ async def test_upload_bulk_overwrite_same_or_blank_hospital_summary_keeps_it(
 
 
 async def test_upload_bulk_ch673_is_saved_as_result_value(client: AsyncClient) -> None:
-    # CH673 은 다른 검사와 같은 결과 값이다 (2026-12-18 결정)
+    # CH673 은 다른 검사와 같은 결과 값이다
     headers = await _admin_headers(client)
     center = await create_checkup_center(code="H00007")
     await _given_hdl()
@@ -442,7 +442,7 @@ async def test_upload_bulk_hospital_user_fails_only_rows_out_of_scope(
 async def test_upload_bulk_unknown_code_returns_400_and_saves_nothing(
     client: AsyncClient,
 ) -> None:
-    # 3행 코드가 DB 에 없으면 값이 비어 있어도 잘못된 양식이다 (2026-12-18 결정)
+    # 3행 코드가 DB 에 없으면 값이 비어 있어도 잘못된 양식이다
     headers = await _admin_headers(client)
     center = await create_checkup_center(code="H00007")
     await _given_hdl()
@@ -468,7 +468,7 @@ async def test_upload_bulk_unknown_code_returns_400_and_saves_nothing(
 async def test_upload_bulk_old_template_with_result_column_returns_400(
     client: AsyncClient,
 ) -> None:
-    # 기존 양식(A열 처리결과)은 기본 칸 제목이 제자리에 없어 잘못된 양식이다 (2026-12-18 결정)
+    # A열이 처리결과인 양식은 기본 칸 제목이 제자리에 없어 잘못된 양식이다
     headers = await _admin_headers(client)
     center = await create_checkup_center(code="H00007")
     await _given_hdl()
@@ -494,7 +494,7 @@ async def test_upload_bulk_old_template_with_result_column_returns_400(
 
 
 async def test_upload_bulk_inactive_code_with_value_fails_row(client: AsyncClient) -> None:
-    # 사용 중지 항목은 양식에 없지만 열을 직접 넣어도 막는다 (2026-12-17 결정).
+    # 사용 중지 항목은 양식에 없지만 열을 직접 넣어도 막는다.
     headers = await _admin_headers(client)
     await create_checkup_center(code="H00007")
     await _given_hdl()

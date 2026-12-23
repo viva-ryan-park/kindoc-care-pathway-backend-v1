@@ -41,7 +41,7 @@ class AuditLogListService:
     async def list_audit_logs(
         self, query: AuditLogListQuery, account: CurrentAccount, client: ClientInfo
     ) -> PageResponse[AuditLogListItem]:
-        """변경 기록 목록 (2026-12-21 결정). 관리자만 부른다 (router 가 막는다).
+        """변경 기록 목록. 관리자만 부른다 (router 가 막는다).
 
         기간을 주지 않으면 종료일은 오늘(KST), 시작일은 종료일 90일 전이다.
         조회할 때마다 열람 기록에 LOG_VIEW 와 검색 조건(실제로 쓴 기간)을 남긴다.
@@ -71,7 +71,7 @@ class AuditLogListService:
     async def list_access_logs(
         self, query: AccessLogListQuery, account: CurrentAccount, client: ClientInfo
     ) -> PageResponse[AccessLogListItem]:
-        """열람 기록 목록 (2026-12-21 결정). 관리자만 부른다 (router 가 막는다).
+        """열람 기록 목록. 관리자만 부른다 (router 가 막는다).
 
         기간 규칙과 LOG_VIEW 기록은 변경 기록 목록과 같다.
         """

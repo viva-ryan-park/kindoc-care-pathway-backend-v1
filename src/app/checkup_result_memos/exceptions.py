@@ -23,7 +23,7 @@ class MemoNotFoundError(NotFoundError):
 
 
 class MemoDeleteDeniedError(ForbiddenError):
-    """자기가 쓴 메모만 지운다 (2026-12-21 결정, 웹 화면과 같음. 기존 서버는 같은 구분이면 지움)."""
+    """자기가 쓴 메모만 지운다 (웹 화면과 같음)."""
 
     code = "MEMO_DELETE_DENIED"
     message = "직접 쓴 메모만 지울 수 있습니다."

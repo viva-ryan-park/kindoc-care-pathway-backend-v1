@@ -88,7 +88,7 @@ def _small(code: str, name: str = "항목", unit: str = "") -> SmallCheckup:
 
 
 async def test_template_has_target_headers_in_row_3() -> None:
-    # 기존 A열 처리결과는 뺀다 (2026-12-18 결정)
+    # 처리결과 칸은 없다
     sheet = await _template()
 
     assert tuple(cell.value for cell in sheet[3]) == _HEADERS
@@ -106,7 +106,7 @@ async def test_template_puts_name_unit_code_in_rows_1_to_3() -> None:
 
 
 async def test_template_orders_by_code_number_including_ch673() -> None:
-    # CH673 도 다른 검사와 같이 번호 순이다 (2026-12-18 결정)
+    # CH673 도 다른 검사와 같이 번호 순이다
     sheet = await _template(
         _small("CH100"), _small("CH10"), _small("XY1"), _small("CH673"), _small("CH2")
     )
@@ -329,7 +329,7 @@ async def test_upload_bulk_reads_hospital_summary_from_column_j(
 async def test_upload_bulk_saves_ch673_as_result_value(
     service: CheckupResultUploadService, checkup_result_service: AsyncMock
 ) -> None:
-    # CH673 은 다른 검사와 같은 결과 값이다 (2026-12-18 결정)
+    # CH673 은 다른 검사와 같은 결과 값이다
     await _upload(service, _xlsx(_row("55", "이상 소견 없음"), codes=("CH131", "CH673")))
 
     data = _saved_data(checkup_result_service)
@@ -528,7 +528,7 @@ async def test_upload_bulk_wrong_target_headers_raises_template_without_saving(
     headers: tuple[str, ...],
     columns: list[str],
 ) -> None:
-    # 기본 칸 제목이 제자리에 없으면 잘못된 양식이다. 앞뒤 공백은 보지 않는다 (2026-12-18 결정)
+    # 기본 칸 제목이 제자리에 없으면 잘못된 양식이다. 앞뒤 공백은 보지 않는다
     with pytest.raises(BulkUploadTemplateError) as raised:
         await _upload(service, _xlsx(_row("55"), headers=headers))
 
@@ -541,7 +541,7 @@ async def test_upload_bulk_unknown_code_raises_template_without_saving(
     repository: AsyncMock,
     checkup_result_service: AsyncMock,
 ) -> None:
-    # 3행 코드가 DB 에 없으면 값이 비어 있어도 잘못된 양식이다 (2026-12-18 결정)
+    # 3행 코드가 DB 에 없으면 값이 비어 있어도 잘못된 양식이다
     repository.find_existing_codes.side_effect = None
     repository.find_existing_codes.return_value = {"CH131"}
 

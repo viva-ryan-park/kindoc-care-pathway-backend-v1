@@ -1,7 +1,6 @@
 # 0018. 테스트 DB 는 testcontainers 로 띄운다
 
 - 상태: 채택
-- 날짜: 2026-10-30
 - 관련: ADR 0002(결정 원칙), `docs/conventions.md` §13
 
 ## 배경

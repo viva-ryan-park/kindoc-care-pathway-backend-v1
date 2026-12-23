@@ -44,7 +44,7 @@ async def test_register_saves_ready_row_in_utc(app: FastAPI) -> None:
         {"name": "홍길동", "evaluation_checkup": "공복혈당"},
         datetime(2026, 12, 22, 5, 0, tzinfo=UTC),
     )
-    # 한글은 그대로 넣는다 (기존과 같음)
+    # 한글은 그대로 넣는다
     assert "홍길동" in (saved.kv_json or "")
 
 

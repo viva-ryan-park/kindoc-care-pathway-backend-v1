@@ -149,7 +149,7 @@ async def test_build_details_not_result_use_raises_not_allowed(
 async def test_build_details_inactive_raises_not_allowed_with_codes(
     service: CheckupResultValueService, repository: AsyncMock, mocker: MockerFixture
 ) -> None:
-    # 사용 중지 항목은 결과 입력 대상이 아닌 항목과 같게 막는다 (2026-12-17 결정).
+    # 사용 중지 항목은 결과 입력 대상이 아닌 항목과 같게 막는다.
     repository.find_small_checkups_by_codes.return_value = [
         _small_checkup(mocker),
         _small_checkup(mocker, id=132, code="CH132", is_active=False),
@@ -269,7 +269,7 @@ async def test_build_details_range_warning_uses_gender_range(
 @pytest.mark.parametrize(
     ("male", "value", "is_warning"),
     [
-        # 기존과 같이 0 은 "기준 없음"이다 (2026-12-17 결정).
+        # 0 은 "기준 없음"이다.
         ((0, 25), "-10", False),
         ((0, 25), "26", True),
         ((40, None), "39", True),

@@ -96,7 +96,7 @@ async def test_list_memos_hospital_user_sees_hospital_memos_only(client: AsyncCl
         _url(dispatch), headers=await _headers(client, user), params={"writer": "ADMIN"}
     )
 
-    # ADMIN 을 보내도 병원 메모만 본다 (기존과 같음)
+    # ADMIN 을 보내도 병원 메모만 본다
     assert _ids(response.json()["data"]) == [hospital.id]
     assert response.json()["data"]["items"][0]["author"]["role"] == "ADMIN"
 

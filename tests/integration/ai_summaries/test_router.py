@@ -59,7 +59,7 @@ async def test_summary_callback_adds_summary_and_returns_legacy_body(
         _url(result_key, kind), json={"summary": "이상 소견 없음"}, headers=_KEY_HEADERS
     )
 
-    # 기존 응답 그대로: envelope 없음, snake_case, 진행 상태 숫자 (6 = AI 소견생성 성공)
+    # AI 서버가 받는 응답: envelope 없음, snake_case, 진행 상태 숫자 (6 = AI 소견생성 성공)
     assert response.status_code == 200
     assert response.json() == {
         "result_key": result_key,
@@ -99,7 +99,7 @@ async def test_summary_callback_blank_summary_sets_fail(client: AsyncClient) -> 
 
 
 async def test_summary_callback_unknown_field_is_ignored(client: AsyncClient) -> None:
-    # 기존과 같이 모르는 칸은 무시한다 (ADR 0022)
+    # 모르는 칸은 무시한다 (ADR 0022)
     result_key = await _requested()
 
     response = await client.put(
@@ -149,7 +149,7 @@ async def test_failure_callback_with_any_body_sets_fail(client: AsyncClient) -> 
 async def test_callback_not_requested_returns_200_and_changes_nothing(
     client: AsyncClient, summary_state: SummaryState, state: int, kind: str
 ) -> None:
-    # 오류를 주면 AI 서버가 다시 보내므로 성공으로 응답하고 아무것도 바꾸지 않는다 (2026-12-18 결정)
+    # 오류를 주면 AI 서버가 다시 보내므로 성공으로 응답하고 아무것도 바꾸지 않는다
     result_key = await _requested(summary_state)
 
     response = await client.put(
@@ -165,7 +165,7 @@ async def test_callback_not_requested_returns_200_and_changes_nothing(
 
 
 async def test_callback_confirmed_and_sent_returns_send_state(client: AsyncClient) -> None:
-    # 기존은 한 칸이라 발송 상태가 있으면 발송 상태 숫자가 보였다 (3 = 발송완료)
+    # 발송 상태가 있으면 발송 상태 숫자를 준다 (3 = 발송완료)
     dispatch = await create_checkup_result_dispatch()
     await CheckupResultDispatch.filter(id=dispatch.id).update(
         summary_state=SummaryState.SUMMARY_CONFIRM, send_state=SendState.SUCCESS
@@ -239,7 +239,7 @@ async def test_callback_without_right_key_returns_legacy_401_and_changes_nothing
 
 
 async def test_callback_with_admin_token_returns_401(client: AsyncClient) -> None:
-    # 관리자 토큰으로는 콜백을 부를 수 없다 (2026-12-18 결정)
+    # 관리자 토큰으로는 콜백을 부를 수 없다
     result_key = await _requested()
     headers = await _admin_headers(client)
 
@@ -263,7 +263,7 @@ async def test_callback_with_admin_token_returns_401(client: AsyncClient) -> Non
 async def test_callback_key_on_other_api_returns_401(
     client: AsyncClient, method: str, url: str
 ) -> None:
-    # 콜백 키로는 콜백 밖의 API 를 부를 수 없다 (2026-12-18 결정)
+    # 콜백 키로는 콜백 밖의 API 를 부를 수 없다
     response = await client.request(method, url, headers=_KEY_HEADERS)
 
     assert response.status_code == 401

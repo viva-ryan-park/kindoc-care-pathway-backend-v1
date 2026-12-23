@@ -37,7 +37,7 @@ class CheckupResultDetailService:
     async def get_checkup_result(
         self, checkup_result_id: int, account: CurrentAccount, client: ClientInfo
     ) -> CheckupResultDetailResponse:
-        """병원 담당자는 접근 범위 안의 운영 센터만 본다 (2026-12-17 결정).
+        """병원 담당자는 접근 범위 안의 운영 센터만 본다.
 
         - 없음: CheckupResultNotFoundError (404)
         - 다룰 수 없는 센터: CheckupResultAccessDeniedError (403)
@@ -87,7 +87,7 @@ class CheckupResultDetailService:
             ),
             result_groups=_to_groups(details),
             summary=_to_summary(summary),
-            # 빈 글은 병원 소견을 지운 것이다 (2026-12-18 결정)
+            # 빈 글은 병원 소견을 지운 것이다
             hospital_summary=(hospital_summary.summary or None) if hospital_summary else None,
             # 목록의 등록(수정)일시와 같다
             edited_at=dispatch.summary_edited_at or dispatch.created_at,
@@ -97,9 +97,9 @@ class CheckupResultDetailService:
 
 
 def _to_groups(details: list[CheckupResultDetail]) -> list[CheckupResultGroup]:
-    """대분류·중분류별로 묶는다. 처음 나온 순서, 그 안은 저장한 순서다 (기존과 같음).
+    """대분류·중분류별로 묶는다. 처음 나온 순서, 그 안은 저장한 순서다.
 
-    대분류는 소분류의 대분류다 (기존 차트와 같음).
+    대분류는 소분류의 대분류다.
     """
     groups: dict[tuple[str, str], CheckupResultGroup] = {}
     for detail in details:

@@ -432,7 +432,7 @@ async def test_create_checkup_result_sends_body_without_phone(
     checkup_result = await CheckupResult.get()
     request = innerpink.requests[0]
     assert request.method == "PUT"
-    # 키는 Authorization 에 그대로 싣는다 (기존과 같음)
+    # 키는 Authorization 에 그대로 싣는다
     assert (
         request.headers["Authorization"] == "integration-test-only-innerpink-key"
     )  # pragma: allowlist secret
@@ -455,7 +455,7 @@ async def test_create_checkup_result_ai_server_failure_returns_201_with_fail(
 
     response = await client.post(_URL, json=_body(center.code), headers=headers)
 
-    # 보내지 못해도 등록은 성공이다 (2026-12-18 결정)
+    # 보내지 못해도 등록은 성공이다
     assert response.status_code == 201
     assert response.json()["data"]["summaryState"] == "AI_SUMMARY_FAIL"
     dispatch = await CheckupResultDispatch.get()

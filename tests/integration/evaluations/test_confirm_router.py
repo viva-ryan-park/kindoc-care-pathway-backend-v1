@@ -133,7 +133,7 @@ async def test_confirm_evaluation_again_logs_every_confirm(client: AsyncClient) 
 @pytest.mark.parametrize(
     ("statuses", "expected"),
     [
-        # 한 항목이라도 미지정이면 발송 중이다 (2026-12-21 결정, 기존은 모두 발송)
+        # 한 항목이라도 미지정이면 발송 중이다
         ((EvaluationSendStatus.SUCCESS, None), "SENDING"),
         ((EvaluationSendStatus.SUCCESS, EvaluationSendStatus.CANCEL), "SENDING"),
         ((EvaluationSendStatus.SUCCESS, EvaluationSendStatus.SUCCESS), "ALL_SENT"),
@@ -157,7 +157,7 @@ async def test_confirm_evaluation_with_schedules_restores_send_state(
     assert response.json()["data"]["evaluationState"] == expected
     saved = await CheckupResultDispatch.get(id=dispatch.id)
     assert saved.evaluation_state == expected
-    # 확정 줄 뒤에 다시 정한 상태 줄을 남긴다 (기존과 같음)
+    # 확정 줄 뒤에 다시 정한 상태 줄을 남긴다
     assert await _states(dispatch) == [("AI_CONFIRM", user.id), (expected, user.id)]
 
 

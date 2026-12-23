@@ -110,7 +110,7 @@ async def test_reserve_send_sets_wait_date_editor_and_logs(client: AsyncClient) 
 async def test_reserve_send_any_send_state_reserves_again(
     client: AsyncClient, send_state: SendState
 ) -> None:
-    # 발송성공 뒤 다시 예약도 된다 (2026-12-18 결정, 기존과 같음)
+    # 발송성공 뒤 다시 예약도 된다
     headers = await _headers(client, await create_account(account_role=AccountRole.ADMIN))
     checkup_result, dispatch = await _given_result(
         await create_checkup_center(), send_state=send_state
@@ -221,7 +221,7 @@ async def test_reserve_send_bad_body_returns_400(client: AsyncClient, body: Any)
 
 @pytest.mark.parametrize("days", [0, -1])
 async def test_reserve_send_today_or_past_returns_400(client: AsyncClient, days: int) -> None:
-    # 발송일은 내일(KST)부터 (2026-12-18 결정)
+    # 발송일은 내일(KST)부터
     headers = await _headers(client, await create_account(account_role=AccountRole.ADMIN))
     checkup_result, dispatch = await _given_result(await create_checkup_center())
     send_date = datetime.now(KST).date() + timedelta(days=days)

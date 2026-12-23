@@ -232,7 +232,7 @@ def test_summarize_send_schedules_uses_latest_row_per_item() -> None:
 
 
 def test_summarize_send_schedules_unset_is_never_negative() -> None:
-    # 재판정으로 판정 항목이 줄어 예약 줄 항목이 더 많아도 미지정은 0 이다 (기존과 같음)
+    # 재판정으로 판정 항목이 줄어 예약 줄 항목이 더 많아도 미지정은 0 이다
     schedules = [
         _schedule(1, EvaluationSendStatus.SUCCESS),
         _schedule(2, EvaluationSendStatus.SUCCESS),
@@ -266,7 +266,7 @@ def test_derive_evaluation_state_all_judged_success_is_all_sent() -> None:
 @pytest.mark.parametrize(
     "latest",
     [
-        # 미지정 항목이 하나라도 있으면 발송 중 (2026-12-21 결정, 기존은 모두 발송)
+        # 미지정 항목이 하나라도 있으면 발송 중
         _latest((1, EvaluationSendStatus.SUCCESS)),
         _latest((1, EvaluationSendStatus.SUCCESS), (2, EvaluationSendStatus.FAIL)),
         _latest((1, EvaluationSendStatus.CANCEL), (2, EvaluationSendStatus.CANCEL)),
@@ -282,7 +282,7 @@ def test_derive_evaluation_state_otherwise_is_sending(
 async def test_set_send_schedule_in_prod_rejects_today(
     service: EvaluationService, repository: AsyncMock
 ) -> None:
-    # 운영(당일 지정 안 됨)은 내일부터다 (기존과 같음)
+    # 운영(당일 지정 안 됨)은 내일부터다
     today = datetime.now(KST).date()
     request = EvaluationSendScheduleRequest.model_validate({"send_date": today}, by_name=True)
 
@@ -294,7 +294,7 @@ async def test_set_send_schedule_in_prod_rejects_today(
 
 
 def test_write_evaluation_csv_writes_bom_and_skips_duplicate_columns() -> None:
-    # 판정 그룹 이름이 "기타" 여도 칸은 하나다 (기존과 같음)
+    # 판정 그룹 이름이 "기타" 여도 칸은 하나다
     content = write_evaluation_csv([{"이름": "홍길동", "기타": "a\nb"}], ["이름", "기타", "기타"])
 
     assert content == '\ufeff이름,기타\r\n홍길동,"a\nb"\r\n'.encode()

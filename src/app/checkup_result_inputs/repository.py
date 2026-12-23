@@ -7,7 +7,7 @@ class ResultInputCheckupRepository:
     async def find_middle_checkups(self, search: str | None) -> list[MiddleCheckup]:
         """중분류 번호 순서. 검색어는 중분류 이름·코드나 그 안 소분류 이름·코드·설명과 맞으면 된다.
 
-        맞은 중분류는 소분류를 모두 준다 (기존과 같음).
+        맞은 중분류는 소분류를 모두 준다.
         """
         queryset = MiddleCheckup.all()
         if search:

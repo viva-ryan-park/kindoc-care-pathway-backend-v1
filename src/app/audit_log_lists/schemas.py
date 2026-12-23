@@ -52,7 +52,7 @@ class AccessLogListQuery(_PeriodQuery):
 
 
 class AuditLogListItem(Schema):
-    """변경 기록 한 줄. 테이블의 칸을 모두 싣고 병원 이름을 더한다 (2026-12-21 결정)."""
+    """변경 기록 한 줄. 테이블의 칸을 모두 싣고 병원 이름을 더한다."""
 
     id: int = Field(description="기록 번호")
     created_at: KstDatetime = Field(description="일시")
@@ -88,7 +88,7 @@ class AuditLogListFilter:
 
 
 class AccessLogListItem(Schema):
-    """열람 기록 한 줄. 테이블의 칸을 모두 싣고 계정·병원 이름을 더한다 (2026-12-21 결정)."""
+    """열람 기록 한 줄. 테이블의 칸을 모두 싣고 계정·병원 이름을 더한다."""
 
     id: int = Field(description="기록 번호")
     created_at: KstDatetime = Field(description="일시")

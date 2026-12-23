@@ -16,13 +16,13 @@ from app.db.models import SmallCheckup, SmallCheckupCriteria
 from app.enums.checkup_items import SmallCheckupValueType
 
 _MALE = 1
-# 이 판정 방식이면 수치로 범위를 보고, 아니면 양성·음성으로 본다 (기존과 같음).
+# 이 판정 방식이면 수치로 범위를 보고, 아니면 양성·음성으로 본다.
 _RANGE_GRAPH_TYPES = frozenset({1, 2, 3})
 
 _POSITIVE = "양성"
 _NEGATIVE = "음성"
 
-# 결과 값 허용 형식 (기존 checkup_result/detail_value.py 와 같음). STRING 은 보지 않는다.
+# 결과 값 허용 형식. STRING 은 보지 않는다.
 _UNSIGNED_INT = r"(0|[1-9][0-9]*)"
 _FRACTION = r"(\.[0-9]{1,4})?"
 _VALUE_PATTERNS = {
@@ -40,7 +40,7 @@ class CheckupResultValueService:
     async def build_details(
         self, items: list[CheckupResultValueData], gender: int
     ) -> list[CheckupResultDetailCreateData]:
-        """결과 값을 검사하고 저장할 값으로 바꾼다. 검사는 기존과 같은 순서로 한다.
+        """결과 값을 검사하고 저장할 값으로 바꾼다.
 
         - 없는 검사 코드: CheckupCodeUnknownError (422)
         - 결과 입력 대상이 아니거나 사용 중지인 항목: CheckupResultNotAllowedError (422)
@@ -54,7 +54,7 @@ class CheckupResultValueService:
         unknown_codes = [code for code in codes if code not in small_checkups]
         if unknown_codes:
             raise CheckupCodeUnknownError(details=[{"smallCheckupCodes": unknown_codes}])
-        # 사용 중지 항목도 결과를 받지 않는다 (2026-12-17 결정, 기존과 다름).
+        # 사용 중지 항목도 결과를 받지 않는다.
         not_allowed_codes = [
             code
             for code in codes
@@ -106,14 +106,14 @@ def _is_warning(
     criteria: SmallCheckupCriteria | None,
     gender: int,
 ) -> bool:
-    """기준을 벗어났는지 (기존 get_warning·get_positive_warning 과 같음)."""
+    """기준을 벗어났는지."""
     if criteria is None:
         return False
     if criteria.detail_graph_type in _RANGE_GRAPH_TYPES:
         try:
             number = float(value)
         except ValueError as error:
-            # 기존도 수치 판정 항목에 숫자가 아닌 값이 오면 등록하지 않았다.
+            # 수치 판정 항목에 숫자가 아닌 값이 오면 등록하지 않는다.
             raise CheckupResultValueInvalidError(
                 details=[
                     {
@@ -131,7 +131,7 @@ def _is_warning(
 
 
 def _is_out_of_range(number: float, minimum: float | None, maximum: float | None) -> bool:
-    # 기존과 같이 0 도 "기준 없음"으로 본다 (2026-12-17 결정). 예: 청력 0~25 에서 -10 은 정상.
+    # 0 도 "기준 없음"으로 본다. 예: 청력 0~25 에서 -10 은 정상.
     if minimum and maximum:
         return not minimum <= number <= maximum
     if minimum:

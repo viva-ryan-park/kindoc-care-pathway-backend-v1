@@ -71,7 +71,7 @@ class CheckupCenterListQuery(PageQuery):
 
 
 class CheckupCenterListItem(Schema):
-    """센터 목록의 한 줄. 칸 이름은 기존 관리자 API 와 같다."""
+    """센터 목록의 한 줄."""
 
     id: int = Field(description="센터 번호")
     name: str = Field(description="병원명")
@@ -94,7 +94,7 @@ class AccessibleCenterItem(Schema):
 
 
 class CheckupCenterResponse(Schema):
-    """센터 상세. 칸 이름은 기존 관리자 API 와 같다."""
+    """센터 상세."""
 
     id: int = Field(description="센터 번호")
     name: str = Field(description="병원명")
@@ -162,7 +162,7 @@ def _check_group_fields(
     is_group: bool, group_name: str | None, access_scope: CenterAccessScope
 ) -> None:
     """등록·수정 공통 검사. 틀리면 400 VALIDATION_ERROR."""
-    # 기존과 같이 병원대분류가 있는데 이름이 비어 있으면 거절한다.
+    # 병원대분류가 있는데 이름이 비어 있으면 거절한다.
     if is_group and not group_name:
         raise ValueError(_GROUP_NAME_REQUIRED_MESSAGE)
     # 같은 그룹 범위는 병원대분류로 센터를 묶으므로 병원대분류가 있어야 한다.

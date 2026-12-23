@@ -127,7 +127,7 @@ async def test_list_follow_up_reports_returns_items_page_and_counts(client: Asyn
 async def test_list_follow_up_reports_unconfirmed_without_send_state_is_unavailable(
     client: AsyncClient,
 ) -> None:
-    # 발송 상태가 없으면 소견확정만 발송가능, 나머지는 발송불가 (2026-12-18 결정)
+    # 발송 상태가 없으면 소견확정만 발송가능, 나머지는 발송불가
     center = await create_checkup_center()
     unavailable = [
         await _given_result(center, summary_state=state)
@@ -295,7 +295,7 @@ async def test_list_follow_up_reports_search_by_name_or_birthday(client: AsyncCl
 async def test_list_follow_up_reports_shows_all_checkup_types_and_filters(
     client: AsyncClient,
 ) -> None:
-    # 검진 타입을 종합으로 고정하지 않는다 (2026-12-18 결정, 기존은 종합만)
+    # 검진 타입을 종합으로 고정하지 않는다
     gangnam = await create_checkup_center(code="H00007")
     seocho = await create_checkup_center(code="H00008")
     national = await _given_result(gangnam, checkup_type=CheckupType.NATIONAL)

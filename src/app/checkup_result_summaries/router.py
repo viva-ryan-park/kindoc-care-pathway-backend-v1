@@ -49,7 +49,7 @@ async def cancel_summary_confirm(
     current_account: Annotated[CurrentAccount, Depends(get_current_account)],
     service: Annotated[CheckupResultSummaryService, Depends(get_checkup_result_summary_service)],
 ) -> ApiResponse[SummaryStateResponse]:
-    """종합소견 확정을 취소한다. 본문은 없다. 기존에 없는 새 기능이다.
+    """종합소견 확정을 취소한다. 본문은 없다.
 
     종합소견 상태는 확정 바로 앞 상태로(기록이 없으면 등록완료) 되돌린다.
     추적관찰 보고서 발송 상태가 있으면 무엇이든 비운다. 종합소견 줄은 그대로 둔다.

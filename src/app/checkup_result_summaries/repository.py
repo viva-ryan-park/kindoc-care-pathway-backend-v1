@@ -59,7 +59,7 @@ class CheckupResultSummaryRepository:
     async def cancel_summary_confirm(self, data: SummaryCancelData) -> None:
         """종합소견 상태를 되돌리고, 발송 상태가 있었으면 비운다. 트랜잭션 안에서 부른다.
 
-        종합소견 줄은 건드리지 않는다 (2026-12-18 결정).
+        종합소견 줄은 건드리지 않는다.
         """
         now = datetime.now(UTC)
         if data.clears_send:

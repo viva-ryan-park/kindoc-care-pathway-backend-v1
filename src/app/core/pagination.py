@@ -50,7 +50,7 @@ def to_page_response[M: Model, T: BaseModel](
 
     to_item 은 모델 한 건을 응답 스키마 한 건으로 바꾸는 함수다.
     응답 칸 이름이 모델과 같으면 `XxxResponse.model_validate` 를,
-    다르면(기존 API 와 이름을 맞출 때 등) service 의 변환 함수를 넘긴다.
+    다르면 service 의 변환 함수를 넘긴다.
     """
     return PageResponse[T](
         items=[to_item(item) for item in page.items],

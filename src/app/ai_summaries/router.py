@@ -19,8 +19,8 @@ from app.core.responses import ApiResponse, ok
 from app.enums.checkup_results import SummaryKind
 from app.integrations.innerpink.callbacks import InnerpinkCallbackRoute
 
-# AI 서버(이너핑크)가 부르는 콜백. 주소·본문·응답·오류는 기존과 같다 (ADR 0022, 2026-12-18 결정).
-# envelope 로 감싸지 않고 기존 응답 모양을 그대로 준다. 콜백 키로만 부를 수 있다.
+# AI 서버(이너핑크)가 부르는 콜백. 주소·본문·응답·오류는 AI 서버에 맞춘다 (ADR 0022).
+# envelope 로 감싸지 않고 AI 서버가 받는 응답 모양을 그대로 준다. 콜백 키로만 부를 수 있다.
 router = APIRouter(
     prefix="/result/dispatch",
     tags=["AI 콜백"],
@@ -45,12 +45,12 @@ async def receive_primary_summary(
     """AI 가 처음 만든 소견을 받는다. 소견을 한 줄 더하고 소견생성완료로 바꾼다.
 
     소견이 비어 있으면 소견생성실패로 바꾼다. 소견생성중·소견생성실패가 아니면 바꾸지 않고
-    지금 상태를 돌려준다. 오류 본문은 기존과 같은 {"status", "msg", "detail", "code"} 다.
+    지금 상태를 돌려준다. 오류 본문은 {"status", "msg", "detail", "code"} 다.
 
     - 401 4010001: x-adoc-api-key 가 없거나 틀림
     - 404 4040047: 없는 검진 결과 키
     - 400 4000206: 처음 소견이 이미 있음
-    - 422: 본문에 summary 가 없음 (기존 FastAPI 기본 모양)
+    - 422: 본문에 summary 가 없음 (FastAPI 기본 모양)
     """
     return await service.receive_summary(result_key, SummaryKind.AI_PRIMARY, request.summary)
 
@@ -87,7 +87,7 @@ async def receive_summary_failure(
     return await service.receive_failure(result_key)
 
 
-# AI 서버가 부르는 유소견 판정 콜백. 종합소견 콜백과 같이 기존 주소·본문·응답·오류를 그대로 쓴다.
+# AI 서버가 부르는 유소견 판정 콜백. 종합소견 콜백과 같이 주소·본문·응답·오류를 AI 서버에 맞춘다.
 evaluation_callback_router = APIRouter(
     prefix="/result/evaluation",
     tags=["AI 콜백"],
@@ -110,12 +110,12 @@ async def receive_evaluation(
 
     항목이 모두 판정 실패(level null)면 분류실패다. 최신 요청이 아니거나 검토 확정 뒤면
     저장하지 않고 지금 상태를 돌려준다.
-    오류 본문은 기존과 같은 {"status", "msg", "detail", "code"} 다.
+    오류 본문은 {"status", "msg", "detail", "code"} 다.
 
     - 401 4010001: x-adoc-api-key 가 없거나 틀림
     - 404 4040047: 없는 검진 결과 키
     - 404 4040012: 없는 소검사 코드
-    - 422: 본문 형식이 틀림 (기존 FastAPI 기본 모양)
+    - 422: 본문 형식이 틀림 (FastAPI 기본 모양)
     """
     return await service.receive_evaluation(request)
 

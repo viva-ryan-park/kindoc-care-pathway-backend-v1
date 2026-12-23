@@ -16,17 +16,17 @@ class AiSummaryRequestData:
 
 
 class AiSummaryCallbackRequest(BaseModel):
-    """AI 서버가 보내는 소견. 기존 콜백 본문과 같고 모르는 칸은 무시한다 (ADR 0022)."""
+    """AI 서버가 보내는 소견. 모르는 칸은 무시한다 (ADR 0022)."""
 
     summary: str = Field(description="AI 가 만든 종합소견. 비어 있으면 소견생성실패로 본다")
 
 
 class AiSummaryCallbackResponse(BaseModel):
-    """기존 콜백 응답과 같은 모양 (ADR 0022). envelope 없이 snake_case 로 준다."""
+    """AI 서버가 받는 콜백 응답 (ADR 0022). envelope 없이 snake_case 로 준다."""
 
     result_key: str = Field(description="결과키")
     state: int = Field(
-        description="진행 상태 (기존 숫자). 1 등록완료, 2 발송대기, 3 발송완료, 4 발송실패, "
+        description="진행 상태 (숫자). 1 등록완료, 2 발송대기, 3 발송완료, 4 발송실패, "
         "5 발송취소, 6 AI 소견생성 성공, 7 AI 소견생성 실패, 8 소견 확정, 9 AI 소견생성 중"
     )
     summary: str | None = Field(default=None, description="이번 콜백으로 저장한 소견. 없으면 null")
@@ -42,15 +42,15 @@ class AiSummaryRegenerateResponse(Schema):
     summary_state: SummaryState = Field(description="바뀐 종합소견 상태 (소견생성중)")
 
 
-# 유소견 판정 콜백. 기존 본문·응답과 같고 모르는 칸은 무시한다 (ADR 0022, 2026-12-18 결정).
-# 판정 등급은 기존 숫자 1 낮음, 2 중간, 3 높음이다.
+# 유소견 판정 콜백. 모르는 칸은 무시한다 (ADR 0022).
+# 판정 등급은 숫자 1 낮음, 2 중간, 3 높음이다.
 LegacyEvaluationLevel = Literal[1, 2, 3]
-# 검진 결과 키 길이. 기존은 24자 ObjectId 형식을 검사했고 Pathway 는 UUID 다 (2026-12-18 결정)
+# 검진 결과 키 길이. 검진 결과 키는 UUID 다
 _RESULT_KEY_MAX_LENGTH = 36
 
 
 class AiEvaluationItem(BaseModel):
-    """판정한 항목 하나 (기존 EvaluationDTO 와 같은 칸)."""
+    """판정한 항목 하나."""
 
     small_checkup_code: str = Field(description="소검사 코드")
     level: LegacyEvaluationLevel | None = Field(
@@ -62,7 +62,7 @@ class AiEvaluationItem(BaseModel):
 
 
 class AiEvaluationCallbackItem(AiEvaluationItem):
-    """콜백으로 받는 항목. 실패 사유는 받기만 하고 응답에는 넣지 않는다 (기존과 같음)."""
+    """콜백으로 받는 항목. 실패 사유는 받기만 하고 응답에는 넣지 않는다."""
 
     fail_reason: str | None = Field(
         default=None,
@@ -87,11 +87,11 @@ class AiEvaluationFailureRequest(BaseModel):
 
 
 class AiEvaluationCallbackResponse(BaseModel):
-    """기존 콜백 응답과 같은 모양 (ADR 0022). envelope 없이 snake_case 로 준다."""
+    """AI 서버가 받는 콜백 응답 (ADR 0022). envelope 없이 snake_case 로 준다."""
 
     result_key: str = Field(description="결과키")
     state: int = Field(
-        description="유소견 상태 (기존 숫자). 1 결과등록, 2 분류중, 3 분류 성공, 4 분류실패, "
+        description="유소견 상태 (숫자). 1 결과등록, 2 분류중, 3 분류 성공, 4 분류실패, "
         "5 검토 확정, 6 발송 중, 7 모두 발송"
     )
     evaluations: list[AiEvaluationItem] | None = Field(default=None, description="판정결과")

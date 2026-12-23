@@ -1,4 +1,4 @@
-"""AI 서버(이너핑크) 요청 본문. 키 이름은 기존 adoc-backend 가 보내던 그대로다 (snake_case)."""
+"""AI 서버(이너핑크) 요청 본문. 키 이름은 AI 서버가 받는 그대로다 (snake_case)."""
 
 from datetime import date
 
@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 
 class QueueCheckupDetail(BaseModel):
-    """검진 결과 값 하나 (기존 checkup_result.dtos.CheckupResultDetail 과 같은 키)."""
+    """검진 결과 값 하나."""
 
     small_checkup_code: str = Field(description="소분류 코드")
     small_checkup_name: str = Field(description="소분류 이름")
@@ -31,7 +31,7 @@ class QueueRequest(BaseModel):
 
     examinee_id: str = Field(description="검진 결과 키 (result_key)")
     transaction_id: str = Field(description="요청 번호")
-    user_key: str | None = Field(default=None, description="회원 키. 기존 본문의 키")
+    user_key: str | None = Field(default=None, description="회원 키")
     name: str = Field(description="수검자 이름")
     birthday: date | None = Field(description="수검자 생년월일")
     gender: int | None = Field(description="성별. 1 남, 2 여")

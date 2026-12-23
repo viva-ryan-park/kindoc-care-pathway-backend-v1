@@ -6,7 +6,7 @@ from app.core.responses import PageData
 from app.core.schemas import KstDatetime, RequestSchema, Schema
 from app.enums.checkup_results import MemoWriterType
 
-# 기존 화면이 한 번에 읽는 개수
+# 화면이 한 번에 읽는 개수
 MEMO_PAGE_SIZE = 10
 
 

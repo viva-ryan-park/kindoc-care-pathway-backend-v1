@@ -19,7 +19,7 @@ from app.lib.timezones import KST
 # DB 칸 길이와 같다 (수검자 이름, 센터 병원코드).
 _TARGET_NAME_MAX_LENGTH = 50
 _CENTER_CODE_MAX_LENGTH = 50
-# 기존 추적관찰 목록과 같은 한 페이지 항목 수. 공통 기본값(20)과 다르다.
+# 추적관찰 목록 한 페이지 항목 수. 공통 기본값(20)과 다르다.
 _LIST_PAGE_SIZE = 50
 
 _CenterCode = Annotated[
@@ -62,7 +62,7 @@ class FollowUpReportListQuery(PageQuery):
 
 
 class FollowUpReportListItem(Schema):
-    """추적관찰 목록의 한 줄. 이름·생년월일 가리기는 화면이 한다 (기존과 같음)."""
+    """추적관찰 목록의 한 줄. 이름·생년월일 가리기는 화면이 한다."""
 
     id: int = Field(description="검진 결과 번호")
     resv_type: ReservationType = Field(description="예약 방식")
@@ -87,7 +87,7 @@ class FollowUpReportListItem(Schema):
 
 
 class FollowUpReportListResponse(Schema):
-    """추적관찰 목록. 발송 상태별 건수는 발송 상태 필터를 뺀 같은 조건으로 센다 (기존과 같음)."""
+    """추적관찰 목록. 발송 상태별 건수는 발송 상태 필터를 뺀 같은 조건으로 센다."""
 
     items: list[FollowUpReportListItem] = Field(description="이번 페이지의 항목")
     page_data: PageData = Field(description="페이지 정보. total 은 발송 상태 필터까지 건 건수")
@@ -139,7 +139,7 @@ class SendReservationRequest(RequestSchema):
 
     @model_validator(mode="after")
     def _check_send_date(self) -> Self:
-        # 화면과 같게 내일부터 받는다 (2026-12-18 결정, 기존은 서버가 보지 않음)
+        # 화면과 같게 내일부터 받는다
         if self.send_date <= datetime.now(KST).date():
             raise ValueError("발송일은 내일부터 고를 수 있습니다.")
         return self

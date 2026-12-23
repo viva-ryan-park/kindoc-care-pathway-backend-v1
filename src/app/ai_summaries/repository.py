@@ -93,7 +93,7 @@ class AiSummaryRepository:
     ) -> None:
         """AI 서버에 보낸 결과로 유소견 상태와 유소견 요청 번호를 바꾼다.
 
-        시스템 처리라 evaluation_edited_at 은 바꾸지 않는다 (기존과 같음).
+        시스템 처리라 evaluation_edited_at 은 바꾸지 않는다.
         """
         await CheckupResultDispatch.filter(id=dispatch_id).update(
             evaluation_state=evaluation_state, evaluation_transaction_id=transaction_id
@@ -125,7 +125,7 @@ class AiSummaryRepository:
     async def replace_evaluations(
         self, dispatch_id: int, evaluations: list[EvaluationRowData]
     ) -> None:
-        """판정 결과를 통째로 바꾼다. 이번 판정에 없는 항목이 남으면 안 된다 (기존과 같음).
+        """판정 결과를 통째로 바꾼다. 이번 판정에 없는 항목이 남으면 안 된다.
 
         트랜잭션 안에서 부른다.
         """

@@ -226,7 +226,7 @@ async def test_cancel_summary_confirm_returns_to_state_before_confirm(
     assert saved.send_edited_at is None
     assert (await _logs(dispatch.id))[-1] == ("SUMMARY", "AI_SUMMARY_SUCCESS", canceller.id)
     assert len(await _logs(dispatch.id)) == 5
-    # 종합소견 줄은 그대로 둔다 (2026-12-18 결정)
+    # 종합소견 줄은 그대로 둔다
     summaries = await CheckupResultSummary.filter(dispatch_id=dispatch.id).order_by("id")
     assert [item.summary for item in summaries] == ["위염 의심", "위염"]
 
@@ -269,7 +269,7 @@ async def test_cancel_summary_confirm_without_log_returns_registered(
 async def test_cancel_summary_confirm_clears_send_state_and_logs_cancel(
     client: AsyncClient, send_state: SendState
 ) -> None:
-    # 발송 상태가 무엇이든 비운다. 정정 발송 길을 열어 둔다 (2026-12-18 결정)
+    # 발송 상태가 무엇이든 비운다. 정정 발송 길을 열어 둔다
     account = await create_account(account_role=AccountRole.ADMIN)
     checkup_result, dispatch = await _given_result(
         await create_checkup_center(),

@@ -44,7 +44,7 @@ class CheckupResultMemoService:
     async def list_memos(
         self, checkup_result_id: int, query: MemoListQuery, account: CurrentAccount
     ) -> MemoListResponse:
-        """작성 구분의 메모를 최신순으로 준다 (기존과 같음).
+        """작성 구분의 메모를 최신순으로 준다.
 
         관리자는 관리자 메모와 병원 메모를 모두 보고, 병원 담당자는 병원 메모만 본다.
         메모는 수검자 정보가 아니라 담당자끼리 남기는 글이라 열람 기록은 남기지 않는다.
@@ -65,7 +65,7 @@ class CheckupResultMemoService:
         account: CurrentAccount,
         client: ClientInfo,
     ) -> MemoListResponse:
-        """메모를 쓴다. 작성 구분은 계정 역할로 정하고, 그 구분의 첫 페이지를 준다 (기존과 같음).
+        """메모를 쓴다. 작성 구분은 계정 역할로 정하고, 그 구분의 첫 페이지를 준다.
 
         감사 기록을 같은 트랜잭션에 남긴다. 기록이 실패하면 메모도 저장하지 않는다.
 
@@ -174,7 +174,7 @@ def _audit_values(checkup_result_id: int, writer_type: MemoWriterType) -> dict[s
 
 
 def _writer_type(account_role: AccountRole) -> MemoWriterType:
-    """관리자는 ADMIN, 병원 담당자는 HOSPITAL (기존과 같음)."""
+    """관리자는 ADMIN, 병원 담당자는 HOSPITAL."""
     return MemoWriterType.ADMIN if account_role == AccountRole.ADMIN else MemoWriterType.HOSPITAL
 
 

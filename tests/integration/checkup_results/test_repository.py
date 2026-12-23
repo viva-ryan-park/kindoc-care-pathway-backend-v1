@@ -124,7 +124,7 @@ async def test_delete_checkup_result_deletes_evaluations() -> None:
 
 
 async def test_delete_small_checkup_with_evaluation_raises_error() -> None:
-    # 판정 결과가 가리키는 소분류는 지울 수 없다 (기존과 같음)
+    # 판정 결과가 가리키는 소분류는 지울 수 없다
     evaluation = await create_checkup_result_evaluation()
 
     with pytest.raises((IntegrityError, OperationalError)):
@@ -165,7 +165,7 @@ async def test_delete_checkup_result_deletes_evaluation_send_schedules() -> None
 
 
 async def test_delete_small_checkup_with_send_schedule_raises_error() -> None:
-    # 발송 예약이 가리키는 소분류는 지울 수 없다 (기존과 같음)
+    # 발송 예약이 가리키는 소분류는 지울 수 없다
     schedule = await create_checkup_result_evaluation_send_schedule()
 
     with pytest.raises((IntegrityError, OperationalError)):

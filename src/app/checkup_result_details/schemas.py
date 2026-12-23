@@ -49,7 +49,7 @@ class CheckupResultItem(Schema):
 
 
 class CheckupResultGroup(Schema):
-    """대분류·중분류 하나와 그 결과 값들. 저장한 순서다 (기존과 같음)."""
+    """대분류·중분류 하나와 그 결과 값들. 저장한 순서다."""
 
     large_checkup_code: str = Field(description="대분류 코드. 소분류가 지워졌으면 빈 문자열")
     large_checkup_name: str = Field(description="대분류 이름")
@@ -67,7 +67,7 @@ class CheckupResultSummaryItem(Schema):
 
 
 class CheckupResultDetailResponse(Schema):
-    """검진 결과 상세 (기존 상세·차트 두 API 를 합침, 2026-12-17 결정)."""
+    """검진 결과 상세 (상세와 차트 값을 함께 준다)."""
 
     id: int = Field(description="검진 결과 번호")
     resv_type: ReservationType = Field(description="예약 방식")

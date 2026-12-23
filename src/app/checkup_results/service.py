@@ -111,12 +111,12 @@ class CheckupResultService:
     async def save_bulk_checkup_result(
         self, data: WalkInCheckupResultData, account: CurrentAccount, client: ClientInfo
     ) -> CheckupResultSaveResult:
-        """일괄 등록 한 줄을 저장한다. 같은 결과가 있으면 덮어쓴다 (2026-12-17 결정).
+        """일괄 등록 한 줄을 저장한다. 같은 결과가 있으면 덮어쓴다.
 
         검사는 개별 등록과 같고, 같은 결과가 있을 때만 다르다.
         - 소견확정 전이고 발송 상태가 없으면: 결과 값을 모두 바꾸고
           종합소견 상태를 등록완료로 되돌린다. 병원 소견은 지금과 다를 때만 한 줄 더하고,
-          비어 있으면 그대로 둔다 (2026-12-18 결정)
+          비어 있으면 그대로 둔다
         - 소견확정이거나 발송 상태가 있으면: CheckupResultLockedError (409)
         """
         prepared = await self._prepare(data, account)
@@ -149,7 +149,7 @@ class CheckupResultService:
         account: CurrentAccount,
         client: ClientInfo,
     ) -> CheckupResultCreateResponse:
-        """검진 결과를 고친다. 등록할 때 넣은 모든 칸을 바꾼다 (2026-12-17 결정).
+        """검진 결과를 고친다. 등록할 때 넣은 모든 칸을 바꾼다.
 
         결과 값은 모두 바꾸고, 종합소견 상태는 등록완료로 되돌린다.
         저장한 뒤 AI 서버에 큐 재등록을 보내고, 바뀐 종합소견 상태를 돌려준다.
@@ -206,11 +206,11 @@ class CheckupResultService:
                 )
                 await self._log_registered(dispatch.id, account)
                 if prepared.hospital_summary != hospital_summary:
-                    # 지우면 빈 글 한 줄을 쌓는다 (2026-12-18 결정)
+                    # 지우면 빈 글 한 줄을 쌓는다
                     await self._create_hospital_summary(
                         dispatch.id, prepared.hospital_summary or "", account
                     )
-                # 건강정보는 남기지 않는다. 바뀐 칸 이름만 남긴다 (2026-12-17 결정).
+                # 건강정보는 남기지 않는다. 바뀐 칸 이름만 남긴다.
                 await self.audit_service.record(
                     AuditEntry(
                         action=AuditAction.CHECKUP_RESULT_UPDATED,
@@ -311,7 +311,7 @@ class CheckupResultService:
     async def _create(
         self, prepared: _PreparedResult, account: CurrentAccount
     ) -> tuple[int, CheckupResultDispatch]:
-        # 밖(AI 서버)에 보낼 검진 결과 키. 만든 뒤 바꾸지 않는다 (2026-12-18 결정)
+        # 밖(AI 서버)에 보낼 검진 결과 키. 만든 뒤 바꾸지 않는다
         checkup_result = await self.repository.create_checkup_result(
             _result_data(prepared), result_key=str(uuid.uuid4())
         )
@@ -346,7 +346,7 @@ class CheckupResultService:
             await self._create_hospital_summary(dispatch.id, prepared.hospital_summary, account)
 
     async def _log_registered(self, dispatch_id: int, account: CurrentAccount) -> None:
-        # 등록·덮어쓰기·수정은 종합소견 상태를 등록완료로 정한다 (상태 이력, 2026-12-17 결정).
+        # 등록·덮어쓰기·수정은 종합소견 상태를 등록완료로 정한다 (상태 이력).
         await self.repository.create_summary_state_log(
             dispatch_id, SummaryState.REGISTERED, account.id
         )
@@ -354,7 +354,7 @@ class CheckupResultService:
     async def _create_hospital_summary(
         self, dispatch_id: int, summary: str, account: CurrentAccount
     ) -> None:
-        # 소견은 고치지 않고 줄을 더한다. 쓴 계정을 함께 남긴다 (2026-12-18 결정).
+        # 소견은 고치지 않고 줄을 더한다. 쓴 계정을 함께 남긴다.
         await self.repository.create_checkup_result_summary(
             dispatch_id,
             CheckupResultSummaryCreateData(

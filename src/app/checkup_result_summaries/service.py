@@ -32,9 +32,9 @@ class CheckupResultSummaryService:
     async def confirm_summary(
         self, checkup_result_id: int, request: SummaryConfirmRequest, account: CurrentAccount
     ) -> SummaryStateResponse:
-        """종합소견을 확정한다. 지금 종합소견 상태는 보지 않는다 (기존과 같음).
+        """종합소견을 확정한다. 지금 종합소견 상태는 보지 않는다.
 
-        확정 줄의 작성자와 진행 상태의 작성자는 확정한 계정이다 (기존과 같음).
+        확정 줄의 작성자와 진행 상태의 작성자는 확정한 계정이다.
 
         - 없는 결과: CheckupResultNotFoundError (404)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
@@ -56,7 +56,7 @@ class CheckupResultSummaryService:
     async def cancel_summary_confirm(
         self, checkup_result_id: int, account: CurrentAccount
     ) -> SummaryStateResponse:
-        """종합소견 확정을 취소한다. 기존에 없는 새 기능이다 (2026-12-18 결정).
+        """종합소견 확정을 취소한다.
 
         종합소견 상태는 확정 바로 앞 상태로, 그 기록이 없으면 등록완료로 되돌린다.
         추적관찰 보고서 발송 상태가 있으면 무엇이든 비운다. 그래야 고친 뒤 다시 확정·발송한다.

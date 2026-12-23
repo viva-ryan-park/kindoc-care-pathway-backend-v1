@@ -1,7 +1,7 @@
 """메시지허브(LG U+) 클라이언트. msg_hub DB 의 UMS_MSG 에 줄을 넣고 지우며, 발송 결과를 읽는다.
 
-기존 adoc-backend 처럼 DB 에 직접 쓴다 (ums_msg/service.py). 에이전트가 ready 줄을 REQ_DATE 에
-가져가 보낸다. 접속 정보가 없으면(로컬·테스트) 쓰지 않고 건너뛴다 (2026-12-21 결정).
+DB 에 직접 쓴다. 에이전트가 ready 줄을 REQ_DATE 에
+가져가 보낸다. 접속 정보가 없으면(로컬·테스트) 쓰지 않고 건너뛴다.
 """
 
 import json
@@ -20,9 +20,9 @@ from tortoise.exceptions import BaseORMException
 from app.integrations.msghub.exceptions import MsgHubRequestError
 from app.integrations.msghub.models import UmsMsg
 
-# 에이전트가 가져가기 전의 줄 (기존과 같음). 가져가면 request 등으로 바뀐다.
+# 에이전트가 가져가기 전의 줄. 가져가면 request 등으로 바뀐다.
 PENDING_STATUS = "ready"
-# 기존과 같은 일반 발송
+# 일반 발송
 _TRAFFIC_TYPE = "normal"
 # 결과까지 받은 줄. 에이전트가 이 줄을 월별 로그 테이블로 옮긴다 (U+ 에이전트 매뉴얼)
 COMPLETE_STATUS = "complete"
@@ -83,7 +83,7 @@ class MsgHubClient:
         return {str(key) for key in keys}
 
     async def delete_pending(self, client_keys: list[str]) -> int:
-        """ready 인 줄만 지운다. 지운 줄 수. 에이전트가 가져간 줄은 남는다 (기존과 같음)."""
+        """ready 인 줄만 지운다. 지운 줄 수. 에이전트가 가져간 줄은 남는다."""
         if not self.enabled or not client_keys:
             return 0
         try:

@@ -22,7 +22,7 @@ from app.enums.checkup_results import (
 )
 from app.evaluations.schemas import EvaluationListFilter
 
-# 목록 정렬 순서. 기존 숫자 상태(1~7) 순서와 같다.
+# 목록 정렬 순서.
 _STATE_ORDER = tuple(EvaluationState)
 
 
@@ -35,7 +35,7 @@ class EvaluationRepository:
     ) -> Page[CheckupResultDispatch]:
         """유소견 현황 목록 한 페이지. 유소견 상태 순 → 등록(수정)일시 최근 순 → 번호 순.
 
-        정렬은 기존과 같다. 각 줄에 edited_at(등록(수정)일시)을 붙이고
+        각 줄에 edited_at(등록(수정)일시)을 붙이고
         결과·센터·작성자를 함께 가져온다.
         """
         queryset = _filtered_dispatches(list_filter)
@@ -52,7 +52,7 @@ class EvaluationRepository:
         )
 
     async def find_evaluation_groups(self) -> list[str]:
-        """소분류에 붙은 판정 그룹 이름. 소분류 번호 순으로 처음 나온 순서다 (기존과 같음)."""
+        """소분류에 붙은 판정 그룹 이름. 소분류 번호 순으로 처음 나온 순서다."""
         groups = (
             await SmallCheckup.filter(evaluation_group__isnull=False)
             .order_by("id")
@@ -89,13 +89,13 @@ class EvaluationRepository:
         )
 
     async def update_evaluation_level(self, evaluation_id: int, level: EvaluationLevel) -> None:
-        """판정 등급만 고친다. 결과 값·참고치는 고치지 않는다 (기존과 같음)."""
+        """판정 등급만 고친다. 결과 값·참고치는 고치지 않는다."""
         await CheckupResultEvaluation.filter(id=evaluation_id).update(
             level=level, updated_at=datetime.now(UTC)
         )
 
     async def confirm_evaluation(self, dispatch_id: int, account_id: int) -> None:
-        """검토 확정. 확정한 계정이 작성자가 되고 유소견 수정 시각을 채운다 (기존과 같음).
+        """검토 확정. 확정한 계정이 작성자가 되고 유소견 수정 시각을 채운다.
 
         트랜잭션 안에서 부른다. 이력은 change_evaluation_state 처럼 함께 남긴다.
         """
@@ -152,7 +152,7 @@ class EvaluationRepository:
     ) -> list[CheckupResultEvaluation]:
         """진행 상태들의 판정 결과 가운데 AI 가 판정한 것. 소분류와 그 분류를 함께 읽는다.
 
-        판정하지 못한 항목(등급 없음)은 AI 응답에 없었던 것처럼 뺀다 (기존과 같음).
+        판정하지 못한 항목(등급 없음)은 AI 응답에 없었던 것처럼 뺀다.
         """
         if not dispatch_ids:
             return []
@@ -187,7 +187,7 @@ class EvaluationRepository:
     async def reserve_send_schedule(
         self, dispatch_id: int, small_checkup_id: int, send_date: date, account_id: int
     ) -> CheckupResultEvaluationSendSchedule:
-        """예약 중인 줄을 취소하고 새 예약 줄을 만든다 (기존과 같음). 트랜잭션 안에서 부른다.
+        """예약 중인 줄을 취소하고 새 예약 줄을 만든다. 트랜잭션 안에서 부른다.
 
         한 줄이 예약 한 번이고 쌓인 줄이 곧 발송 이력이라, 날짜를 바꿔도 줄을 고치지 않는다.
         """
@@ -201,9 +201,9 @@ class EvaluationRepository:
         )
 
     async def find_notification(self, msg_type: str, send_type: str) -> Notification | None:
-        """알림 메시지 한 행 (기존과 같은 msg_type·send_type). 여럿이면 마지막에 넣은 행.
+        """알림 메시지 한 행. 여럿이면 마지막에 넣은 행.
 
-        기존은 여럿이면 오류로 멈춘다. 템플릿을 바꿔 새 행을 넣으면 그 행을 쓴다 (2026-12-21 결정).
+        템플릿을 바꿔 새 행을 넣으면 그 행을 쓴다.
         """
         return (
             await Notification.filter(msg_type=msg_type, send_type=send_type)
@@ -237,7 +237,7 @@ class EvaluationRepository:
         ).update(status=EvaluationSendStatus.CANCEL, updated_at=datetime.now(UTC))
 
     async def mark_evaluation_edited(self, dispatch_id: int) -> None:
-        """발송일을 바꾼 시각을 유소견 수정 시각에 남긴다. 작성자는 바꾸지 않는다 (기존과 같음)."""
+        """발송일을 바꾼 시각을 유소견 수정 시각에 남긴다. 작성자는 바꾸지 않는다."""
         await CheckupResultDispatch.filter(id=dispatch_id).update(
             evaluation_edited_at=datetime.now(UTC)
         )
@@ -291,7 +291,7 @@ def _filtered_dispatches(list_filter: EvaluationListFilter) -> QuerySet[CheckupR
             | Q(checkup_result__target_birthday__icontains=list_filter.search)
         )
     if list_filter.small_checkup_codes:
-        # 판정이 여러 개라 조인하면 줄이 늘어난다. 하위 쿼리로 건다 (기존과 같음).
+        # 판정이 여러 개라 조인하면 줄이 늘어난다. 하위 쿼리로 건다.
         queryset = queryset.filter(
             id__in=Subquery(
                 CheckupResultEvaluation.filter(
@@ -306,7 +306,7 @@ def _filtered_dispatches(list_filter: EvaluationListFilter) -> QuerySet[CheckupR
 def _in_list_order(
     queryset: QuerySet[CheckupResultDispatch],
 ) -> QuerySet[CheckupResultDispatch]:
-    """유소견 상태 순 → 등록(수정)일시 최근 순 → 번호 순 (기존과 같음). 결과·센터·작성자를 함께."""
+    """유소견 상태 순 → 등록(수정)일시 최근 순 → 번호 순. 결과·센터·작성자를 함께."""
     return (
         queryset.annotate(
             # Tortoise 의 Case 는 글자 값만 받는다. 한 자리 숫자라 글자 순서도 같다.

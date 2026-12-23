@@ -15,12 +15,12 @@ from app.enums.checkup_results import (
 )
 from app.follow_up_reports.schemas import FollowUpReportListFilter
 
-# 목록 정렬 순서. 기존 발송가능 자리를 발송불가 → 발송가능으로 나눴다.
+# 목록 정렬 순서.
 _SEND_STATE_ORDER = tuple(FollowUpSendState)
 
 
 def send_state_condition(send_state: FollowUpSendState) -> Q:
-    """발송 상태 하나에 드는 진행 상태 조건 (2026-12-18 결정)."""
+    """발송 상태 하나에 드는 진행 상태 조건."""
     match send_state:
         case FollowUpSendState.UNAVAILABLE:
             return Q(send_state__isnull=True) & ~Q(summary_state=SummaryState.SUMMARY_CONFIRM)
@@ -37,7 +37,7 @@ class FollowUpReportRepository:
         send_state: FollowUpSendState | None,
         page_query: PageQuery,
     ) -> Page[CheckupResultDispatch]:
-        """추적관찰 목록 한 페이지. 발송 상태 순 → 등록(수정)일시 최근 순 → 번호 순 (기존과 같음).
+        """추적관찰 목록 한 페이지. 발송 상태 순 → 등록(수정)일시 최근 순 → 번호 순.
 
         각 줄에 edited_at(등록(수정)일시)을 붙이고 결과·센터·변경자를 함께 가져온다.
         """
@@ -82,7 +82,7 @@ class FollowUpReportRepository:
     async def find_state_logs(self, dispatch_id: int) -> list[CheckupResultDispatchStateLog]:
         """종합소견·발송 상태 이력. 최신순이다. 바꾼 사람을 함께 읽는다.
 
-        유소견 이력은 넣지 않는다 (기존과 같음: 기존은 유소견 이력이 다른 테이블이었다).
+        유소견 이력은 넣지 않는다.
         """
         return (
             await CheckupResultDispatchStateLog.filter(
@@ -104,7 +104,7 @@ class FollowUpReportRepository:
         )
 
     async def reserve_send(self, dispatch_ids: list[int], send_date: date, account_id: int) -> None:
-        """발송 예약으로 바꾸고 상태 이력을 남긴다. 바꾼 계정이 작성자가 된다 (기존과 같음)."""
+        """발송 예약으로 바꾸고 상태 이력을 남긴다. 바꾼 계정이 작성자가 된다."""
         await CheckupResultDispatch.filter(id__in=dispatch_ids).update(
             send_state=SendState.WAIT,
             send_date=send_date,

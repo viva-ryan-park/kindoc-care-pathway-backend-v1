@@ -101,7 +101,7 @@ async def test_enqueue_puts_body_with_authorization_header() -> None:
 
     [request] = sent
     assert (request.method, str(request.url)) == ("PUT", "https://innerpink.test/queue/enqueue")
-    # Bearer 없이 키 그대로 (기존과 같음)
+    # Bearer 없이 키 그대로
     assert request.headers["Authorization"] == _API_KEY
     body = json.loads(request.content)
     assert body["examinee_id"] == _RESULT_KEY

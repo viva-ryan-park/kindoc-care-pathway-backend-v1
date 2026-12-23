@@ -5,7 +5,7 @@ from pydantic import Field, StringConstraints
 
 from app.core.schemas import RequestSchema, Schema
 
-# 대분류 코드: CA 뒤에 숫자 1~8자리, 0 으로 시작하지 않는다 (2026-12-16 결정).
+# 대분류 코드: CA 뒤에 숫자 1~8자리, 0 으로 시작하지 않는다.
 # 0 으로 시작하면 CA01 과 CA1 이 둘 다 생겨 코드 뒤 숫자 정렬에서 같은 자리가 된다.
 LARGE_CHECKUP_CODE_PATTERN = r"^CA[1-9]\d{0,7}$"
 # 중분류 코드: EX 뒤에 숫자, 규칙은 대분류와 같다.

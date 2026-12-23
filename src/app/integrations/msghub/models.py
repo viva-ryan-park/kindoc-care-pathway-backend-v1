@@ -1,7 +1,7 @@
 """메시지허브(LG U+) 발송 대기 테이블 UMS_MSG. Tortoise 앱 이름은 msghub 다.
 
 우리 테이블이 아니라 마이그레이션을 만들지 않는다 (db/config.py 가 migrations 를 주지 않는다).
-칸은 기존 adoc-backend ums_msg/db/rdb/schema.py 와 같다. 에이전트가 ready 줄을 가져가 보낸다.
+칸은 메시지허브 테이블과 같다. 에이전트가 ready 줄을 가져가 보낸다.
 """
 
 from tortoise import fields
@@ -11,7 +11,7 @@ from tortoise.models import Model
 class UmsMsg(Model):
     client_key = fields.CharField(max_length=40, primary_key=True, source_field="CLIENT_KEY")
     traffic_type = fields.CharField(max_length=10, source_field="TRAFFIC_TYPE")
-    # UTC 로 넣는다 (기존과 같음: "UMS_MSG.req_date 는 UTC 기준")
+    # UTC 로 넣는다 (메시지허브 req_date 는 UTC 기준)
     req_date = fields.DatetimeField(source_field="REQ_DATE")
     msg_status = fields.CharField(max_length=10, source_field="MSG_STATUS")
     msg_biz_key = fields.CharField(max_length=20, null=True, source_field="MSG_BIZ_KEY")

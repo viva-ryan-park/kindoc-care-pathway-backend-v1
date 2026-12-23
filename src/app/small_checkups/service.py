@@ -36,11 +36,11 @@ from app.small_checkups.schemas import (
 _EVALUATION_CHANGEABLE_FIELDS = frozenset({"middle_checkup_id"})
 
 # 판정 방식(detail_graph_type) → 함께 쓰는 기본 그래프 종류(basic_graph_type).
-# 기존 데이터에 있는 네 짝만 받는다 (2026-12-16 결정).
+# 정해진 네 짝만 받는다.
 # 1 min 이상 정상, 2 max 이하 정상, 3 min~max 정상, 5 정성(is_positive 로 판정).
 _GRAPH_TYPE_PAIRS = {1: 3, 2: 4, 3: 2, 5: 0}
 
-# 둘 다 있으면 최소 ≤ 최대여야 하는 칸 짝 (2026-12-16 결정).
+# 둘 다 있으면 최소 ≤ 최대여야 하는 칸 짝.
 _CRITERIA_RANGE_FIELDS = (
     ("male_min", "male_max"),
     ("female_min", "female_max"),

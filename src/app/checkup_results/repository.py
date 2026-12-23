@@ -121,7 +121,7 @@ class CheckupResultRepository:
         return (summary.summary or None) if summary else None
 
     async def get_dispatch_for_update(self, checkup_result_id: int) -> CheckupResultDispatch:
-        """덮어쓰기 전에 진행 상태 한 줄을 잠그고 읽는다 (기존 upsert 와 같음).
+        """덮어쓰기 전에 진행 상태 한 줄을 잠그고 읽는다.
 
         트랜잭션 안에서 부른다.
         """
@@ -170,7 +170,7 @@ class CheckupResultRepository:
     ) -> None:
         """덮어쓸 때 등록한 사람·동의·소견 수정 시각을 바꾸고 종합소견 상태를 등록완료로 되돌린다.
 
-        연락처는 같은 결과를 찾는 기준이라 이미 같고, 예약 방식은 바꾸지 않는다 (기존과 같음).
+        연락처는 같은 결과를 찾는 기준이라 이미 같고, 예약 방식은 바꾸지 않는다.
         """
         await CheckupResultDispatch.filter(id=dispatch_id).update(
             account_id=data.account_id,

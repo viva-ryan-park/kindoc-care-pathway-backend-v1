@@ -288,7 +288,7 @@ async def test_update_checkup_result_changed_hospital_summary_adds_row_with_edit
 async def test_update_checkup_result_cleared_hospital_summary_adds_empty_row(
     client: AsyncClient, cleared: str | None
 ) -> None:
-    # 지우면 빈 글 한 줄을 쌓고 앞의 글은 남긴다 (2026-12-18 결정)
+    # 지우면 빈 글 한 줄을 쌓고 앞의 글은 남긴다
     headers = await _admin_headers(client)
     await create_checkup_center(code="H00007")
     await _given_items()
@@ -328,7 +328,7 @@ async def test_update_checkup_result_without_hospital_summary_field_returns_400(
 async def test_update_checkup_result_ch673_is_saved_as_result_value(
     client: AsyncClient,
 ) -> None:
-    # CH673 은 다른 검사와 같은 결과 값이다. 병원 소견과는 상관없다 (2026-12-18 결정)
+    # CH673 은 다른 검사와 같은 결과 값이다. 병원 소견과는 상관없다
     headers = await _admin_headers(client)
     await create_checkup_center(code="H00007")
     await _given_items()
@@ -380,7 +380,7 @@ async def test_update_checkup_result_ai_summary_returns_to_registered(
 async def test_update_checkup_result_keeps_confirmed_evaluation(
     client: AsyncClient, innerpink: FakeInnerpink, evaluation_state: EvaluationState
 ) -> None:
-    # 유소견 확정 뒤는 AI 요청으로 덮지 않는다 (기존과 같음). 종합소견은 다시 요청한다
+    # 유소견 확정 뒤는 AI 요청으로 덮지 않는다. 종합소견은 다시 요청한다
     headers = await _admin_headers(client)
     await create_checkup_center(code="H00007")
     await _given_items()
@@ -404,7 +404,7 @@ async def test_update_checkup_result_keeps_confirmed_evaluation(
 async def test_update_checkup_result_confirmed_returns_409_and_saves_nothing(
     client: AsyncClient,
 ) -> None:
-    # 소견을 확정했으면 확정을 취소한 뒤 고친다 (2026-12-17 결정, 기존과 다름).
+    # 소견을 확정했으면 확정을 취소한 뒤 고친다.
     headers = await _admin_headers(client)
     await create_checkup_center(code="H00007")
     await _given_items()
@@ -619,7 +619,7 @@ async def test_update_checkup_result_not_in_ai_server_enqueues(
 
     response = await client.put(f"{_URL}/{checkup_result_id}", json=_body(), headers=headers)
 
-    # AI 서버에 없으면 큐 등록으로 다시 보낸다 (기존과 같음)
+    # AI 서버에 없으면 큐 등록으로 다시 보낸다
     assert response.json()["data"]["summaryState"] == "AI_SUMMARY_PROCESSING"
     assert innerpink.paths() == ["/queue/enqueue", "/queue/re-enqueue", "/queue/enqueue"]
     assert innerpink.body(1)["transaction_id"] == innerpink.body(2)["transaction_id"]

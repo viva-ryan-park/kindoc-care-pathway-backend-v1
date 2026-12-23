@@ -16,7 +16,7 @@ class CheckupResultAccessDeniedError(ForbiddenError):
 
 
 class FollowUpSendNotAvailableError(ConflictError):
-    """종합소견 확정 전에는 추적관찰 보고서를 발송 예약하지 않는다 (2026-12-18 결정, 기존과 다름).
+    """종합소견 확정 전에는 추적관찰 보고서를 발송 예약하지 않는다.
 
     details 에 확정 전인 검진 결과 번호를 담는다.
     """
@@ -26,7 +26,7 @@ class FollowUpSendNotAvailableError(ConflictError):
 
 
 class FollowUpSendNotReservedError(ConflictError):
-    """발송예약인 건만 발송 예약 취소한다 (2026-12-18 결정, 기존은 서버가 보지 않음)."""
+    """발송예약인 건만 발송 예약 취소한다."""
 
     code = "FOLLOW_UP_SEND_NOT_RESERVED"
     message = "발송예약인 검진 결과만 발송 예약을 취소할 수 있습니다."

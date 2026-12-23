@@ -43,7 +43,7 @@ from app.integrations.innerpink.preview_tokens import PreviewTokenIssuer, Previe
 from app.lib.masking import mask_birthday, mask_name
 from app.lib.timezones import KST, kst_day_range, to_kst
 
-# 목록 기간을 주지 않았을 때 (기존과 같음)
+# 목록 기간을 주지 않았을 때
 _DEFAULT_LIST_DAYS = 90
 
 
@@ -69,7 +69,7 @@ class FollowUpReportService:
 
         병원 담당자는 접근 범위 안의 운영 센터만 본다. 기간을 주지 않으면 종료일은 오늘(KST),
         시작일은 종료일 90일 전이다. 검색어를 넣은 조회만 열람 기록에 SEARCH 와 검색 조건을 남긴다.
-        검진 타입은 고정하지 않는다 (2026-12-18 결정, 기존은 종합만).
+        검진 타입은 고정하지 않는다.
         """
         end_date = query.end_date or datetime.now(KST).date()
         start_date = query.start_date or end_date - timedelta(days=_DEFAULT_LIST_DAYS)
@@ -111,9 +111,9 @@ class FollowUpReportService:
     async def list_state_logs(
         self, checkup_result_id: int, account: CurrentAccount
     ) -> list[FollowUpStateLogItem]:
-        """추적관찰 보고서 상태 이력. 최신순이고 숨기는 줄은 없다 (2026-12-18 결정).
+        """추적관찰 보고서 상태 이력. 최신순이고 숨기는 줄은 없다.
 
-        병원 담당자가 보면 같은 그룹 병원 담당자가 아닌 변경자는 가린다 (기존은 자기 병원만).
+        병원 담당자가 보면 같은 그룹 병원 담당자가 아닌 변경자는 가린다.
         수검자 개인정보가 없어 열람 기록은 남기지 않는다.
 
         - 없는 결과: CheckupResultNotFoundError (404)
@@ -130,8 +130,8 @@ class FollowUpReportService:
     ) -> SendReservationResponse:
         """추적관찰 보고서를 발송 예약한다. 이미 예약했으면 날짜를 바꾼다.
 
-        종합소견 확정인 건만 받는다. 발송 상태는 보지 않는다 (성공 뒤 다시 예약도 된다,
-        기존과 같음). 하나라도 안 되면 아무것도 예약하지 않는다 (2026-12-18 결정).
+        종합소견 확정인 건만 받는다. 발송 상태는 보지 않는다 (성공 뒤 다시
+        예약도 된다). 하나라도 안 되면 아무것도 예약하지 않는다.
 
         - 없는 결과: CheckupResultNotFoundError (404, details 에 번호)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403, details 에 번호)
@@ -168,7 +168,7 @@ class FollowUpReportService:
     async def cancel_send(
         self, checkup_result_id: int, account: CurrentAccount
     ) -> SendStateResponse:
-        """추적관찰 보고서 발송 예약을 취소한다. 발송예약인 건만 받는다 (2026-12-18 결정).
+        """추적관찰 보고서 발송 예약을 취소한다. 발송예약인 건만 받는다.
 
         - 없는 결과: CheckupResultNotFoundError (404)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
@@ -185,9 +185,9 @@ class FollowUpReportService:
     async def issue_preview_token(
         self, checkup_result_id: int, account: CurrentAccount
     ) -> PreviewTokenResponse:
-        """추적관찰 보고서 미리보기 토큰과 검진 결과 키 (2026-12-18 결정).
+        """추적관찰 보고서 미리보기 토큰과 검진 결과 키.
 
-        토큰은 부른 계정으로 만든다 (기존은 본문 uid 를 받아 다르면 경고만 남김).
+        토큰은 부른 계정으로 만든다.
 
         - 없는 결과: CheckupResultNotFoundError (404)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
@@ -204,7 +204,7 @@ class FollowUpReportService:
     def issue_clinical_evidence_token(
         self, account: CurrentAccount
     ) -> ClinicalEvidenceTokenResponse:
-        """임상근거 보고서 토큰. 검진 결과 없이 부른 계정으로 만든다 (2026-12-21 결정).
+        """임상근거 보고서 토큰. 검진 결과 없이 부른 계정으로 만든다.
 
         내용은 미리보기 토큰과 같다. 관리자·병원 담당자 모두 받는다.
         """
@@ -232,7 +232,7 @@ class FollowUpReportService:
 
 
 def _preview_user_type(account: CurrentAccount) -> PreviewUserType:
-    """미리보기 토큰의 계정 유형. 관리자 ADMIN, 병원 담당자 HOSPITAL (기존과 같은 값)."""
+    """미리보기 토큰의 계정 유형. 관리자 ADMIN, 병원 담당자 HOSPITAL."""
     return "ADMIN" if account.account_role == AccountRole.ADMIN else "HOSPITAL"
 
 
@@ -283,7 +283,7 @@ def _to_state_log_item(
 
 
 def _log_send_state(log: CheckupResultDispatchStateLog) -> FollowUpSendState:
-    """이력 한 줄의 추적관찰 발송 상태. 목록과 같은 값이다 (2026-12-18 결정)."""
+    """이력 한 줄의 추적관찰 발송 상태. 목록과 같은 값이다."""
     if log.state_type == DispatchStateType.SEND:
         return FollowUpSendState(SendState(log.state).value)
     if log.state == SummaryState.SUMMARY_CONFIRM:

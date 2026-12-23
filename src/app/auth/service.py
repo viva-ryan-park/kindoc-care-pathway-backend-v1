@@ -314,7 +314,7 @@ class AuthService:
         )
 
     async def restore(self, refresh_token: str | None, client: ClientInfo) -> TokenRefreshResponse:
-        """새로고침한 화면에 쿠키의 리프레시 토큰으로 새 액세스 토큰을 준다 (2026-12-18 결정).
+        """새로고침한 화면에 쿠키의 리프레시 토큰으로 새 액세스 토큰을 준다.
 
         로그인을 늘리지 않는다. 새 액세스 토큰은 지금 리프레시 토큰과 같은 시각에 끝나고,
         리프레시 토큰은 바꾸지 않는다.

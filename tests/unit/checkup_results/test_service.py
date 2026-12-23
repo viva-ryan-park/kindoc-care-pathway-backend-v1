@@ -1,7 +1,6 @@
 """CheckupResultService 단위 테스트 — repository·센터 service 를 mock 으로 바꿔 규칙만 본다."""
 
 import hashlib
-import importlib
 from contextlib import nullcontext
 from datetime import UTC, date, datetime
 from typing import Any
@@ -349,7 +348,7 @@ async def test_create_checkup_result_ch673_is_saved_as_result_value(
     value_repository: AsyncMock,
     mocker: MockerFixture,
 ) -> None:
-    # CH673 은 다른 검사와 같은 결과 값이다 (2026-12-18 결정)
+    # CH673 은 다른 검사와 같은 결과 값이다
     value_repository.find_small_checkups_by_codes.return_value = [
         _small_checkup(mocker),
         _small_checkup(mocker, id=673, code="CH673", unit=""),
@@ -693,19 +692,3 @@ def test_build_identity_key_same_instant_in_kst_returns_same_key() -> None:
 )
 def test_build_identity_key_one_field_differs_returns_other_key(field: str, value: object) -> None:
     assert build_identity_key(**{**_IDENTITY, field: value}) != _IDENTITY_KEY
-
-
-def test_fill_identity_key_migration_returns_same_key_as_service() -> None:
-    # 마이그레이션은 계산을 옮겨 적어 둔다. 이미 있는 행과 새 행의 값이 같아야 한다.
-    migration = importlib.import_module("migrations.0014_fill_identity_key")
-    row = {
-        "target_name": "홍길동",
-        "target_gender": 1,
-        "target_birthday": date(1980, 1, 2),
-        "target_phone": "01012345678",
-        "center_id": 7,
-        # DB 에서 읽은 시각은 시간대 없는 UTC 다
-        "checkup_date": _CHECKUP_DATE.replace(tzinfo=None),
-    }
-
-    assert migration.build_identity_key(row) == _IDENTITY_KEY

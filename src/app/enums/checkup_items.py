@@ -2,7 +2,7 @@ from enum import StrEnum
 
 
 class SmallCheckupValueType(StrEnum):
-    """소분류 결과값 허용 형식. 결과를 등록할 때 값 형식 검사에 쓴다 (기존과 같음)."""
+    """소분류 결과값 허용 형식. 결과를 등록할 때 값 형식 검사에 쓴다."""
 
     # 형식 검사 없음
     STRING = "STRING"

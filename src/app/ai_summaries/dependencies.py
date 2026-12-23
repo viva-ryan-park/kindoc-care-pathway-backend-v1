@@ -48,13 +48,13 @@ def verify_ai_callback_key(
     api_key: Annotated[str | None, Security(_CALLBACK_KEY_HEADER)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> None:
-    """AI 서버 콜백 키를 확인한다. 없거나 틀리면 401 (2026-12-18 결정).
+    """AI 서버 콜백 키를 확인한다. 없거나 틀리면 401.
 
     콜백 주소에만 단다. 관리자 토큰(Authorization)은 보지 않으므로 콜백을 부를 수 없고,
     이 키로는 다른 API 를 부를 수 없다. 비교는 시각으로 값을 알아낼 수 없게 한다.
     """
     expected = settings.ai_callback_api_key.get_secret_value().encode()
     if api_key is None or not hmac.compare_digest(api_key.encode(), expected):
-        # 키 값은 남기지 않는다. 보낸 곳만 (2026-12-18 결정)
+        # 키 값은 남기지 않는다. 보낸 곳만
         logger.warning("ai_callback_auth_failed", ip_address=get_client_ip())
         raise AiCallbackUnauthorizedError()

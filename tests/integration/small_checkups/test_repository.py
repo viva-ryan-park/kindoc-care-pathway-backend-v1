@@ -115,7 +115,7 @@ async def test_create_small_checkup_saves_input_and_defaults() -> None:
         middle.id,
     )
     assert (saved.is_active, saved.is_result_use, saved.is_evaluation_use) == (False, False, False)
-    # 받지 않는 칸은 모델 기본값 (2026-12-16 결정).
+    # 받지 않는 칸은 모델 기본값.
     assert (saved.detail, saved.precaution, saved.method, saved.sub_title) == ("", "", "", "")
     assert (saved.state, saved.is_normal_use, saved.is_warning_use) == (1, True, True)
     assert (saved.gender, saved.evaluation_group) == (None, None)

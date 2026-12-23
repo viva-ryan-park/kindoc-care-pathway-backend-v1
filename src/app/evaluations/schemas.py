@@ -22,7 +22,7 @@ from app.enums.checkup_results import (
 _TARGET_NAME_MAX_LENGTH = 50
 _CENTER_CODE_MAX_LENGTH = 50
 _SMALL_CHECKUP_CODE_MAX_LENGTH = 10
-# 기존 유소견 현황 목록과 같은 한 페이지 항목 수. 공통 기본값(20)과 다르다.
+# 유소견 현황 목록 한 페이지 항목 수. 공통 기본값(20)과 다르다.
 _LIST_PAGE_SIZE = 50
 
 _CenterCode = Annotated[
@@ -39,7 +39,7 @@ _SmallCheckupCode = Annotated[
 class EvaluationFilterQuery(RequestSchema):
     """유소견 현황 검색 조건 (쿼리 파라미터). 모두 선택. 목록과 내려받기가 같이 쓴다.
 
-    기존 화면이 쓰는 조건만 둔다. 검진 타입은 고정하지 않는다 (2026-12-21 결정, 기존은 종합만).
+    화면이 쓰는 조건만 둔다. 검진 타입은 고정하지 않는다.
     """
 
     date_type: EvaluationListDateType = Field(
@@ -88,7 +88,7 @@ class EvaluationCsv:
 
 
 class EvaluationListEvaluation(Schema):
-    """목록 한 줄의 판정 하나. AI 가 판정하지 못한 항목은 넣지 않는다 (기존과 같음)."""
+    """목록 한 줄의 판정 하나. AI 가 판정하지 못한 항목은 넣지 않는다."""
 
     small_checkup_code: str = Field(description="소분류 코드")
     small_checkup_name: str = Field(description="소분류 이름")
@@ -103,7 +103,7 @@ class EvaluationListEvaluation(Schema):
 
 
 class EvaluationSendCount(Schema):
-    """검사항목별 발송 현황 건수. 항목마다 가장 나중 예약 줄 하나만 센다 (기존과 같음)."""
+    """검사항목별 발송 현황 건수. 항목마다 가장 나중 예약 줄 하나만 센다."""
 
     reserved: int = Field(description="예약")
     success: int = Field(description="발송 성공")
@@ -120,7 +120,7 @@ class EvaluationSendInfo(Schema):
 
 
 class EvaluationListItem(Schema):
-    """유소견 현황 목록의 한 줄. 이름·생년월일 가리기는 화면이 한다 (기존과 같음)."""
+    """유소견 현황 목록의 한 줄. 이름·생년월일 가리기는 화면이 한다."""
 
     id: int = Field(description="검진 결과 번호")
     resv_type: ReservationType = Field(description="예약 방식")
@@ -146,7 +146,7 @@ class EvaluationListItem(Schema):
 
 
 class EvaluationListResponse(Schema):
-    """유소견 현황 목록. 상태별 건수는 유소견 상태 필터를 뺀 같은 조건으로 센다 (기존과 같음)."""
+    """유소견 현황 목록. 상태별 건수는 유소견 상태 필터를 뺀 같은 조건으로 센다."""
 
     items: list[EvaluationListItem] = Field(description="이번 페이지의 항목")
     page_data: PageData = Field(description="페이지 정보. total 은 유소견 상태 필터까지 건 건수")
@@ -154,7 +154,7 @@ class EvaluationListResponse(Schema):
 
 
 class EvaluationItemSendInfo(Schema):
-    """검사항목 하나의 발송 정보. 그 항목의 가장 나중 예약 줄이다 (기존과 같음)."""
+    """검사항목 하나의 발송 정보. 그 항목의 가장 나중 예약 줄이다."""
 
     state: EvaluationSendStatus = Field(description="예약 상태")
     send_date: date = Field(description="발송일 (KST)")
@@ -164,7 +164,7 @@ class EvaluationItemSendInfo(Schema):
 
 
 class EvaluationDetailItem(EvaluationListEvaluation):
-    """유소견 상세의 판정 하나. AI 가 판정하지 못한 항목은 넣지 않는다 (기존과 같음)."""
+    """유소견 상세의 판정 하나. AI 가 판정하지 못한 항목은 넣지 않는다."""
 
     id: int = Field(description="판정 번호. 발송일 지정·취소 주소에 쓴다")
     send_info: EvaluationItemSendInfo | None = Field(
@@ -222,7 +222,7 @@ class EvaluationSendScheduleResponse(Schema):
 
 
 class EvaluationSendScheduleLogItem(Schema):
-    """발송 예약 이력 한 줄. 저장한 줄이 아니라 사건이다 (기존과 같음)."""
+    """발송 예약 이력 한 줄. 저장한 줄이 아니라 사건이다."""
 
     small_checkup_code: str = Field(description="소분류 코드")
     small_checkup_name: str = Field(description="소분류 이름")

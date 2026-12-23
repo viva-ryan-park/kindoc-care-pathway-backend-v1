@@ -34,20 +34,19 @@ from app.checkup_results.service import CheckupResultService
 from app.core.exceptions import RequestError
 from app.enums.checkup_results import CheckupType
 
-# 시트 이름·행 배치는 기존 양식과 같다. 기존 A열 처리결과는 빼고(결과는 응답으로 준다)
-# I열에 병원 소견을 둔다 (2026-12-18 결정).
+# 시트 이름·행 배치. 처리결과 칸은 두지 않고(결과는 응답으로 준다) I열에 병원 소견을 둔다.
 SHEET_TITLE = "검진결과지발송 업로드 양식"
 NAME_ROW = 1
 UNIT_ROW = 2
 CODE_ROW = 3
 FIRST_DATA_ROW = 4
-# 한 파일에 받는 데이터 줄 수와 파일 크기 (2026-12-17 결정)
+# 한 파일에 받는 데이터 줄 수와 파일 크기
 MAX_DATA_ROWS = 1_000
 MAX_FILE_BYTES = 5 * 1024 * 1024
 _XLSX_SUFFIX = ".xlsx"
 # 결과 값은 J(10)열부터
 FIRST_RESULT_COLUMN = 10
-# 3행의 기본 칸 제목. 하나라도 제자리에 없으면 잘못된 양식이다 (2026-12-18 결정).
+# 3행의 기본 칸 제목. 하나라도 제자리에 없으면 잘못된 양식이다.
 _TARGET_HEADERS = (
     "병원코드",
     "수검자명",
@@ -61,7 +60,7 @@ _TARGET_HEADERS = (
 )
 GENDER_LABELS = {"M": 1, "F": 2}
 CONSENT_LABELS = ("Y", "N")
-# 기존은 종합·채용만 받았으나 개별 등록과 같게 6개를 받는다 (2026-12-17 결정)
+# 개별 등록과 같게 검진 타입 6개를 받는다
 CHECKUP_TYPE_LABELS = {
     "종합": CheckupType.TOTAL,
     "국가": CheckupType.NATIONAL,
@@ -93,7 +92,7 @@ _TARGET_NAME_MAX_LENGTH = 50
 _CENTER_CODE_MAX_LENGTH = 50
 _PHONE_LENGTH = 11
 _CONSENTED = "Y"
-# 엑셀이 셀 안 줄바꿈을 저장하는 모양 (기존과 같음)
+# 엑셀이 셀 안 줄바꿈을 저장하는 모양
 _EXCEL_CARRIAGE_RETURN = "_x000D_"
 
 # 줄 실패 사유. 개별 등록과 같은 검사는 그 오류 코드를 그대로 쓴다.
@@ -142,7 +141,7 @@ class CheckupResultUploadService:
     ) -> BulkUploadResult:
         """일괄 등록 파일을 줄마다 저장하고 줄별 결과를 돌려준다.
 
-        한 줄이 실패해도 다음 줄로 넘어간다 (기존과 같음). 줄마다 따로 저장한다.
+        한 줄이 실패해도 다음 줄로 넘어간다. 줄마다 따로 저장한다.
         저장한 줄은 응답한 뒤 AI 서버에 보낸다: 새 결과는 큐 등록, 덮어쓴 결과는 큐 재등록.
 
         - xlsx 가 아니거나 열 수 없음: BulkUploadFileTypeError (400)
@@ -264,7 +263,7 @@ class _RowError(Exception):
 
 
 def _read_sheet(content: bytes) -> tuple[list[str], list[_SheetRow]]:
-    """3행의 검사 코드와 데이터 줄을 읽는다. 서식만 남은 빈 줄은 건너뛴다 (기존과 같음).
+    """3행의 검사 코드와 데이터 줄을 읽는다. 서식만 남은 빈 줄은 건너뛴다.
 
     3행 기본 칸 제목이 제자리에 없으면 BulkUploadTemplateError (details 에 어긋난 열).
     """
@@ -295,7 +294,7 @@ def _read_sheet(content: bytes) -> tuple[list[str], list[_SheetRow]]:
             results = tuple(
                 _ResultCell(code=code, value=cell.value, number_format=cell.number_format)
                 for code, cell in zip(codes, cells[_TARGET_COLUMN_COUNT:], strict=False)
-                # 3행에 코드가 없거나 셀이 비면 건너뛴다 (기존과 같음)
+                # 3행에 코드가 없거나 셀이 비면 건너뛴다
                 if code is not None and cell.value not in (None, "")
             )
             padding = (None,) * (_TARGET_COLUMN_COUNT - len(targets))
@@ -325,7 +324,7 @@ def _code(value: Any) -> str | None:
 
 
 def _walk_in_data(sheet_row: _SheetRow) -> WalkInCheckupResultData:
-    """엑셀 한 줄을 등록 입력으로 바꾼다. 칸 검사 순서는 기존과 같다."""
+    """엑셀 한 줄을 등록 입력으로 바꾼다."""
     targets = sheet_row.targets
     center_code = _text(targets[_CENTER_CODE], _CENTER_CODE_MAX_LENGTH, CENTER_CODE_INVALID)
     target_name = _text(targets[_NAME], _TARGET_NAME_MAX_LENGTH, TARGET_NAME_INVALID)
@@ -372,7 +371,7 @@ def _text(value: Any, max_length: int, reason: str) -> str:
 
 
 def _date(value: Any, reason: str) -> date:
-    """`2024-01-01` 글자나 날짜 셀 (기존과 같음)."""
+    """`2024-01-01` 글자나 날짜 셀."""
     if isinstance(value, datetime):
         return value.date()
     if isinstance(value, str):
@@ -384,7 +383,7 @@ def _date(value: Any, reason: str) -> date:
 
 
 def _phone(value: Any) -> str:
-    """숫자 11자리. 숫자 셀이라 앞의 0이 빠졌으면 붙인다 (기존과 같음)."""
+    """숫자 11자리. 숫자 셀이라 앞의 0이 빠졌으면 붙인다."""
     # bool 은 int 의 하위 타입이라 먼저 거른다
     phone = f"0{value}" if isinstance(value, int) and not isinstance(value, bool) else value
     if not isinstance(phone, str) or not phone.isdigit() or len(phone) != _PHONE_LENGTH:
@@ -405,7 +404,7 @@ def _value(cell: _ResultCell) -> CheckupResultValueData:
 def _cell_text(value: Any, number_format: str) -> str:
     """셀 값을 서식 반올림 없이 글자로 바꾼다. 지수 표기만 소수로 푼다.
 
-    기존 excel_cell_text 와 같다. % 서식은 셀 값(0.5)과 화면 값(50%)이 달라
+    % 서식은 셀 값(0.5)과 화면 값(50%)이 달라
     어느 쪽인지 알 수 없어 받지 않는다. 날짜 셀도 받지 않는다.
     """
     if isinstance(value, str):

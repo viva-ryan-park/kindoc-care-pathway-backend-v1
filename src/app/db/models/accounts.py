@@ -39,7 +39,6 @@ class Account(Model, BaseMixin):
     center_id: int | None
     # 기본값을 두지 않는다. 계정을 만드는 코드가 반드시 값을 넣는다.
     is_active = fields.BooleanField(description="사용 여부. 거짓이면 로그인할 수 없다")
-    # 기존 admin_user_permissions.is_admin_approve 를 계정 칸으로 옮겼다.
     # 병원 담당자는 언제나 거짓이다.
     is_account_manager = fields.BooleanField(
         default=False,

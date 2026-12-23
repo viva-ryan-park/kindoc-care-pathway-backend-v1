@@ -292,7 +292,7 @@ async def test_list_evaluations_state_filter_keeps_counts(client: AsyncClient) -
 
     assert _ids(data) == [confirm.id]
     assert data["pageData"]["total"] == 1
-    # 상태별 건수는 유소견 상태 필터를 빼고 센다 (기존과 같음)
+    # 상태별 건수는 유소견 상태 필터를 빼고 센다
     assert data["evaluationStateCounts"] == {**_ZERO_COUNTS, "AI_SUCCESS": 2, "AI_CONFIRM": 1}
 
 
@@ -374,7 +374,7 @@ async def test_list_evaluations_search_by_name_or_birthday(client: AsyncClient) 
 async def test_list_evaluations_shows_all_checkup_types_and_filters_centers(
     client: AsyncClient,
 ) -> None:
-    # 검진 타입을 종합으로 고정하지 않는다 (2026-12-21 결정, 기존은 종합만)
+    # 검진 타입을 종합으로 고정하지 않는다
     gangnam = await create_checkup_center(code="H00007")
     seocho = await create_checkup_center(code="H00008")
     national = await _given_result(gangnam, checkup_type=CheckupType.NATIONAL)
@@ -445,7 +445,7 @@ async def test_list_evaluations_start_after_end_returns_400(client: AsyncClient)
 async def test_list_evaluations_unknown_value_returns_400(client: AsyncClient) -> None:
     headers = await _admin_headers(client)
 
-    # 기존 화면이 쓰지 않는 조건은 받지 않는다
+    # 화면이 쓰지 않는 조건은 받지 않는다
     unknown_param = await client.get(_URL, headers=headers, params={"checkupType": "TOTAL"})
     send_at = await client.get(_URL, headers=headers, params={"dateType": "SEND_AT"})
     unknown_state = await client.get(_URL, headers=headers, params={"evaluationState": "3"})

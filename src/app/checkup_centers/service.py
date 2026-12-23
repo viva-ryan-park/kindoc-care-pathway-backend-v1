@@ -61,7 +61,7 @@ class CheckupCenterService:
     async def get_center_id_by_code(self, code: str) -> int:
         """병원코드로 센터 번호를 찾는다. 다른 도메인이 코드를 입력받을 때 쓴다.
 
-        기존 가입과 같이 대문자로 바꿔 찾는다. 운영 여부는 보지 않는다.
+        대문자로 바꿔 찾는다. 운영 여부는 보지 않는다.
         - 없는 코드: CenterCodeNotFoundError (404)
         """
         center = await self.repository.get_checkup_center_by_code(code.upper())
@@ -116,7 +116,7 @@ class CheckupCenterService:
         return [center_id] if center.is_operation else []
 
     async def list_accessible_centers(self, account: CurrentAccount) -> list[AccessibleCenterItem]:
-        """계정이 볼 수 있는 센터 (2026-12-17 결정). 범위는 find_accessible_center_ids 와 같다.
+        """계정이 볼 수 있는 센터. 범위는 find_accessible_center_ids 와 같다.
 
         관리자는 운영하지 않는 센터도 받는다. 목록에서 그 센터의 결과도 보기 때문이다.
         운영 여부를 함께 주어 화면이 등록·수정 선택지에서 운영하지 않는 센터를 뺄 수 있게 한다.
@@ -145,7 +145,7 @@ class CheckupCenterService:
     ) -> CheckupCenterResponse:
         """센터를 등록하고 감사 기록을 남긴다.
 
-        기존과 같이 병원카테고리 → 병원대분류 → 병원코드 순서로 본다.
+        병원카테고리 → 병원대분류 → 병원코드 순서로 본다.
 
         - 없는 병원카테고리 이름: HospitalCategoryNotFoundError (404)
         - 이미 있는 병원코드: CenterCodeDuplicatedError (409)
@@ -286,7 +286,7 @@ class CheckupCenterService:
         self, is_group: bool, group_name: str, actor: AuditActor, client: ClientInfo
     ) -> int | None:
         """병원대분류 번호. 없으면 None. 이름으로 찾고 없으면 만들어 감사 기록을 남긴다."""
-        # 기존과 같이 병원대분류가 없으면 이름을 보내도 쓰지 않는다.
+        # 병원대분류가 없으면 이름을 보내도 쓰지 않는다.
         if not is_group:
             return None
         group, is_created = await self.repository.get_or_create_center_group(group_name)
@@ -371,7 +371,7 @@ def _to_response(center: CheckupCenter) -> CheckupCenterResponse:
 
 
 def _group_name(center: CheckupCenter) -> str:
-    # 기존 관리자 API 와 같이 병원대분류가 없으면 빈 문자열.
+    # 병원대분류가 없으면 빈 문자열.
     return center.group.group_name if center.group is not None else ""
 
 

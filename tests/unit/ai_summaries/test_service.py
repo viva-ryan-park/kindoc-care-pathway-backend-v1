@@ -58,7 +58,7 @@ from app.lib.timezones import to_kst
 
 _SECRET = "unit-test-only-ai-user-key-secret-" + "0" * 40  # pragma: allowlist secret
 _RESULT_KEY = "6f1c7f0e-2b7a-4d4e-9a51-0d2b6f3c8e11"
-# 기존 형식 {종류}_{KST 날짜}_{uuid4 hex}
+# 형식 {종류}_{KST 날짜}_{uuid4 hex}
 _TRANSACTION_ID = re.compile(r"^(enq|renq)_\d{8}_[0-9a-f]{32}$")
 
 
@@ -441,7 +441,7 @@ async def test_request_summary_state_changed_while_sending_keeps_state(
     innerpink_client.enqueue.assert_awaited_once()
     repository.update_ai_requested.assert_not_awaited()
     repository.create_summary_state_log.assert_not_awaited()
-    # 유소견은 종합소견과 따로 바꾼다 (기존과 같음)
+    # 유소견은 종합소견과 따로 바꾼다
     repository.update_evaluation_requested.assert_awaited_once()
     repository.create_evaluation_state_log.assert_awaited_once_with(
         20, EvaluationState.AI_PROCESSING, None
@@ -561,7 +561,7 @@ async def test_receive_summary_adds_row_and_sets_success(
 
     response = await service.receive_summary(_RESULT_KEY, kind, " 이상 소견 없음 ")
 
-    # 기존 응답 모양: 6 = AI 소견생성 성공, 저장한 소견을 그대로 돌려준다
+    # AI 서버가 받는 응답 모양: 6 = AI 소견생성 성공, 저장한 소견을 그대로 돌려준다
     assert response == AiSummaryCallbackResponse(
         result_key=_RESULT_KEY, state=6, summary=" 이상 소견 없음 "
     )
@@ -652,7 +652,7 @@ async def test_receive_failure_sets_fail(
         (SummaryState.REGISTERED, None, 1),
         (SummaryState.AI_SUMMARY_SUCCESS, None, 6),
         (SummaryState.SUMMARY_CONFIRM, None, 8),
-        # 기존은 한 칸이라 발송 상태가 있으면 발송 상태가 보였다
+        # 발송 상태가 있으면 발송 상태를 준다
         (SummaryState.SUMMARY_CONFIRM, SendState.WAIT, 2),
         (SummaryState.SUMMARY_CONFIRM, SendState.SUCCESS, 3),
         (SummaryState.SUMMARY_CONFIRM, SendState.FAIL, 4),

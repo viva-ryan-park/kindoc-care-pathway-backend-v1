@@ -179,7 +179,7 @@ async def test_download_evaluations_default_states_and_list_order(client: AsyncC
 
     _, rows = await _download(client, await _admin_headers(client))
 
-    # 상태를 고르지 않으면 분류 성공 이후 4개 상태를 목록 순서로 넣는다 (2026-12-21 결정)
+    # 상태를 고르지 않으면 분류 성공 이후 4개 상태를 목록 순서로 넣는다
     assert [(row["이름"], row["상태"]) for row in rows] == [
         ("분류", "소견분류"),
         ("확정", "소견확정"),

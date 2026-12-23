@@ -18,9 +18,9 @@ class ResultInputCheckupService:
     async def list_result_input_checkups(
         self, query: ResultInputCheckupQuery
     ) -> list[ResultInputCheckupGroup]:
-        """결과 입력 대상이면서 사용 중인 소분류를 중분류로 묶는다 (기존 usage=result 와 같음).
+        """결과 입력 대상이면서 사용 중인 소분류를 중분류로 묶는다.
 
-        사용 중지 소분류는 뺀다 (2026-12-17 결정, 기존과 다름). 소분류가 없는 중분류는 뺀다.
+        사용 중지 소분류는 뺀다. 소분류가 없는 중분류는 뺀다.
         """
         middle_checkups = await self.repository.find_middle_checkups(query.search)
         if not middle_checkups:

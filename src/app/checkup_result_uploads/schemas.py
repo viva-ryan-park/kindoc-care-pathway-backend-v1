@@ -19,7 +19,7 @@ BulkUploadRowStatus = Literal["CREATED", "UPDATED", "FAILED"]
 
 
 class CheckupResultBulkUploadRow(Schema):
-    """엑셀 한 줄의 처리 결과. 개인정보는 넣지 않는다 (2026-12-17 결정)."""
+    """엑셀 한 줄의 처리 결과. 개인정보는 넣지 않는다."""
 
     row: int = Field(description="엑셀 줄 번호")
     status: BulkUploadRowStatus = Field(

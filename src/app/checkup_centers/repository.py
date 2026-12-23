@@ -48,7 +48,7 @@ class CheckupCenterRepository:
         is_operation: bool | None = None,
         group_id: int | None = None,
     ) -> Page[CheckupCenter]:
-        # 기존과 같이 최근에 고친 순서. 같은 시각이면 번호가 큰 순서로 고정한다.
+        # 최근에 고친 순서. 같은 시각이면 번호가 큰 순서로 고정한다.
         queryset = (
             CheckupCenter.all()
             .select_related("hospital_category", "group")

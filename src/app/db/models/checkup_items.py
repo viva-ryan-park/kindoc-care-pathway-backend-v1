@@ -7,7 +7,7 @@ from app.enums.checkup_items import SmallCheckupValueType
 
 
 class LargeCheckup(Model, BaseMixin):
-    """검사 대분류 (기존 large_checkups 와 같은 칸).
+    """검사 대분류.
 
     회원 앱에서만 쓰던 칸(is_filter, sort)은 두지 않는다. 목록은 코드 뒤 숫자 순서다.
     """
@@ -20,7 +20,7 @@ class LargeCheckup(Model, BaseMixin):
 
 
 class MiddleCheckup(Model, BaseMixin):
-    """검사 중분류 (기존 middle_checkups 와 같은 칸).
+    """검사 중분류.
 
     회원 앱에서만 쓰던 칸(아이콘, 예상 비용, is_filter, is_diff_major)은 두지 않는다.
     """
@@ -40,7 +40,7 @@ class MiddleCheckup(Model, BaseMixin):
 
 
 class SmallCheckup(Model, BaseMixin):
-    """검사 소분류 = 검사 항목 (기존 small_checkups 와 같은 칸).
+    """검사 소분류 = 검사 항목.
 
     다른 테이블을 가리키던 reference_info_id, capa_group_id 는 두지 않는다.
     is_evaluation_use 가 참인 항목은 상위 분류 말고는 화면에서 바꿀 수 없다 (해석 기준 포함).
@@ -48,7 +48,7 @@ class SmallCheckup(Model, BaseMixin):
 
     code = fields.CharField(max_length=10, unique=True, description="검사 코드 (CH 뒤에 숫자)")
     name = fields.CharField(max_length=50, description="검사 이름")
-    # 대분류는 중분류에서 알 수 있지만 기존처럼 함께 저장한다. 중분류를 옮기면 같이 바꾼다.
+    # 대분류는 중분류에서 알 수 있지만 함께 저장한다. 중분류를 옮기면 같이 바꾼다.
     large_checkup: fields.ForeignKeyRelation[LargeCheckup] = fields.ForeignKeyField(
         "models.LargeCheckup",
         related_name="small_checkups",
@@ -73,7 +73,7 @@ class SmallCheckup(Model, BaseMixin):
     is_result_use = fields.BooleanField(
         default=True, description="결과 입력 대상. 거짓이면 검진결과 입력에서 뺀다"
     )
-    # 기존에 없는 칸. 참으로 바꾸는 것은 마이그레이션으로만 한다.
+    # 참으로 바꾸는 것은 마이그레이션으로만 한다.
     is_evaluation_use = fields.BooleanField(
         default=False,
         description="유소견 판정에 쓰는 항목. 참이면 상위 분류 말고는 화면에서 바꿀 수 없다",
@@ -99,7 +99,7 @@ class SmallCheckup(Model, BaseMixin):
         max_length=255, default="", null=True, description="배너 안 글자 이미지 링크"
     )
     evaluation_group = fields.CharField(max_length=255, null=True, description="유소견 묶음 이름")
-    # 규칙(.claude/rules/db.md)의 max_length=20 대신 기존 칸 길이 10 을 따른다 (2026-12-16 결정).
+    # 규칙(.claude/rules/db.md)의 max_length=20 대신 기존 칸 길이 10 을 따른다.
     value_type = fields.CharEnumField(
         SmallCheckupValueType,
         max_length=10,
@@ -112,7 +112,7 @@ class SmallCheckup(Model, BaseMixin):
 
 
 class SmallCheckupCriteria(Model, BaseMixin):
-    """검사 해석 기준 (기존 small_checkup_criterias 와 같은 칸).
+    """검사 해석 기준.
 
     기준을 바꿀 때 행을 고치지 않는다. 지금 행의 is_active 를 끄고 새 행을 넣는다.
     그래서 이 테이블이 해석 기준의 이력이다. 소분류마다 is_active 가 참인 행 하나를 쓴다.

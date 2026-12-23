@@ -68,10 +68,10 @@ from app.integrations.msghub.exceptions import MsgHubRequestError
 from app.lib.masking import mask_birthday, mask_name
 from app.lib.timezones import KST, kst_day_range, to_kst
 
-# 목록 기간을 주지 않았을 때 (기존과 같음)
+# 목록 기간을 주지 않았을 때
 _DEFAULT_LIST_DAYS = 90
 
-# 검토 확정할 수 있는 상태. 확정한 뒤 다시 확정해도 된다 (기존과 같음).
+# 검토 확정할 수 있는 상태. 확정한 뒤 다시 확정해도 된다.
 CONFIRMABLE_EVALUATION_STATES = frozenset(
     {
         EvaluationState.AI_SUCCESS,
@@ -81,15 +81,15 @@ CONFIRMABLE_EVALUATION_STATES = frozenset(
     }
 )
 
-# 발송일을 정할 수 있는 상태. 검토 확정 뒤에만 발송 대상이다 (기존과 같음).
+# 발송일을 정할 수 있는 상태. 검토 확정 뒤에만 발송 대상이다.
 SCHEDULABLE_EVALUATION_STATES = frozenset(
     {EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT}
 )
 
-# 유소견 안내 알림톡 템플릿 행 (기존과 같음)
+# 유소견 안내 알림톡 템플릿 행
 ALIMTALK_MSG_TYPE = "EVALUATION_SEND_SCHEDULE"
 ALIMTALK_SEND_TYPE = "KAKAO"
-# 상태를 고르지 않고 내려받을 때 넣는 상태 (2026-12-21 결정)
+# 상태를 고르지 않고 내려받을 때 넣는 상태
 DOWNLOAD_EVALUATION_STATES = (
     EvaluationState.AI_SUCCESS,
     EvaluationState.AI_CONFIRM,
@@ -100,7 +100,7 @@ DOWNLOAD_EVALUATION_STATES = (
 _OTHER_GROUP = "기타"
 # 판정을 한 번에 읽을 진행 상태 수
 _DOWNLOAD_CHUNK_SIZE = 1000
-# CSV 기본 칸 (기존과 같은 이름·순서)
+# CSV 기본 칸
 CSV_BASE_COLUMNS = (
     "예약방식",
     "검진타입",
@@ -113,7 +113,7 @@ CSV_BASE_COLUMNS = (
     "정보제공동의",
     "상태",
 )
-# 기존 CSV 값과 같은 이름. 예약방식은 화면 용어(현장 → 병원)다.
+# CSV 에 넣는 이름. 예약방식은 화면 용어(현장 → 병원)다.
 _RESERVATION_TYPE_LABELS = {
     ReservationType.ADOC: "착한의사",
     ReservationType.WALK_IN: "병원",
@@ -133,7 +133,7 @@ _LEVEL_LABELS = {
     EvaluationLevel.MEDIUM: "경계",
     EvaluationLevel.HIGH: "질환의심",
 }
-# 화면의 유소견 상태 이름 (2026-12-21 결정, 기존 CSV 는 1~5만 있고 이름이 달랐다)
+# 화면의 유소견 상태 이름
 _STATE_LABELS = {
     EvaluationState.REGISTERED: "등록완료",
     EvaluationState.AI_PROCESSING: "소견분류중",
@@ -164,12 +164,12 @@ class EvaluationService:
         self.center_service = center_service
         self.access_log_service = access_log_service
         self.msghub_client = msghub_client
-        # 알림톡 키에 넣는다. 개발과 운영이 같은 msg_hub 를 써서 번호만으로는 겹친다 (기존과 같음)
+        # 알림톡 키에 넣는다. 개발과 운영이 같은 msg_hub 를 써서 번호만으로는 겹친다
         self.environment = environment
-        # 운영은 내일부터 발송일을 고른다. 다른 환경은 오늘도 고른다 (기존과 같음)
+        # 운영은 내일부터 발송일을 고른다. 다른 환경은 오늘도 고른다
         self.allows_same_day_send = allows_same_day_send
         self.adoc_web_url = adoc_web_url
-        # 고른 날 이 시각(KST)에 보낸다 (2026-12-21 결정)
+        # 고른 날 이 시각(KST)에 보낸다
         self.send_time = send_time
 
     async def list_evaluations(
@@ -236,9 +236,9 @@ class EvaluationService:
         """유소견 현황을 CSV 로 만든다. 조건·순서·범위는 목록과 같다.
 
         유소견 상태를 고르지 않으면 분류 성공·검토 확정·발송 중·모두 발송을 넣고,
-        고르면 그 상태만 넣는다 (2026-12-21 결정, 기존은 분류 성공만).
-        칸은 기존과 같다: 기본 칸, 판정 그룹마다 한 칸, 기타. 결과가 없으면 칸 제목만 있다.
-        상태 이름은 화면과 같다 (2026-12-21 결정). 내려받을 때마다 열람 기록에 DOWNLOAD 를 남긴다.
+        고르면 그 상태만 넣는다.
+        칸은 기본 칸, 판정 그룹마다 한 칸, 기타. 결과가 없으면 칸 제목만 있다.
+        상태 이름은 화면과 같다. 내려받을 때마다 열람 기록에 DOWNLOAD 를 남긴다.
         """
         list_filter, start_date, end_date = await self._build_filter(query, account)
         states = (
@@ -301,7 +301,7 @@ class EvaluationService:
         """유소견 상세의 판정과 유소견 상태. 볼 때마다 열람 기록에 VIEW 를 남긴다.
 
         판정은 AI 가 판정한 항목만 넣는다. 항목마다 그 소분류의 가장 나중 예약 줄을 발송 정보로
-        붙인다 (기존과 같음). 판정이 없으면 빈 목록이다.
+        붙인다. 판정이 없으면 빈 목록이다.
 
         - 없음: CheckupResultNotFoundError (404)
         - 다룰 수 없는 센터: CheckupResultAccessDeniedError (403)
@@ -324,11 +324,11 @@ class EvaluationService:
     async def confirm_evaluation(
         self, checkup_result_id: int, request: EvaluationConfirmRequest, account: CurrentAccount
     ) -> EvaluationDetailResponse:
-        """판정 등급을 고치고 검토 확정한다. 한 트랜잭션이다 (기존과 같음).
+        """판정 등급을 고치고 검토 확정한다. 한 트랜잭션이다.
 
         보낸 항목의 등급만 고친다. 확정한 계정이 작성자가 되고 유소견 수정 시각을 채운다.
         확정할 때마다 검토 확정 이력을 남긴다. 그 뒤 발송 예약을 보고 상태를 다시 정해,
-        바뀌면 이력을 한 줄 더 남긴다 (기존과 같음). 응답은 판정 조회와 같은 모양이다.
+        바뀌면 이력을 한 줄 더 남긴다. 응답은 판정 조회와 같은 모양이다.
 
         - 없는 결과: CheckupResultNotFoundError (404)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
@@ -381,15 +381,15 @@ class EvaluationService:
         request: EvaluationSendScheduleRequest,
         account: CurrentAccount,
     ) -> EvaluationSendScheduleResponse:
-        """판정 하나의 발송일을 지정하거나 바꾼다 (기존과 같음).
+        """판정 하나의 발송일을 지정하거나 바꾼다.
 
         예약 중인 줄이 있으면 취소하고 새 줄을 만든다. 성공한 뒤에도 다시 지정할 수 있다.
         그 뒤 유소견 상태를 다시 정해 바뀌면 이력을 남기고, 유소견 수정 시각을 채운다.
         진행 상태를 잠가 한 항목에 예약 중인 줄이 둘 생기지 않게 한다.
 
-        메시지허브에 "고른 날 + 발송 시각"으로 알림톡을 넣는다 (2026-12-21 결정). 새 줄을 먼저 넣고
+        메시지허브에 "고른 날 + 발송 시각"으로 알림톡을 넣는다. 새 줄을 먼저 넣고
         옛 줄을 지운다. 메시지허브는 다른 DB 라 함께 되돌릴 수 없어, 실패하면 넣은 새 줄을 지운다.
-        정보제공동의하지 않은 결과와 접속 정보가 없는 환경은 넣지 않는다 (기존과 같음: 보내지 않음).
+        정보제공동의하지 않은 결과와 접속 정보가 없는 환경은 넣지 않는다.
 
         - 가장 이른 날보다 앞선 날: EvaluationSendDateError (400)
         - 없는 결과: CheckupResultNotFoundError (404)
@@ -439,10 +439,10 @@ class EvaluationService:
     async def cancel_send_schedule(
         self, checkup_result_id: int, evaluation_id: int, account: CurrentAccount
     ) -> EvaluationSendScheduleResponse:
-        """판정 하나의 예약 중인 발송을 취소한다 (기존과 같음).
+        """판정 하나의 예약 중인 발송을 취소한다.
 
         줄은 남아 이력이 된다. 그 뒤 유소견 상태를 다시 정하고 유소견 수정 시각을 채운다.
-        메시지허브의 알림톡이 아직 ready 일 때만 지우고 취소한다 (2026-12-21 결정).
+        메시지허브의 알림톡이 아직 ready 일 때만 지우고 취소한다.
 
         - 없는 결과: CheckupResultNotFoundError (404)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
@@ -478,11 +478,11 @@ class EvaluationService:
         )
 
     def _sends_alimtalk(self, dispatch: CheckupResultDispatch) -> bool:
-        """메시지허브에 넣는 예약인가. 정보제공동의한 결과만 보낸다 (기존과 같음)."""
+        """메시지허브에 넣는 예약인가. 정보제공동의한 결과만 보낸다."""
         return self.msghub_client.enabled and dispatch.is_third_party
 
     def _client_key(self, schedule_id: int) -> str:
-        """알림톡 키. 예약 줄 하나에 하나다 (기존과 같음)."""
+        """알림톡 키. 예약 줄 하나에 하나다."""
         return f"evs-{self.environment}-{schedule_id}"
 
     async def _find_template_code(self, evaluation_id: int) -> str:
@@ -584,11 +584,11 @@ class EvaluationService:
         return True
 
     async def _sync_send_results(self, dispatches: Sequence[CheckupResultDispatch]) -> bool:
-        """발송 시각이 지난 예약 줄의 메시지허브 결과를 읽어 성공·실패로 끝낸다 (2026-12-21 결정).
+        """발송 시각이 지난 예약 줄의 메시지허브 결과를 읽어 성공·실패로 끝낸다.
 
         결과 코드 10000 은 성공, 그 밖은 실패다. 결과가 아직 없으면 예약으로 둔다. 바뀐 결과는
-        유소견 상태를 시스템으로 다시 정하고, 유소견 수정 시각은 채우지 않는다 (기존 발송 작업과
-        같음). 메시지허브를 읽지 못하면 남기고 건너뛴다. 무엇이든 바꿨으면 True.
+        유소견 상태를 시스템으로 다시 정하고, 유소견 수정 시각은 채우지 않는다.
+        메시지허브를 읽지 못하면 남기고 건너뛴다. 무엇이든 바꿨으면 True.
         """
         if not self.msghub_client.enabled:
             return False
@@ -662,7 +662,7 @@ class EvaluationService:
         """유소견 상태 이력. 최신순이고 이력이 없으면 빈 목록이다.
 
         병원 담당자가 보면 다룰 수 있는 센터의 병원 담당자가 아닌 변경자는 가린다
-        (2026-12-21 결정, 추적관찰 상태 이력과 같음. 기존은 같은 센터만).
+        (추적관찰 상태 이력과 같음).
         수검자 개인정보가 없어 열람 기록은 남기지 않는다.
 
         - 없는 결과: CheckupResultNotFoundError (404)
@@ -677,7 +677,7 @@ class EvaluationService:
     ) -> list[EvaluationSendScheduleLogItem]:
         """발송 예약 이력. 예약 줄 하나를 등록 사건과 끝난 사건으로 펼쳐 최신순으로 준다.
 
-        등록한 사람은 등록 사건에만 넣고, 상태 이력과 같은 규칙으로 가린다 (기존과 같음).
+        등록한 사람은 등록 사건에만 넣고, 상태 이력과 같은 규칙으로 가린다.
         수검자 개인정보가 없어 열람 기록은 남기지 않는다.
 
         - 없는 결과: CheckupResultNotFoundError (404)
@@ -692,7 +692,7 @@ class EvaluationService:
                 schedule, _visible_changer(schedule.account, accessible_center_ids)
             )
         ]
-        # 시각이 같으면 먼저 펼친 사건이 앞이다 (기존과 같음)
+        # 시각이 같으면 먼저 펼친 사건이 앞이다
         return sorted(events, key=lambda event: event.occurred_at, reverse=True)
 
     async def _find_accessible_dispatch(
@@ -727,12 +727,11 @@ class EvaluationService:
 def derive_evaluation_state(
     latest: dict[int, CheckupResultEvaluationSendSchedule], judged_small_checkup_ids: set[int]
 ) -> EvaluationState:
-    """발송 예약으로 정하는 확정 이후의 유소견 상태 (2026-12-21 결정).
+    """발송 예약으로 정하는 확정 이후의 유소견 상태.
 
     - 예약한 적이 없으면 검토 확정
     - 판정한 항목 모두의 가장 나중 예약 줄이 성공이면 모두 발송
     - 그 밖(미지정 항목이 하나라도 있음, 예약·실패·취소)은 발송 중
-    기존과 다름: 기존은 예약 줄이 있는 항목만 보고 모두 발송을 정했다.
     """
     if not latest:
         return EvaluationState.AI_CONFIRM
@@ -748,7 +747,7 @@ def derive_evaluation_state(
 def latest_send_schedules(
     schedules: Iterable[CheckupResultEvaluationSendSchedule],
 ) -> dict[int, CheckupResultEvaluationSendSchedule]:
-    """검사항목(소분류)별 가장 나중 예약 줄. 그 줄이 항목의 지금 발송 상태다 (기존과 같음).
+    """검사항목(소분류)별 가장 나중 예약 줄. 그 줄이 항목의 지금 발송 상태다.
 
     먼저 만든 줄부터 받아야 한다. 뒤 줄이 앞 줄을 덮는다.
     """
@@ -758,7 +757,7 @@ def latest_send_schedules(
 def summarize_send_schedules(
     schedules: Iterable[CheckupResultEvaluationSendSchedule], evaluation_count: int
 ) -> EvaluationSendInfo:
-    """한 결과의 발송 현황 (기존과 같음).
+    """한 결과의 발송 현황.
 
     발송예정일은 예약 중인 줄만 본다. 취소·발송된 줄의 날짜는 앞으로 나갈 날이 아니다.
     미지정은 줄이 없는 항목이라 판정 항목 수에서 뺀다.
@@ -830,7 +829,7 @@ def _to_list_evaluation(evaluation: CheckupResultEvaluation) -> EvaluationListEv
 def _to_item_send_info(
     schedule: CheckupResultEvaluationSendSchedule | None,
 ) -> EvaluationItemSendInfo | None:
-    """가장 나중 예약 줄을 발송 정보로. 줄이 없으면 미지정(null)이다 (기존과 같음)."""
+    """가장 나중 예약 줄을 발송 정보로. 줄이 없으면 미지정(null)이다."""
     if schedule is None:
         return None
     return EvaluationItemSendInfo(
@@ -927,11 +926,11 @@ def build_alimtalk_kv(
     evaluation: CheckupResultEvaluation,
     adoc_web_url: str | None,
 ) -> dict[str, str]:
-    """알림톡 치환 값. 키는 템플릿의 #{...} 와 같다 (기존과 같음).
+    """알림톡 치환 값. 키는 템플릿의 #{...} 와 같다.
 
-    링크는 언제나 병원 상세 페이지다 (2026-12-21 결정, 기존은 추가검진 상품이 있으면 그 목록).
-    템플릿이 https:// 를 직접 붙이고 버튼이 & 로 utm 을 이어 붙여서, 스킴을 빼고 끝에 ? 를 둔다
-    (기존과 같음).
+     링크는 언제나 병원 상세 페이지다.
+     템플릿이 https:// 를 직접 붙이고 버튼이 & 로 utm 을 이어 붙여서, 스킴을 빼고 끝에 ? 를 둔다
+    .
     """
     checkup_result = dispatch.checkup_result
     center = checkup_result.center
@@ -947,7 +946,7 @@ def build_alimtalk_kv(
 
 
 def write_evaluation_csv(rows: list[dict[str, str]], columns: list[str]) -> bytes:
-    """칸 제목과 줄을 CSV 로 쓴다. 엑셀이 한글을 읽도록 BOM 이 붙은 UTF-8 이다 (기존과 같음)."""
+    """칸 제목과 줄을 CSV 로 쓴다. 엑셀이 한글을 읽도록 BOM 이 붙은 UTF-8 이다."""
     buffer = io.StringIO(newline="")
     writer = csv.DictWriter(buffer, fieldnames=list(dict.fromkeys(columns)), restval="")
     writer.writeheader()
@@ -960,7 +959,7 @@ def _to_csv_row(
     evaluations: list[CheckupResultEvaluation],
     groups: list[str],
 ) -> dict[str, str]:
-    """CSV 한 줄. 판정은 그룹 칸에, 그룹이 없는 소분류는 기타 칸에 모은다 (기존과 같음)."""
+    """CSV 한 줄. 판정은 그룹 칸에, 그룹이 없는 소분류는 기타 칸에 모은다."""
     checkup_result = dispatch.checkup_result
     texts: dict[str, list[str]] = {group: [] for group in [*groups, _OTHER_GROUP]}
     for evaluation in evaluations:
@@ -983,7 +982,7 @@ def _to_csv_row(
         "성별": _GENDER_LABELS.get(checkup_result.target_gender, "기타"),
         "연락처": dispatch.target_phone,
         "검진완료일": to_kst(checkup_result.checkup_date).date().isoformat(),
-        # 동의한 결과만 등록하므로 늘 O 다 (기존과 같음)
+        # 동의한 결과만 등록하므로 늘 O 다
         "정보제공동의": "O",
         "상태": _STATE_LABELS[EvaluationState(dispatch.evaluation_state)],
         **{group: "\n---\n".join(items) for group, items in texts.items()},

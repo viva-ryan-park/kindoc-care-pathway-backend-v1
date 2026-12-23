@@ -19,7 +19,7 @@ from app.enums.checkup_results import SummaryState
 from app.lib.masking import mask_birthday, mask_name
 from app.lib.timezones import KST, kst_day_range, to_kst
 
-# 목록 기간을 주지 않았을 때 (기존과 같음)
+# 목록 기간을 주지 않았을 때
 _DEFAULT_LIST_DAYS = 90
 
 
@@ -39,9 +39,9 @@ class CheckupResultListService:
     async def list_checkup_results(
         self, query: CheckupResultListQuery, account: CurrentAccount, client: ClientInfo
     ) -> CheckupResultListResponse:
-        """종합소견 목록. 병원 담당자는 접근 범위 안의 운영 센터만 본다 (2026-12-17 결정).
+        """종합소견 목록. 병원 담당자는 접근 범위 안의 운영 센터만 본다.
 
-        기간을 주지 않으면 종료일은 오늘(KST), 시작일은 종료일 90일 전이다 (기존과 같음).
+        기간을 주지 않으면 종료일은 오늘(KST), 시작일은 종료일 90일 전이다.
         검색어를 넣은 조회만 열람 기록에 SEARCH 와 검색 조건(실제로 쓴 기간)을 남긴다.
         """
         end_date = query.end_date or datetime.now(KST).date()

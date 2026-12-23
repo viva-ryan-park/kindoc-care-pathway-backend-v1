@@ -1,7 +1,6 @@
 # 0006. 라우팅은 FastAPI 표준 `APIRouter` 로 한다
 
 - 상태: 채택
-- 날짜: 2026-10-30
 - 관련: ADR 0002(결정 원칙), ADR 0005(예외 계층), `docs/conventions.md` §3, §6
 
 ## 배경

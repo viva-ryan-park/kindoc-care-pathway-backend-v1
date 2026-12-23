@@ -1,6 +1,6 @@
 """AI 서버(이너핑크) 클라이언트. 큐 등록·재등록·종합소견 재생성·유소견 재판정을 보낸다.
 
-주소·메서드·헤더는 기존 adoc-backend 와 같다. 인증은 `Authorization: <키>` (Bearer 없음).
+주소·메서드·헤더는 AI 서버에 맞춘다. 인증은 `Authorization: <키>` (Bearer 없음).
 """
 
 import asyncio
@@ -26,7 +26,7 @@ _PATHS = {
     REGENERATE_EVALUATION: "/finding-classification/regenerate",
 }
 # 받기 전에 끊긴 것이 확실한 응답만 다시 보낸다. 응답 지연은 AI 서버가 이미 받았을 수 있어
-# 다시 보내지 않는다 (같은 요청이 겹쳐 들어가지 않게, 2026-12-18 결정).
+# 다시 보내지 않는다 (같은 요청이 겹쳐 들어가지 않게).
 _RETRY_STATUS_CODES = frozenset({502, 503, 504})
 _RETRY_BACKOFF_SECONDS = 0.5
 
@@ -77,7 +77,7 @@ class InnerpinkClient:
         )
 
     async def regenerate_evaluation(self, examinee_id: str, transaction_id: str) -> None:
-        """유소견 재판정. 200 이고 본문 success 가 참이어야 받은 것이다 (기존과 같음).
+        """유소견 재판정. 200 이고 본문 success 가 참이어야 받은 것이다.
 
         AI 서버에 없으면 InnerpinkNotFoundError, 그 밖은 InnerpinkRequestError.
         """
@@ -159,7 +159,7 @@ def _log(
     *,
     is_failed: bool,
 ) -> None:
-    """요청마다 한 줄. 본문·키·소견은 남기지 않는다 (2026-12-18 결정)."""
+    """요청마다 한 줄. 본문·키·소견은 남기지 않는다."""
     fields = {
         "kind": kind,
         "result_key": examinee_id,

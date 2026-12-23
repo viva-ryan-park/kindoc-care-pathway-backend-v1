@@ -1,4 +1,4 @@
-"""AI 서버(이너핑크)에 종합소견 생성을 요청한다 (2026-12-18 결정).
+"""AI 서버(이너핑크)에 종합소견 생성을 요청한다.
 
 검진 결과를 저장한 트랜잭션이 끝난 뒤에 부른다. DB 를 잠근 채 바깥 서버를 기다리지 않는다.
 보낸 결과(소견생성중·소견생성실패)는 따로 트랜잭션을 열어 상태와 이력을 함께 남긴다.
@@ -54,13 +54,13 @@ from app.integrations.innerpink.exceptions import InnerpinkNotFoundError, Innerp
 from app.integrations.innerpink.schemas import QueueCheckupDetail, QueueRequest
 from app.lib.timezones import to_kst
 
-# 기존 요청 번호 형식 {종류}_{KST 날짜}_{uuid4 hex} 의 종류
+# 요청 번호 형식 {종류}_{KST 날짜}_{uuid4 hex} 의 종류
 _ENQUEUE_PREFIX = "enq"
 _RE_ENQUEUE_PREFIX = "renq"
 _CHANGE_STATE_PREFIX = "chg"
 _REGENERATE_EVALUATION_PREFIX = "rgn"
-# 기존은 검진 문서 종류마다 정해진 이름을 보냈다. 국가·특수는 기존 값이 없어 엑셀 양식 이름을 쓴다
-# (2026-12-18 결정, 이너핑크 확인 필요).
+# 검진 타입마다 AI 서버에 보내는 이름. 국가·특수는 엑셀 양식 이름을 쓴다
+# (이너핑크 확인 필요).
 _CHECKUP_TYPE_NAMES = {
     CheckupType.TOTAL: "일반",
     CheckupType.RECRUIT: "채용",
@@ -69,14 +69,15 @@ _CHECKUP_TYPE_NAMES = {
     CheckupType.NATIONAL: "국가",
     CheckupType.SPECIAL: "특수",
 }
-# 기존 현장 수검자 키의 접두어 (비회원 표시)
+# 현장 수검자 키의 접두어 (비회원 표시)
 _WALK_IN_USER_KEY_PREFIX = "WALKIN#"
-# 콜백은 AI 소견을 요청한 결과에만 반영한다. 다른 상태면 아무것도 바꾸지 않고 성공으로 응답한다
-# (2026-12-18 결정, 기존과 다름: 기존은 상태를 보지 않고 저장). 오류를 주면 AI 서버가 다시 보낸다.
+# 콜백은 AI 소견을 요청한 결과에만 반영한다. 다른 상태면 아무것도 바꾸지 않고 성공으로 응답한다.
+# 오류를 주면 AI 서버가 다시 보낸다.
 _CALLBACK_ACCEPTED_STATES = frozenset(
     {SummaryState.AI_SUMMARY_PROCESSING, SummaryState.AI_SUMMARY_FAIL}
 )
-# 콜백 응답의 진행 상태는 기존 숫자다 (ADR 0022). 기존은 한 칸이라 발송 상태가 있으면 그것이 보였다.
+# 콜백 응답의 진행 상태는 AI 서버가 받는 숫자다 (ADR 0022).
+# 발송 상태가 있으면 발송 상태 숫자를 준다.
 _LEGACY_SEND_STATES = {
     SendState.WAIT: 2,
     SendState.SUCCESS: 3,
@@ -91,7 +92,7 @@ _LEGACY_SUMMARY_STATES = {
     SummaryState.AI_SUMMARY_PROCESSING: 9,
 }
 
-# 유소견 콜백의 판정 등급·상태는 기존 숫자다 (ADR 0022)
+# 유소견 콜백의 판정 등급·상태는 AI 서버와 주고받는 숫자다 (ADR 0022)
 _LEVEL_BY_LEGACY: dict[LegacyEvaluationLevel, EvaluationLevel] = {
     1: EvaluationLevel.LOW,
     2: EvaluationLevel.MEDIUM,
@@ -111,10 +112,10 @@ _LEGACY_EVALUATION_STATES = {
     EvaluationState.SENDING: 6,
     EvaluationState.ALL_SENT: 7,
 }
-# 판정하지 못한 항목의 실패 사유 (기존과 같음). 사유 없이 오면 다시 요청하면 풀릴 수 있다고 본다.
+# 판정하지 못한 항목의 실패 사유. 사유 없이 오면 다시 요청하면 풀릴 수 있다고 본다.
 _FAIL_REASON_AI_UNRESOLVED = "ai_unresolved"
 _KNOWN_FAIL_REASONS = frozenset({_FAIL_REASON_AI_UNRESOLVED, "out_of_range"})
-# fail_reason 칸 길이. 넘으면 잘라 저장한다. 5xx 를 주면 AI 서버가 다시 보낸다 (기존과 같음)
+# fail_reason 칸 길이. 넘으면 잘라 저장한다. 5xx 를 주면 AI 서버가 다시 보낸다
 _FAIL_REASON_MAX_LENGTH = 50
 
 
@@ -136,7 +137,7 @@ class AiSummaryService:
     async def regenerate_summary(
         self, checkup_result_id: int, account: CurrentAccount
     ) -> AiSummaryRegenerateResponse:
-        """종합소견 재생성. AI 서버에 다시 요청하고 소견생성중으로 바꾼다 (2026-12-18 결정).
+        """종합소견 재생성. AI 서버에 다시 요청하고 소견생성중으로 바꾼다.
 
         - 소견생성완료·소견생성실패, 요청한 지 기다리는 시간(10분)이 지난 소견생성중:
           상태 변경(change-state)을 보낸다. AI 서버에 없으면(404) 큐 등록으로 다시 보낸다.
@@ -186,14 +187,13 @@ class AiSummaryService:
     async def regenerate_evaluation(
         self, checkup_result_id: int, account: CurrentAccount
     ) -> AiEvaluationRegenerateResponse:
-        """유소견 재판정. AI 서버에 다시 판정해 달라고 보내고 분류중으로 바꾼다 (2026-12-18 결정).
+        """유소견 재판정. AI 서버에 다시 판정해 달라고 보내고 분류중으로 바꾼다.
 
-        - 새 유소견 요청 번호를 만든다. 이전 요청의 콜백은 버린다 (기존과 같음).
-        - 누른 계정을 유소견 이력의 변경자로, 관리자 수정 시각을 함께 남긴다 (기존과 같음).
+        - 새 유소견 요청 번호를 만든다. 이전 요청의 콜백은 버린다.
+        - 누른 계정을 유소견 이력의 변경자로, 관리자 수정 시각을 함께 남긴다.
         - 없는 결과: AiSummaryResultNotFoundError (404)
         - 다룰 수 없는 센터의 결과: AiSummaryAccessDeniedError (403)
         - 검토 확정·발송 중·모두 발송: AiEvaluationRegenerateNotAllowedError (409)
-          (기존과 다름: 기존은 검토 확정만 막고 발송 중·모두 발송은 발송 예약을 취소하고 다시 판정)
         - AI 서버에 보내지 못함: AiEvaluationRequestFailedError (502). 상태는 그대로다.
         """
         dispatch = await self._find_accessible_dispatch(checkup_result_id, account)
@@ -272,13 +272,13 @@ class AiSummaryService:
                 queue_request.examinee_id, queue_request.transaction_id
             )
         except InnerpinkNotFoundError:
-            # AI 서버에 없는 결과(보내지 못했던 건)는 큐 등록으로 다시 보낸다 (2026-12-18 결정)
+            # AI 서버에 없는 결과(보내지 못했던 건)는 큐 등록으로 다시 보낸다
             await self.innerpink_client.enqueue(queue_request)
 
     async def request_summary(self, request: AiSummaryRequestData) -> SummaryState:
         """검진 결과 하나를 AI 서버에 보내고 바뀐 종합소견 상태를 돌려준다.
 
-        - 등록: 큐 등록. 수정·덮어쓰기: 큐 재등록, AI 서버에 없으면(404) 큐 등록 (기존과 같음)
+        - 등록: 큐 등록. 수정·덮어쓰기: 큐 재등록, AI 서버에 없으면(404) 큐 등록
         - 받으면 소견생성중, 못 보내면 소견생성실패. 등록·수정 자체는 실패로 돌리지 않는다.
         - 보내는 사이에 상태가 등록완료가 아니게 됐으면(다른 수정 등) 상태를 덮지 않는다.
         """
@@ -295,7 +295,7 @@ class AiSummaryService:
         state = SummaryState.AI_SUMMARY_PROCESSING if is_sent else SummaryState.AI_SUMMARY_FAIL
         async with in_transaction(DEFAULT_CONNECTION):
             locked = await self.repository.get_dispatch_for_update(dispatch.id)
-            # 유소견은 같은 요청으로 함께 판정한다. 종합소견 상태와 따로 바꾼다 (기존과 같음)
+            # 유소견은 같은 요청으로 함께 판정한다. 종합소견 상태와 따로 바꾼다
             await self._mark_evaluation_requested(
                 locked, request.checkup_result_id, is_sent, queue_request.transaction_id
             )
@@ -312,7 +312,7 @@ class AiSummaryService:
                 transaction_id=queue_request.transaction_id,
                 requested_at=datetime.now(UTC),
             )
-            # 변경자 없음 = 시스템 (기존과 같음)
+            # 변경자 없음 = 시스템
             await self.repository.create_summary_state_log(dispatch.id, state, None)
         return state
 
@@ -323,9 +323,9 @@ class AiSummaryService:
         is_sent: bool,
         transaction_id: str,
     ) -> None:
-        """받으면 분류중, 못 보내면 분류실패. 유소견 요청 번호를 함께 남긴다 (2026-12-18 결정).
+        """받으면 분류중, 못 보내면 분류실패. 유소견 요청 번호를 함께 남긴다.
 
-        검토 확정·발송 중·모두 발송이면 바꾸지 않는다 (기존과 같음). 변경자 없음 = 시스템.
+        검토 확정·발송 중·모두 발송이면 바꾸지 않는다. 변경자 없음 = 시스템.
         트랜잭션 안에서 잠근 진행 상태로 부른다.
         """
         if dispatch.evaluation_state in CONFIRMED_EVALUATION_STATES:
@@ -342,7 +342,7 @@ class AiSummaryService:
         await self.repository.create_evaluation_state_log(dispatch.id, state, None)
 
     async def request_summaries(self, requests: list[AiSummaryRequestData]) -> None:
-        """일괄 등록 뒤 백그라운드에서 한 건씩 보낸다 (기존과 같음). 실패해도 다음 건으로."""
+        """일괄 등록 뒤 백그라운드에서 한 건씩 보낸다. 실패해도 다음 건으로."""
         for request in requests:
             try:
                 await self.request_summary(request)
@@ -354,12 +354,12 @@ class AiSummaryService:
     async def receive_summary(
         self, result_key: str, kind: SummaryKind, summary: str
     ) -> AiSummaryCallbackResponse:
-        """AI 소견 콜백. 소견 한 줄을 더하고 소견생성완료로 바꾼다 (2026-12-18 결정).
+        """AI 소견 콜백. 소견 한 줄을 더하고 소견생성완료로 바꾼다.
 
-        - 없는 검진 결과 키: AiCallbackResultNotFoundError (404, 기존과 같음)
-        - 처음 소견이 이미 있는데 처음 소견이 또 옴: AiPrimarySummaryExistsError (400, 기존과 같음)
+        - 없는 검진 결과 키: AiCallbackResultNotFoundError (404)
+        - 처음 소견이 이미 있는데 처음 소견이 또 옴: AiPrimarySummaryExistsError (400)
         - 소견생성중·소견생성실패가 아님: 바꾸지 않고 지금 상태를 돌려준다
-        - 소견이 비어 있으면 줄을 더하지 않고 소견생성실패로 본다 (기존과 다름: 기존은 완료)
+        - 소견이 비어 있으면 줄을 더하지 않고 소견생성실패로 본다
         """
         return await self._receive(result_key, kind, summary)
 
@@ -388,17 +388,17 @@ class AiSummaryService:
                 )
                 return _callback_response(result_key, dispatch, None)
             if kind is not None and summary is not None and summary.strip():
-                # 소견은 받은 그대로 둔다 (기존과 같음)
+                # 소견은 받은 그대로 둔다
                 await self.repository.create_ai_summary(dispatch.id, summary, kind)
                 state = SummaryState.AI_SUMMARY_SUCCESS
                 saved_summary = summary
             else:
                 state = SummaryState.AI_SUMMARY_FAIL
             await self.repository.update_summary_state(dispatch.id, state)
-            # 변경자 없음 = 시스템 (기존과 같음)
+            # 변경자 없음 = 시스템
             await self.repository.create_summary_state_log(dispatch.id, state, None)
             dispatch.summary_state = state
-        # 소견 내용은 남기지 않는다. 키·종류·결과만 (2026-12-18 결정)
+        # 소견 내용은 남기지 않는다. 키·종류·결과만
         logger.info(
             "ai_summary_callback_received",
             result_key=result_key,
@@ -410,7 +410,7 @@ class AiSummaryService:
     async def receive_evaluation(
         self, request: AiEvaluationSuccessRequest
     ) -> AiEvaluationCallbackResponse:
-        """AI 유소견 판정 성공 콜백. 판정 결과를 통째로 바꾼다 (기존과 같음).
+        """AI 유소견 판정 성공 콜백. 판정 결과를 통째로 바꾼다.
 
         - 없는 검진 결과: AiCallbackResultNotFoundError (404 4040047)
         - 최신 요청 번호가 아님: 저장하지 않고 지금 상태를 돌려준다
@@ -419,7 +419,7 @@ class AiSummaryService:
         - 판정 항목이 모두 판정 실패(level null)면 분류실패, 아니면 분류 성공. 빈 목록은 성공이다.
         """
         result_key = request.result_key
-        # 같은 소검사 코드가 두 번 오면 마지막 것만 남긴다 (기존과 같음)
+        # 같은 소검사 코드가 두 번 오면 마지막 것만 남긴다
         item_by_code = {item.small_checkup_code: item for item in request.evaluations}
         async with in_transaction(DEFAULT_CONNECTION):
             dispatch = await self._find_evaluation_dispatch(result_key)
@@ -470,7 +470,7 @@ class AiSummaryService:
     async def receive_evaluation_failure(
         self, request: AiEvaluationFailureRequest
     ) -> AiEvaluationCallbackResponse:
-        """AI 유소견 판정 실패 콜백. 분류실패로 바꾼다. 오류 메시지는 저장하지 않는다 (기존과 같음).
+        """AI 유소견 판정 실패 콜백. 분류실패로 바꾼다. 오류 메시지는 저장하지 않는다.
 
         없는 결과·최신이 아닌 요청 번호·확정 뒤는 성공 콜백과 같이 다룬다.
         """
@@ -502,7 +502,7 @@ class AiSummaryService:
 
     async def _change_evaluation_state(self, dispatch_id: int, state: EvaluationState) -> None:
         await self.repository.update_evaluation_state(dispatch_id, state)
-        # 변경자 없음 = 시스템 (기존과 같음)
+        # 변경자 없음 = 시스템
         await self.repository.create_evaluation_state_log(dispatch_id, state, None)
 
     async def _send(self, queue_request: QueueRequest, is_update: bool) -> bool:
@@ -511,7 +511,7 @@ class AiSummaryService:
                 try:
                     await self.innerpink_client.re_enqueue(queue_request)
                 except InnerpinkNotFoundError:
-                    # 이전에 보내지 못해 AI 서버에 없는 건은 큐 등록으로 살린다 (기존과 같음)
+                    # 이전에 보내지 못해 AI 서버에 없는 건은 큐 등록으로 살린다
                     await self.innerpink_client.enqueue(queue_request)
             else:
                 await self.innerpink_client.enqueue(queue_request)
@@ -549,10 +549,9 @@ class AiSummaryService:
     def _walk_in_user_key(
         self, name: str, gender: int | None, birthday: date | None, phone: str
     ) -> str:
-        """기존 현장 수검자 키와 같은 모양. 같은 사람이면 같은 값이다.
+        """현장 수검자 키. 같은 사람이면 같은 값이다.
 
-        기존은 같은 글자를 AES-ECB 로 암호화했다. 다시 푸는 곳이 없어 HMAC-SHA256 으로 만든다
-        (2026-12-18 결정).
+        다시 풀 일이 없어 HMAC-SHA256 으로 만든다.
         """
         text = f"{name}|{gender}|{birthday}|{phone}"
         digest = hmac.new(self.user_key_secret.encode(), text.encode(), hashlib.sha256).hexdigest()
@@ -560,7 +559,7 @@ class AiSummaryService:
 
 
 def new_transaction_id(prefix: str) -> str:
-    """기존 형식 {종류}_{KST 날짜}_{uuid4 hex}. 로그에서 출처를 읽기 위한 것이고 파싱하지 않는다."""
+    """형식 {종류}_{KST 날짜}_{uuid4 hex}. 로그에서 출처를 읽기 위한 것이고 파싱하지 않는다."""
     return f"{prefix}_{to_kst(datetime.now(UTC)):%Y%m%d}_{uuid.uuid4().hex}"
 
 
@@ -592,7 +591,10 @@ def _queue_detail(detail: CheckupResultDetail) -> QueueCheckupDetail:
 def _callback_response(
     result_key: str, dispatch: CheckupResultDispatch, summary: str | None
 ) -> AiSummaryCallbackResponse:
-    """기존 콜백 응답. 진행 상태는 기존 한 칸의 숫자로 바꾼다 (발송 상태가 있으면 발송 상태)."""
+    """AI 서버가 받는 콜백 응답.
+
+    진행 상태는 한 칸의 숫자로 바꾼다 (발송 상태가 있으면 발송 상태).
+    """
     if dispatch.send_state is not None:
         state = _LEGACY_SEND_STATES[dispatch.send_state]
     else:
@@ -601,7 +603,7 @@ def _callback_response(
 
 
 def _is_latest_evaluation(dispatch: CheckupResultDispatch, transaction_id: str | None) -> bool:
-    """마지막으로 보낸 요청의 콜백인지. 어느 쪽 번호든 없으면 확인하지 않는다 (기존과 같음).
+    """마지막으로 보낸 요청의 콜백인지. 어느 쪽 번호든 없으면 확인하지 않는다.
 
     최신이 아니면 저장하지 않고 성공으로 응답한다. 오류를 주면 AI 서버가 다시 보낸다.
     """
@@ -619,7 +621,7 @@ def _is_latest_evaluation(dispatch: CheckupResultDispatch, transaction_id: str |
 
 
 def _fail_reason(item: AiEvaluationCallbackItem, result_key: str) -> str | None:
-    """저장할 실패 사유. 판정이 있으면 없다. 모르는 사유도 거절하지 않고 저장한다 (기존과 같음)."""
+    """저장할 실패 사유. 판정이 있으면 없다. 모르는 사유도 거절하지 않고 저장한다."""
     if item.level is not None:
         return None
     if not item.fail_reason:

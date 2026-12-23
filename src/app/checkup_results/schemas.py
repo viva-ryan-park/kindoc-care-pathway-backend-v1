@@ -35,7 +35,7 @@ _SmallCheckupCode = Annotated[
 
 class CheckupResultDetailItem(RequestSchema):
     small_checkup_code: _SmallCheckupCode = Field(description="소분류 코드 (CH 뒤에 숫자)")
-    # 빈 값은 서비스가 422 로 거절한다 (2026-12-17 결정). 앞뒤 공백은 기존처럼 그대로 둔다.
+    # 빈 값은 서비스가 422 로 거절한다. 앞뒤 공백은 그대로 둔다.
     value: str = Field(description="결과 값. 빈 문자열은 거절한다")
 
 
@@ -58,7 +58,7 @@ class CheckupResultCreateRequest(RequestSchema):
 
 
 class CheckupResultUpdateRequest(CheckupResultCreateRequest):
-    """수정 요청. 병원 소견을 꼭 보낸다 (2026-12-18 결정)."""
+    """수정 요청. 병원 소견을 꼭 보낸다."""
 
     hospital_summary: str | None = Field(
         description="병원 소견. 꼭 보낸다. 지금과 같으면 그대로, 빈 글이나 null 이면 지운다"
@@ -98,7 +98,7 @@ class CheckupResultDispatchCreateData:
     account_id: int
     target_phone: str
     is_third_party: bool
-    # 소견 수정 시각. 등록·덮어쓰기마다 지금 시각 (기존 upsert 와 같음)
+    # 소견 수정 시각. 등록·덮어쓰기마다 지금 시각
     summary_edited_at: datetime
 
 

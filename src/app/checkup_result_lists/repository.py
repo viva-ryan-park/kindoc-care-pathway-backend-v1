@@ -8,7 +8,7 @@ from app.core.pagination import PageQuery, paginate
 from app.db.models import CheckupResultDispatch
 from app.enums.checkup_results import CheckupResultDateType, SummaryState
 
-# 목록 정렬 순서 (기존 화면의 상태 순서와 같음)
+# 목록 정렬 순서
 _SUMMARY_STATE_ORDER = (
     SummaryState.REGISTERED,
     SummaryState.AI_SUMMARY_PROCESSING,
@@ -25,7 +25,7 @@ class CheckupResultListRepository:
         summary_state: SummaryState | None,
         page_query: PageQuery,
     ) -> Page[CheckupResultDispatch]:
-        """종합소견 목록 한 페이지. 상태 순 → 등록(수정)일시 최근 순 → 번호 순 (기존과 같음).
+        """종합소견 목록 한 페이지. 상태 순 → 등록(수정)일시 최근 순 → 번호 순.
 
         각 줄에 edited_at(등록(수정)일시)을 붙이고 결과·센터·작성자를 함께 가져온다.
         """

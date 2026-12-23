@@ -19,7 +19,7 @@ _PHONE_NUMBER_MAX_LENGTH = 100
 _CENTER_CODE_MAX_LENGTH = 50
 # 이름(30자)·병원명(100자) 칸 가운데 긴 쪽에 맞춘다.
 _SEARCH_MAX_LENGTH = 100
-# 기존 계정 목록과 같은 한 페이지 항목 수. 공통 기본값(20)과 다르다.
+# 계정 목록 한 페이지 항목 수. 공통 기본값(20)과 다르다.
 _ACCOUNT_LIST_PAGE_SIZE = 50
 
 
@@ -113,7 +113,7 @@ def _check_role_fields(
 
 
 class AccountCenter(Schema):
-    """계정의 소속 센터. 기존 내 정보(MeDTO.center)와 같은 칸."""
+    """계정의 소속 센터."""
 
     id: int = Field(description="센터 번호")
     name: str = Field(description="병원명")

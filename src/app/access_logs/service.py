@@ -47,7 +47,7 @@ class AccessLogService:
             AccessLogCreateData(
                 entry=entry,
                 actor_type=AuditActorType.ADMIN if is_admin else AuditActorType.USER,
-                # 관리자는 소속 센터가 없다 (2026-12-17 결정).
+                # 관리자는 소속 센터가 없다.
                 center_id=None if is_admin else entry.account.center_id,
                 request_id=get_request_id(),
                 reason=reason,

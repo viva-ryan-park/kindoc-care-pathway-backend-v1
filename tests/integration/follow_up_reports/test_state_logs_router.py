@@ -96,7 +96,7 @@ async def test_list_state_logs_returns_send_states_newest_first(client: AsyncCli
 
 
 async def test_list_state_logs_shows_every_row_after_send_result(client: AsyncClient) -> None:
-    # 발송 결과 뒤의 종합소견 줄도 숨기지 않는다 (2026-12-18 결정, 기존과 다름)
+    # 발송 결과 뒤의 종합소견 줄도 숨기지 않는다
     admin = await create_account(account_role=AccountRole.ADMIN)
     checkup_result, dispatch = await _given_result(await create_checkup_center())
     for state_type, state in [
@@ -120,7 +120,7 @@ async def test_list_state_logs_shows_every_row_after_send_result(client: AsyncCl
 
 
 async def test_list_state_logs_leaves_out_evaluation_logs(client: AsyncClient) -> None:
-    # 유소견 이력은 추적관찰 이력에 넣지 않는다 (기존과 같음: 기존은 다른 테이블)
+    # 유소견 이력은 추적관찰 이력에 넣지 않는다
     admin = await create_account(account_role=AccountRole.ADMIN)
     checkup_result, dispatch = await _given_result(await create_checkup_center())
     summary = await _log(dispatch, DispatchStateType.SUMMARY, SummaryState.AI_SUMMARY_PROCESSING)
@@ -207,7 +207,7 @@ async def test_list_state_logs_missing_result_returns_404(client: AsyncClient) -
 
 
 async def test_list_state_logs_records_no_access_log(client: AsyncClient) -> None:
-    # 수검자 개인정보가 없어 열람 기록을 남기지 않는다 (2026-12-18 결정)
+    # 수검자 개인정보가 없어 열람 기록을 남기지 않는다
     admin = await create_account(account_role=AccountRole.ADMIN)
     checkup_result, _ = await _given_result(await create_checkup_center())
 

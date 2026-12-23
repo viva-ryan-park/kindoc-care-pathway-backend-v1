@@ -6,13 +6,13 @@ from app.enums.checkup_centers import CenterAccessScope
 
 
 class HospitalCategory(Model, BaseMixin):
-    """병원규모 (기존 hospital_categories 와 같은 칸).
+    """병원규모.
 
     추가·수정 기능이 없다. 담당자가 DB 에 직접 넣는다 (docs/guide/center-data-import.md).
     """
 
-    # 기존 칸 이름(node_code)을 그대로 쓴다.
-    legacy_code = fields.IntField(source_field="node_code", description="기존 분류 코드")
+    # DB 칸 이름은 node_code 다.
+    legacy_code = fields.IntField(source_field="node_code", description="분류 코드")
     name = fields.CharField(
         max_length=10, description="병원규모 이름. 센터 등록·수정은 이 이름으로 찾는다"
     )
@@ -26,13 +26,13 @@ class HospitalCategory(Model, BaseMixin):
 
 
 class CenterGroup(Model, BaseMixin):
-    """병원대분류 (기존 center_groups 와 같은 칸).
+    """병원대분류.
 
     센터를 등록·수정할 때 이름으로 찾고 없으면 만든다. 따로 추가·수정·삭제하지 않는다.
     같은 병원대분류의 센터는 병원 담당자가 볼 수 있는 범위가 같다.
     """
 
-    # 기존과 달리 고유 제약을 둔다. 이름으로 찾으므로 같은 이름이 둘이면 어느 것인지 정할 수 없다.
+    # 고유 제약을 둔다. 이름으로 찾으므로 같은 이름이 둘이면 어느 것인지 정할 수 없다.
     group_name = fields.CharField(max_length=100, unique=True, description="병원대분류 이름")
 
     class Meta:
@@ -40,10 +40,7 @@ class CenterGroup(Model, BaseMixin):
 
 
 class CheckupCenter(Model, BaseMixin):
-    """검진센터 (기존 checkup_centers 가운데 병원 등록 '기본정보'에 해당하는 칸).
-
-    칸 이름과 형식은 기존과 같다. 회원 앱에서만 쓰던 칸(소개, 진료시간, 좌표 등)은 두지 않는다.
-    """
+    """검진센터 (병원 등록 기본정보)."""
 
     code = fields.CharField(max_length=50, unique=True, description="병원코드 (H 뒤에 숫자)")
     name_kor = fields.CharField(max_length=100, description="병원명")
@@ -68,7 +65,7 @@ class CheckupCenter(Model, BaseMixin):
     # 꺼지면 병원 담당자의 데이터 범위에서 빠지고, 이 센터로 데이터를 넣을 수 없다.
     # 로그인은 막지 않는다.
     is_operation = fields.BooleanField(default=True, description="운영 여부")
-    # 기존에 없는 칸. 기본값은 가장 좁은 범위다.
+    # 기본값은 가장 좁은 범위다.
     access_scope = fields.CharEnumField(
         CenterAccessScope,
         max_length=20,

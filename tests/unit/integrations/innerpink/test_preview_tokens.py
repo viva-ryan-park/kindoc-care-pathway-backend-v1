@@ -1,4 +1,4 @@
-"""미리보기 토큰. 이너핑크가 받는 것이라 기존과 같은 내용인지 본다."""
+"""미리보기 토큰. 이너핑크가 받는 내용인지 본다."""
 
 from typing import Any
 
@@ -24,7 +24,7 @@ def test_issue_signs_legacy_claims_with_rs256(user_type: PreviewUserType) -> Non
 
     assert jwt.get_unverified_header(token)["alg"] == "RS256"
     claims = _decode(token)
-    # 기존 create_ai_iframe_jwt 와 같은 7개 항목
+    # 이너핑크가 받는 7개 항목
     assert set(claims) == {"iss", "sub", "jti", "iat", "exp", "platform_id", "user_type"}
     assert (claims["iss"], claims["sub"], claims["platform_id"], claims["user_type"]) == (
         "ADMIN",

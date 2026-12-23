@@ -118,7 +118,7 @@ async def cancel_follow_up_send(
     return ok(await service.cancel_send(checkup_result_id, current_account))
 
 
-# 미리보기는 검진 결과 하나에 묶는다 (2026-12-18 결정). 주소는 검진 결과 아래에 둔다.
+# 미리보기는 검진 결과 하나에 묶는다. 주소는 검진 결과 아래에 둔다.
 preview_token_router = APIRouter(prefix="/checkup-results", tags=["추적관찰 보고서"])
 
 
@@ -144,7 +144,7 @@ async def issue_preview_token(
     return ok(await service.issue_preview_token(checkup_result_id, current_account))
 
 
-# 임상근거 보고서는 검진 결과 하나에 묶이지 않는다. 토큰만 준다 (2026-12-21 결정).
+# 임상근거 보고서는 검진 결과 하나에 묶이지 않는다. 토큰만 준다.
 clinical_evidence_router = APIRouter(prefix="/clinical-evidence-reports", tags=["임상근거 보고서"])
 
 

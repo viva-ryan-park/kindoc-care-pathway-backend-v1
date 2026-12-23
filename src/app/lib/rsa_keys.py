@@ -10,7 +10,7 @@ _PEM_BEGIN = "-----BEGIN"
 
 
 def normalize_pem(value: str) -> str:
-    """PEM 을 정리한다. 기존(adoc-backend)과 같은 세 형식을 받는다.
+    """PEM 을 정리한다. 세 형식을 받는다.
 
     - 줄바꿈이 있는 PEM
     - 줄바꿈을 `\\n` 두 글자로 적은 PEM (환경 변수 한 줄)
