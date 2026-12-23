@@ -393,6 +393,31 @@ async def test_upload_bulk_confirmed_or_sent_result_overwrites_and_keeps_send(
     assert [state for state, _ in await _send_logs(dispatch.id)] == ["AVAILABLE"]
 
 
+@pytest.mark.parametrize(("value", "expected"), [(70, (True, True)), (35, (False, False))])
+async def test_upload_bulk_overwrite_changed_value_turns_on_marks(
+    client: AsyncClient, value: int, expected: tuple[bool, bool]
+) -> None:
+    # 발송성공 뒤 다시 예약한 건. 값이 바뀐 덮어쓰기만 예약 후 결과 변경과 정정 발송 필요를 켠다
+    headers = await _admin_headers(client)
+    center = await create_checkup_center(code="H00007")
+    await _given_hdl()
+    checkup_result_id = await _single_create(client, headers, center)
+    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
+    await CheckupResultDispatch.filter(id=dispatch.id).update(send_state=SendState.WAIT)
+    await CheckupResultDispatchStateLog.create(
+        dispatch_id=dispatch.id, state_type=DispatchStateType.SEND, state=SendState.SUCCESS
+    )
+
+    data = await _upload(client, headers, _xlsx(_row("H00007", value)))
+
+    assert data["rows"][0]["status"] == "UPDATED"
+    await dispatch.refresh_from_db()
+    assert (
+        dispatch.is_changed_after_reservation,
+        dispatch.is_correction_send_required,
+    ) == expected
+
+
 async def test_upload_bulk_same_person_twice_in_file_later_row_overwrites(
     client: AsyncClient, innerpink: FakeInnerpink
 ) -> None:

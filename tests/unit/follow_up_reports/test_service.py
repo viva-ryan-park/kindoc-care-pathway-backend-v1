@@ -136,6 +136,8 @@ def _list_dispatch(
         send_state=SendState.WAIT,
         send_date=date(2026, 12, 3),
         send_edited_at=send_edited_at,
+        is_changed_after_reservation=True,
+        is_correction_send_required=False,
         created_at=datetime(2026, 12, 2, tzinfo=UTC),
     )
     return dispatch
@@ -158,6 +160,7 @@ async def test_list_follow_up_reports_builds_filter_from_query_and_scope(
         checkup_type=CheckupType.RECRUIT,
         resv_type=ReservationType.WALK_IN,
         center_codes=["H00007"],
+        is_correction_send_required=True,
     )
 
     await service.list_follow_up_reports(query, _HOSPITAL_USER, _CLIENT)
@@ -174,6 +177,7 @@ async def test_list_follow_up_reports_builds_filter_from_query_and_scope(
         resv_type=ReservationType.WALK_IN,
         center_codes=["H00007"],
         center_ids=[7, 8],
+        is_correction_send_required=True,
     )
     repository.find_dispatches_paged.assert_awaited_once_with(
         expected, FollowUpSendState.AVAILABLE, query
@@ -239,6 +243,8 @@ async def test_list_follow_up_reports_maps_items_and_fills_zero_counts(
         send_state=FollowUpSendState.WAIT,
         edited_at=edited_at,
         send_date=date(2026, 12, 3),
+        is_changed_after_reservation=True,
+        is_correction_send_required=False,
         account_name="김관리",
     )
     assert response.items[1].edited_at == datetime(2026, 12, 2, tzinfo=UTC)
@@ -279,6 +285,7 @@ async def test_list_follow_up_reports_records_search_with_used_period(
                 "checkupType": None,
                 "resvType": None,
                 "centerCodes": ["H00007"],
+                "isCorrectionSendRequired": None,
             },
             ip_address="203.0.113.5",
             user_agent="Chrome/1",

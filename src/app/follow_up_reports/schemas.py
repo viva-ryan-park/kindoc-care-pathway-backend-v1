@@ -53,6 +53,9 @@ class FollowUpReportListQuery(PageQuery):
     center_codes: list[_CenterCode] | None = Field(
         default=None, description="이 병원코드들의 센터만. 병원 담당자는 범위 안에서만 본다"
     )
+    is_correction_send_required: bool | None = Field(
+        default=None, description="true 면 정정 발송 필요인 건만, false 면 아닌 건만"
+    )
 
     @model_validator(mode="after")
     def _check_period(self) -> Self:
@@ -83,6 +86,13 @@ class FollowUpReportListItem(Schema):
         description="등록(수정)일시. 발송 쪽 수정 시각, 없으면 처음 만든 시각"
     )
     send_date: date | None = Field(description="발송(예정)일")
+    is_changed_after_reservation: bool = Field(
+        description="예약 후 결과 변경. 발송예약 중 검사값이 바뀌었다. "
+        "다시 예약하거나 예약을 취소하면 꺼진다"
+    )
+    is_correction_send_required: bool = Field(
+        description="정정 발송 필요. 발송성공한 뒤 검사값이 바뀌었다. 다시 발송성공하면 꺼진다"
+    )
     account_name: str | None = Field(description="최근 변경자 이름. 계정이 지워졌으면 null")
 
 
@@ -109,6 +119,7 @@ class FollowUpReportListFilter:
     checkup_type: CheckupType | None
     resv_type: ReservationType | None
     center_codes: list[str] | None
+    is_correction_send_required: bool | None
     # None 이면 모든 센터 (관리자)
     center_ids: list[int] | None
 

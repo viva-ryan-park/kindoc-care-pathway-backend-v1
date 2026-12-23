@@ -152,6 +152,15 @@ class CheckupResultDispatch(Model, BaseMixin):
     send_edited_at = fields.DatetimeField(
         null=True, description="관리자가 발송을 마지막으로 바꾼 시각"
     )
+    # 발송예약 중 검사값이 바뀌면 켜고, 다시 예약하거나 예약을 취소하면 끈다.
+    is_changed_after_reservation = fields.BooleanField(
+        default=False, description="예약 후 결과 변경. 발송예약 중 검사값이 바뀜"
+    )
+    # 한 번이라도 발송성공한 건의 검사값이 바뀌면 켠다. 지금 발송 상태는 보지 않는다.
+    # 끄는 처리는 아직 없다. 발송 결과를 받아 발송성공으로 바꾸는 코드를 만들 때 거기서 끈다.
+    is_correction_send_required = fields.BooleanField(
+        default=False, description="정정 발송 필요. 발송성공한 뒤 검사값이 바뀜"
+    )
     evaluation_state = fields.CharEnumField(
         EvaluationState,
         max_length=20,

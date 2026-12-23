@@ -127,6 +127,29 @@ async def test_reserve_send_any_send_state_reserves_again(
     assert (saved.send_state, saved.send_date) == (SendState.WAIT, _tomorrow())
 
 
+async def test_reserve_send_turns_off_changed_mark_and_keeps_correction_mark(
+    client: AsyncClient,
+) -> None:
+    # 지금 결과로 다시 예약했다. 정정 발송은 다시 발송성공할 때까지 필요하다
+    headers = await _headers(client, await create_account(account_role=AccountRole.ADMIN))
+    checkup_result, dispatch = await _given_result(
+        await create_checkup_center(), send_state=SendState.WAIT
+    )
+    await CheckupResultDispatch.filter(id=dispatch.id).update(
+        is_changed_after_reservation=True, is_correction_send_required=True
+    )
+
+    response = await _reserve(
+        client,
+        headers,
+        {"checkupResultIds": [checkup_result.id], "sendDate": _tomorrow().isoformat()},
+    )
+
+    assert response.status_code == 200, response.text
+    saved = await CheckupResultDispatch.get(id=dispatch.id)
+    assert (saved.is_changed_after_reservation, saved.is_correction_send_required) == (False, True)
+
+
 @pytest.mark.parametrize("summary_state", list(SummaryState))
 async def test_reserve_send_any_summary_state_reserves(
     client: AsyncClient, summary_state: SummaryState

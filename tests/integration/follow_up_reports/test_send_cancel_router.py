@@ -86,6 +86,23 @@ async def test_cancel_send_sets_cancel_clears_date_and_logs(client: AsyncClient)
     ]
 
 
+async def test_cancel_send_turns_off_changed_mark_and_keeps_correction_mark(
+    client: AsyncClient,
+) -> None:
+    # 예약은 없어졌지만 수검자는 고치기 전 결과를 받은 채다
+    headers = await _headers(client, await create_account(account_role=AccountRole.ADMIN))
+    checkup_result, dispatch = await _given_result(await create_checkup_center())
+    await CheckupResultDispatch.filter(id=dispatch.id).update(
+        is_changed_after_reservation=True, is_correction_send_required=True
+    )
+
+    response = await _cancel(client, headers, checkup_result.id)
+
+    assert response.status_code == 200, response.text
+    saved = await CheckupResultDispatch.get(id=dispatch.id)
+    assert (saved.is_changed_after_reservation, saved.is_correction_send_required) == (False, True)
+
+
 @pytest.mark.parametrize("send_state", [None, SendState.SUCCESS, SendState.FAIL, SendState.CANCEL])
 async def test_cancel_send_not_reserved_returns_409(
     client: AsyncClient, send_state: SendState | None

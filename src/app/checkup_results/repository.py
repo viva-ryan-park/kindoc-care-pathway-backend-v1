@@ -18,6 +18,7 @@ from app.enums.checkup_results import (
     DispatchStateType,
     FollowUpSendState,
     ReservationType,
+    SendState,
     SummaryKind,
     SummaryState,
 )
@@ -193,6 +194,22 @@ class CheckupResultRepository:
             summary_state=SummaryState.REGISTERED,
             summary_edited_at=data.summary_edited_at,
         )
+
+    async def has_been_sent(self, dispatch_id: int) -> bool:
+        """추적관찰 보고서를 한 번이라도 발송성공했는지. 지금 발송 상태가 아니라 이력으로 본다."""
+        return await CheckupResultDispatchStateLog.exists(
+            dispatch_id=dispatch_id,
+            state_type=DispatchStateType.SEND,
+            state=SendState.SUCCESS,
+        )
+
+    async def mark_changed_after_reservation(self, dispatch_id: int) -> None:
+        """예약 후 결과 변경을 켠다. 끄는 일은 발송 예약과 예약 취소가 한다."""
+        await CheckupResultDispatch.filter(id=dispatch_id).update(is_changed_after_reservation=True)
+
+    async def mark_correction_send_required(self, dispatch_id: int) -> None:
+        """정정 발송 필요를 켠다."""
+        await CheckupResultDispatch.filter(id=dispatch_id).update(is_correction_send_required=True)
 
     async def create_summary_state_log(
         self, dispatch_id: int, state: SummaryState, account_id: int

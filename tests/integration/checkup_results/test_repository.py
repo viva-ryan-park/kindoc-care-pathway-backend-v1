@@ -30,6 +30,7 @@ from app.enums.checkup_results import (
     EvaluationState,
     FollowUpSendState,
     ReservationType,
+    SendState,
     SummaryKind,
     SummaryState,
 )
@@ -372,6 +373,39 @@ async def test_create_summary_state_log_saves_summary_type_state_and_account() -
     assert log.state == SummaryState.REGISTERED
     assert log.account_id == account.id
     assert log.send_date is None
+
+
+async def test_has_been_sent_looks_only_at_own_send_success_log() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    other = await create_checkup_result_dispatch()
+    repository = CheckupResultRepository()
+    for dispatch_id, state in [(dispatch.id, SendState.FAIL), (other.id, SendState.SUCCESS)]:
+        await CheckupResultDispatchStateLog.create(
+            dispatch_id=dispatch_id, state_type=DispatchStateType.SEND, state=state
+        )
+
+    assert await repository.has_been_sent(dispatch.id) is False
+    assert await repository.has_been_sent(other.id) is True
+
+
+async def test_mark_value_changed_updates_own_dispatch_only() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    other = await create_checkup_result_dispatch()
+    repository = CheckupResultRepository()
+
+    await repository.mark_changed_after_reservation(dispatch.id)
+    await repository.mark_correction_send_required(dispatch.id)
+
+    await dispatch.refresh_from_db()
+    await other.refresh_from_db()
+    assert (dispatch.is_changed_after_reservation, dispatch.is_correction_send_required) == (
+        True,
+        True,
+    )
+    assert (other.is_changed_after_reservation, other.is_correction_send_required) == (
+        False,
+        False,
+    )
 
 
 async def test_create_send_available_log_saves_send_type_state_and_account() -> None:

@@ -45,7 +45,7 @@ from app.db.models import CheckupResult, CheckupResultDispatch, SmallCheckup, Sm
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.enums.checkup_items import SmallCheckupValueType
-from app.enums.checkup_results import CheckupType, SummaryKind, SummaryState
+from app.enums.checkup_results import CheckupType, SendState, SummaryKind, SummaryState
 from app.lib.timezones import KST
 
 _ADMIN = CurrentAccount(
@@ -494,7 +494,12 @@ def _bulk_data(**fields: Any) -> WalkInCheckupResultData:
 
 def _given_existing(repository: AsyncMock, mocker: MockerFixture) -> None:
     repository.find_duplicate_checkup_result_id.return_value = 10
-    repository.get_dispatch_for_update.return_value = mocker.Mock(spec=CheckupResultDispatch, id=20)
+    repository.get_dispatch_for_update.return_value = mocker.Mock(
+        spec=CheckupResultDispatch, id=20, send_state=SendState.WAIT
+    )
+    # 등록하려는 값(55)과 다르고, 발송성공한 적이 있다
+    repository.find_detail_values.return_value = [(131, "35")]
+    repository.has_been_sent.return_value = True
 
 
 def _bulk_audit(action: AuditAction) -> AuditEntry:
@@ -607,6 +612,8 @@ async def test_save_bulk_checkup_result_existing_overwrites_and_resets_state(
             summary="이상 소견 없음", status=SummaryKind.HUMAN_PRIMARY, account_id=_HOSPITAL_USER.id
         ),
     )
+    repository.mark_changed_after_reservation.assert_awaited_once_with(20)
+    repository.mark_correction_send_required.assert_awaited_once_with(20)
     audit_service.record.assert_awaited_once_with(_bulk_audit(AuditAction.CHECKUP_RESULT_UPDATED))
 
 

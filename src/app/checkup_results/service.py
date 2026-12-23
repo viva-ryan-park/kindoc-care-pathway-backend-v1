@@ -38,7 +38,7 @@ from app.checkup_results.schemas import (
 from app.db.config import DEFAULT_CONNECTION
 from app.db.models import CheckupResult, CheckupResultDispatch
 from app.enums.audit_logs import AuditAction, AuditTargetType
-from app.enums.checkup_results import ReservationType, SummaryKind, SummaryState
+from app.enums.checkup_results import ReservationType, SendState, SummaryKind, SummaryState
 from app.lib.timezones import KST
 
 # 감사 기록에 남기는 등록 방법
@@ -112,7 +112,8 @@ class CheckupResultService:
 
         검사는 개별 등록과 같고, 같은 결과가 있을 때만 다르다.
         결과 값을 모두 바꾸고 종합소견 상태를 등록완료로 되돌린다. 발송 상태와 관계없이 덮어쓰고,
-        발송 상태와 발송일은 그대로 둔다. 병원 소견은 지금과 다를 때만 한 줄 더하고,
+        발송 상태와 발송일은 그대로 둔다. 검사값이 바뀌면 예약 후 결과 변경, 정정 발송 필요를
+        켠다. 병원 소견은 지금과 다를 때만 한 줄 더하고,
         비어 있으면 그대로 둔다.
         """
         prepared = await self._prepare(data, account)
@@ -149,6 +150,7 @@ class CheckupResultService:
 
         결과 값은 모두 바꾸고, 종합소견 상태는 등록완료로 되돌린다.
         발송 상태와 관계없이 고치고, 발송 상태와 발송일은 그대로 둔다.
+        검사값이 바뀌면 예약 후 결과 변경, 정정 발송 필요를 켠다.
         저장한 뒤 AI 서버에 큐 재등록을 보내고, 바뀐 종합소견 상태를 돌려준다.
         병원 소견이 지금과 다르면 한 줄 더한다(지우면 빈 글).
         검사는 등록과 같고, 그 앞에 아래를 본다.
@@ -180,7 +182,10 @@ class CheckupResultService:
                 if duplicate_id is not None:
                     raise CheckupResultDuplicatedError(details=[{"checkupResultId": duplicate_id}])
                 hospital_summary = await self.repository.find_latest_hospital_summary(dispatch.id)
-                changed_fields = await self._changed_fields(checkup_result, dispatch, prepared)
+                is_value_changed = await self._is_value_changed(checkup_result_id, prepared)
+                changed_fields = _changed_fields(checkup_result, dispatch, prepared)
+                if is_value_changed:
+                    changed_fields.append("details")
                 if prepared.hospital_summary != hospital_summary:
                     changed_fields.append("hospital_summary")
                 await self.repository.update_checkup_result(
@@ -193,6 +198,8 @@ class CheckupResultService:
                 await self.repository.update_walk_in_dispatch(
                     dispatch.id, _dispatch_data(prepared, account)
                 )
+                if is_value_changed:
+                    await self._mark_value_changed(dispatch)
                 await self._log_registered(dispatch.id, account)
                 if prepared.hospital_summary != hospital_summary:
                     # 지우면 빈 글 한 줄을 쌓는다
@@ -225,30 +232,26 @@ class CheckupResultService:
         )
         return CheckupResultCreateResponse(id=checkup_result_id, summary_state=summary_state)
 
-    async def _changed_fields(
-        self,
-        checkup_result: CheckupResult,
-        dispatch: CheckupResultDispatch,
-        prepared: _PreparedResult,
-    ) -> list[str]:
-        """감사 기록에 남길 바뀐 칸 이름. 결과 값은 바뀌었는지만 본다."""
-        data = prepared.data
-        before_after = {
-            "target_name": (checkup_result.target_name, data.target_name),
-            "target_gender": (checkup_result.target_gender, data.target_gender),
-            "target_birthday": (checkup_result.target_birthday, data.target_birthday),
-            "target_phone": (dispatch.target_phone, data.target_phone),
-            "is_third_party": (dispatch.is_third_party, data.is_third_party),
-            "center_id": (checkup_result.center_id, prepared.center_id),
-            "checkup_type": (checkup_result.checkup_type, data.checkup_type),
-            "checkup_date": (checkup_result.checkup_date, prepared.checkup_date),
-        }
-        changed = [name for name, (before, after) in before_after.items() if before != after]
-        saved_values = await self.repository.find_detail_values(checkup_result.id)
+    async def _is_value_changed(self, checkup_result_id: int, prepared: _PreparedResult) -> bool:
+        """저장된 결과 값과 하나라도 다른지. 항목이 늘거나 준 것도 바뀐 것이다.
+
+        저장된 값을 지우기 전에 부른다.
+        """
+        saved_values = await self.repository.find_detail_values(checkup_result_id)
         new_values = [(detail.small_checkup_id, detail.value) for detail in prepared.details]
-        if sorted(saved_values, key=str) != sorted(new_values, key=str):
-            changed.append("details")
-        return changed
+        return sorted(saved_values, key=str) != sorted(new_values, key=str)
+
+    async def _mark_value_changed(self, dispatch: CheckupResultDispatch) -> None:
+        """검사값이 바뀐 것을 발송 담당자가 알게 표시한다 (위험통제).
+
+        예약할 때 확인한 결과와 다른 결과가 나가거나, 수검자가 고치기 전 결과를 받은 채로
+        남는 것을 막는다. 두 표시는 따로 켜지고 함께 켜질 수 있다.
+        진행 상태를 잠근 트랜잭션 안에서 부른다.
+        """
+        if dispatch.send_state == SendState.WAIT:
+            await self.repository.mark_changed_after_reservation(dispatch.id)
+        if await self.repository.has_been_sent(dispatch.id):
+            await self.repository.mark_correction_send_required(dispatch.id)
 
     async def _prepare(
         self, data: WalkInCheckupResultData, account: CurrentAccount
@@ -319,10 +322,13 @@ class CheckupResultService:
         self, checkup_result_id: int, prepared: _PreparedResult, account: CurrentAccount
     ) -> None:
         dispatch = await self.repository.get_dispatch_for_update(checkup_result_id)
+        is_value_changed = await self._is_value_changed(checkup_result_id, prepared)
         await self.repository.update_checkup_type(checkup_result_id, prepared.data.checkup_type)
         await self.repository.delete_checkup_result_details(checkup_result_id)
         await self.repository.create_checkup_result_details(checkup_result_id, prepared.details)
         await self.repository.reset_walk_in_dispatch(dispatch.id, _dispatch_data(prepared, account))
+        if is_value_changed:
+            await self._mark_value_changed(dispatch)
         await self._log_registered(dispatch.id, account)
         if (
             prepared.hospital_summary
@@ -473,3 +479,21 @@ def _dispatch_data(
         is_third_party=prepared.data.is_third_party,
         summary_edited_at=datetime.now(UTC),
     )
+
+
+def _changed_fields(
+    checkup_result: CheckupResult, dispatch: CheckupResultDispatch, prepared: _PreparedResult
+) -> list[str]:
+    """감사 기록에 남길 바뀐 칸 이름. 결과 값과 병원 소견은 부른 쪽이 더한다."""
+    data = prepared.data
+    before_after = {
+        "target_name": (checkup_result.target_name, data.target_name),
+        "target_gender": (checkup_result.target_gender, data.target_gender),
+        "target_birthday": (checkup_result.target_birthday, data.target_birthday),
+        "target_phone": (dispatch.target_phone, data.target_phone),
+        "is_third_party": (dispatch.is_third_party, data.is_third_party),
+        "center_id": (checkup_result.center_id, prepared.center_id),
+        "checkup_type": (checkup_result.checkup_type, data.checkup_type),
+        "checkup_date": (checkup_result.checkup_date, prepared.checkup_date),
+    }
+    return [name for name, (before, after) in before_after.items() if before != after]

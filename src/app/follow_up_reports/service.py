@@ -77,6 +77,7 @@ class FollowUpReportService:
             checkup_type=query.checkup_type,
             resv_type=query.resv_type,
             center_codes=query.center_codes,
+            is_correction_send_required=query.is_correction_send_required,
             center_ids=await self.center_service.find_accessible_center_ids(account),
         )
         page = await self.repository.find_dispatches_paged(list_filter, query.send_state, query)
@@ -249,6 +250,8 @@ def _to_list_item(
         # 저장소가 거르고 정렬한 값과 같다 (발송 쪽 수정 시각, 없으면 처음 만든 시각)
         edited_at=dispatch.send_edited_at or dispatch.created_at,
         send_date=dispatch.send_date,
+        is_changed_after_reservation=dispatch.is_changed_after_reservation,
+        is_correction_send_required=dispatch.is_correction_send_required,
         account_name=None if dispatch.account is None else dispatch.account.name,
     )
 

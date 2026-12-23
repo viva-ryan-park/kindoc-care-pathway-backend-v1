@@ -116,6 +116,8 @@ async def test_list_follow_up_reports_returns_items_page_and_counts(client: Asyn
                 "sendState": "WAIT",
                 "editedAt": "2026-12-01T00:00:00+09:00",
                 "sendDate": "2026-12-03",
+                "isChangedAfterReservation": False,
+                "isCorrectionSendRequired": False,
                 "accountName": writer.name,
             }
         ],
@@ -152,6 +154,35 @@ async def test_list_follow_up_reports_without_send_state_is_available(
     assert sorted(_ids(only_available)) == sorted(result.id for result in available)
     assert only_available["pageData"]["total"] == len(available)
     assert only_available["sendStateCounts"] == data["sendStateCounts"]
+
+
+async def test_list_follow_up_reports_filters_correction_send_required(
+    client: AsyncClient,
+) -> None:
+    # 조건은 발송 상태별 건수에도 걸린다
+    center = await create_checkup_center()
+    correction = await _given_result(center, send_state=SendState.SUCCESS)
+    changed = await _given_result(center, send_state=SendState.WAIT)
+    await CheckupResultDispatch.filter(checkup_result_id=correction.id).update(
+        is_correction_send_required=True
+    )
+    await CheckupResultDispatch.filter(checkup_result_id=changed.id).update(
+        is_changed_after_reservation=True
+    )
+    headers = await _admin_headers(client)
+
+    everything = await _list(client, headers)
+    required = await _list(client, headers, isCorrectionSendRequired="true")
+    not_required = await _list(client, headers, isCorrectionSendRequired="false")
+
+    assert {
+        item["id"]: (item["isChangedAfterReservation"], item["isCorrectionSendRequired"])
+        for item in everything["items"]
+    } == {correction.id: (False, True), changed.id: (True, False)}
+    assert _ids(required) == [correction.id]
+    assert required["pageData"]["total"] == 1
+    assert required["sendStateCounts"] == {**_ZERO_COUNTS, "SUCCESS": 1}
+    assert _ids(not_required) == [changed.id]
 
 
 async def test_list_follow_up_reports_removed_unavailable_state_returns_400(

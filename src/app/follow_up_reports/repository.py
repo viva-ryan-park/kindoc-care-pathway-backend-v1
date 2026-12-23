@@ -100,11 +100,16 @@ class FollowUpReportRepository:
         )
 
     async def reserve_send(self, dispatch_ids: list[int], send_date: date, account_id: int) -> None:
-        """발송 예약으로 바꾸고 상태 이력을 남긴다. 바꾼 계정이 작성자가 된다."""
+        """발송 예약으로 바꾸고 상태 이력을 남긴다. 바꾼 계정이 작성자가 된다.
+
+        지금 결과로 다시 예약한 것이라 예약 후 결과 변경을 끈다.
+        정정 발송 필요는 다시 발송성공할 때까지 남긴다.
+        """
         await CheckupResultDispatch.filter(id__in=dispatch_ids).update(
             send_state=SendState.WAIT,
             send_date=send_date,
             send_edited_at=datetime.now(UTC),
+            is_changed_after_reservation=False,
             account_id=account_id,
         )
         await CheckupResultDispatchStateLog.bulk_create(
@@ -121,11 +126,15 @@ class FollowUpReportRepository:
         )
 
     async def cancel_send(self, dispatch_id: int, account_id: int) -> None:
-        """발송취소로 바꾸고 발송일을 비운 뒤 상태 이력을 남긴다. 바꾼 계정이 작성자가 된다."""
+        """발송취소로 바꾸고 발송일을 비운 뒤 상태 이력을 남긴다. 바꾼 계정이 작성자가 된다.
+
+        예약이 없어져 예약 후 결과 변경을 끈다. 정정 발송 필요는 남긴다.
+        """
         await CheckupResultDispatch.filter(id=dispatch_id).update(
             send_state=SendState.CANCEL,
             send_date=None,
             send_edited_at=datetime.now(UTC),
+            is_changed_after_reservation=False,
             account_id=account_id,
         )
         await CheckupResultDispatchStateLog.create(
@@ -171,4 +180,8 @@ def _filtered_dispatches(list_filter: FollowUpReportListFilter) -> QuerySet[Chec
         queryset = queryset.filter(checkup_result__checkup_type=list_filter.checkup_type)
     if list_filter.resv_type is not None:
         queryset = queryset.filter(resv_type=list_filter.resv_type)
+    if list_filter.is_correction_send_required is not None:
+        queryset = queryset.filter(
+            is_correction_send_required=list_filter.is_correction_send_required
+        )
     return queryset

@@ -443,6 +443,122 @@ async def test_update_checkup_result_any_send_state_saves_and_keeps_send(
     assert [state for state, _ in await _send_logs(dispatch.id)] == ["AVAILABLE"]
 
 
+_NO_MARKS = (False, False)
+
+
+async def _marks(checkup_result_id: int) -> tuple[bool, bool]:
+    """(예약 후 결과 변경, 정정 발송 필요)"""
+    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
+    return dispatch.is_changed_after_reservation, dispatch.is_correction_send_required
+
+
+async def _given_sent(
+    checkup_result_id: int, send_state: SendState | None, *, was_sent: bool
+) -> None:
+    """발송 상태를 정하고, 발송성공한 적이 있으면 이력을 남긴다."""
+    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
+    await CheckupResultDispatch.filter(id=dispatch.id).update(send_state=send_state)
+    if was_sent:
+        await CheckupResultDispatchStateLog.create(
+            dispatch_id=dispatch.id, state_type=DispatchStateType.SEND, state=SendState.SUCCESS
+        )
+
+
+@pytest.mark.parametrize(
+    ("send_state", "was_sent", "expected"),
+    [
+        (None, False, _NO_MARKS),
+        (SendState.WAIT, False, (True, False)),
+        (SendState.FAIL, False, _NO_MARKS),
+        (SendState.CANCEL, False, _NO_MARKS),
+        (SendState.SUCCESS, True, (False, True)),
+        # 발송성공 뒤 다시 예약하거나 취소했어도 수검자는 고치기 전 결과를 받았다
+        (SendState.WAIT, True, (True, True)),
+        (SendState.FAIL, True, (False, True)),
+        (SendState.CANCEL, True, (False, True)),
+    ],
+)
+async def test_update_checkup_result_changed_value_turns_on_marks(
+    client: AsyncClient,
+    send_state: SendState | None,
+    was_sent: bool,
+    expected: tuple[bool, bool],
+) -> None:
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    checkup_result_id = await _registered(client, headers)
+    await _given_sent(checkup_result_id, send_state, was_sent=was_sent)
+
+    response = await client.put(
+        f"{_URL}/{checkup_result_id}",
+        json=_body(details=[{"smallCheckupCode": "CH131", "value": "70"}]),
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert await _marks(checkup_result_id) == expected
+
+
+async def test_update_checkup_result_added_item_turns_on_marks(client: AsyncClient) -> None:
+    # 있던 값은 그대로여도 항목이 늘면 바뀐 것이다
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    checkup_result_id = await _registered(client, headers)
+    await _given_sent(checkup_result_id, SendState.WAIT, was_sent=True)
+
+    response = await client.put(
+        f"{_URL}/{checkup_result_id}",
+        json=_body(
+            details=[
+                {"smallCheckupCode": "CH131", "value": "35"},
+                {"smallCheckupCode": "CH132", "value": "10"},
+            ]
+        ),
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert await _marks(checkup_result_id) == (True, True)
+
+
+async def test_update_checkup_result_same_values_keeps_marks_off(client: AsyncClient) -> None:
+    # 이름과 병원 소견만 고치면 켜지 않는다
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    checkup_result_id = await _registered(client, headers)
+    await _given_sent(checkup_result_id, SendState.WAIT, was_sent=True)
+
+    response = await client.put(
+        f"{_URL}/{checkup_result_id}",
+        json=_body(targetName="김철수", hospitalSummary="재검 필요"),
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert await _marks(checkup_result_id) == _NO_MARKS
+
+
+async def test_update_checkup_result_same_values_keeps_marks_on(client: AsyncClient) -> None:
+    # 켜진 표시는 값이 그대로인 수정으로 꺼지지 않는다
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    checkup_result_id = await _registered(client, headers)
+    await CheckupResultDispatch.filter(checkup_result_id=checkup_result_id).update(
+        send_state=SendState.WAIT,
+        is_changed_after_reservation=True,
+        is_correction_send_required=True,
+    )
+
+    response = await client.put(f"{_URL}/{checkup_result_id}", json=_body(), headers=headers)
+
+    assert response.status_code == 200, response.text
+    assert await _marks(checkup_result_id) == (True, True)
+
+
 async def test_update_checkup_result_confirmed_summary_saves(client: AsyncClient) -> None:
     headers = await _admin_headers(client)
     await create_checkup_center(code="H00007")
