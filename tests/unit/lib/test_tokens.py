@@ -7,8 +7,10 @@ from app.lib.tokens import (
     InvalidTokenError,
     TokenExpiredError,
     decode_access_token,
+    decode_examinee_token,
     decode_refresh_token,
     encode_access_token,
+    encode_examinee_token,
     encode_refresh_token,
     hash_token,
 )
@@ -177,3 +179,48 @@ def test_hash_token_same_token_returns_same_sha256_hex() -> None:
     assert hash_token(token) == hash_token(token)
     assert len(hash_token(token)) == 64
     assert hash_token(token) != hash_token(token + "x")
+
+
+def test_examinee_token_round_trip() -> None:
+    token = encode_examinee_token(
+        report_key="report-key", expires_at=_expires_in(1800), secret=_SECRET
+    )
+
+    assert decode_examinee_token(token, _SECRET) == "report-key"
+    # 보고서 키와 만료 시각만 들어 있다
+    assert set(jwt.decode(token, options={"verify_signature": False})) == {"report_key", "exp"}
+
+
+@pytest.mark.parametrize("algorithm", ["HS384", "HS512"])
+def test_examinee_token_signed_like_account_token_raises(algorithm: str) -> None:
+    # 필요한 값이 다 있어도 계정 토큰의 서명 방식이면 받지 않는다
+    payload = {"report_key": "report-key", "exp": _expires_in(1800)}
+
+    with pytest.raises(InvalidTokenError):
+        decode_examinee_token(jwt.encode(payload, _SECRET, algorithm=algorithm), _SECRET)
+
+
+def test_examinee_token_expired_raises() -> None:
+    token = encode_examinee_token(
+        report_key="report-key", expires_at=_expires_in(-1), secret=_SECRET
+    )
+
+    with pytest.raises(TokenExpiredError):
+        decode_examinee_token(token, _SECRET)
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        encode_examinee_token(
+            report_key="report-key", expires_at=_expires_in(1800), secret=_OTHER_SECRET
+        ),
+        encode_examinee_token(report_key="", expires_at=_expires_in(1800), secret=_SECRET),
+        _access_token(),
+        _refresh_token(),
+        "",
+    ],
+)
+def test_examinee_token_other_token_raises(token: str) -> None:
+    with pytest.raises(InvalidTokenError):
+        decode_examinee_token(token, _SECRET)

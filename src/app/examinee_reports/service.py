@@ -1,0 +1,119 @@
+"""수검자가 알림톡 링크로 여는 추적관찰 보고서. 계정 없이 휴대폰 본인인증으로 연다."""
+
+from datetime import UTC, datetime, timedelta
+
+from loguru import logger
+
+from app.db.models import CheckupResultDispatch
+from app.enums.examinee_reports import ExamineeAccessAction
+from app.examinee_reports.exceptions import (
+    ExamineeIdentityMismatchError,
+    ExamineeReportNotFoundError,
+    IdentityVerificationFailedError,
+)
+from app.examinee_reports.repository import ExamineeReportRepository
+from app.examinee_reports.schemas import ExamineeReportEntranceResponse, ExamineeSession
+from app.integrations.portone.client import PortoneClient
+from app.integrations.portone.exceptions import PortoneRequestError
+from app.integrations.portone.schemas import Certification
+from app.lib.tokens import encode_examinee_token
+
+# 등록하고 이 날수가 지나면 열 수 없다 (2년).
+_VIEWABLE_DAYS = 365 * 2
+_GENDERS = {"male": 1, "female": 2}
+# 로컬 통과를 켰을 때 포트원 인증 번호 대신 받는 값.
+LOCAL_MATCH_ID = "local-match"
+LOCAL_MISMATCH_ID = "local-mismatch"
+
+
+class ExamineeReportService:
+    def __init__(
+        self,
+        repository: ExamineeReportRepository,
+        portone_client: PortoneClient,
+        *,
+        token_secret: str,
+        session_seconds: int,
+        is_local_verification_enabled: bool,
+    ) -> None:
+        self.repository = repository
+        self.portone_client = portone_client
+        self.token_secret = token_secret
+        self.session_seconds = session_seconds
+        self.is_local_verification_enabled = is_local_verification_enabled
+
+    async def get_entrance(self, report_key: str) -> ExamineeReportEntranceResponse:
+        """본인인증 화면에 보일 정보.
+
+        - 볼 수 없는 보고서: ExamineeReportNotFoundError (404)
+        """
+        dispatch = await self._get_viewable_dispatch(report_key)
+        return ExamineeReportEntranceResponse(center_name=dispatch.checkup_result.center.name_kor)
+
+    async def verify_identity(self, report_key: str, verification_id: str) -> ExamineeSession:
+        """본인인증한 사람이 수검자인지 확인하고 이 보고서에만 쓰는 세션을 만든다.
+
+        - 볼 수 없는 보고서: ExamineeReportNotFoundError (404)
+        - 본인인증 결과를 받지 못함: IdentityVerificationFailedError (502)
+        - 수검자와 다름: ExamineeIdentityMismatchError (403). 불일치 기록을 남긴다
+        """
+        dispatch = await self._get_viewable_dispatch(report_key)
+        checkup_result = dispatch.checkup_result
+        if not await self._is_examinee(dispatch, verification_id):
+            await self.repository.create_access_log(
+                checkup_result.id, ExamineeAccessAction.IDENTITY_MISMATCH
+            )
+            logger.warning("examinee_identity_mismatched", checkup_result_id=checkup_result.id)
+            raise ExamineeIdentityMismatchError()
+        # 토큰의 만료 시각은 초 단위다
+        expires_at = datetime.now(UTC).replace(microsecond=0) + timedelta(
+            seconds=self.session_seconds
+        )
+        token = encode_examinee_token(
+            report_key=checkup_result.result_key, expires_at=expires_at, secret=self.token_secret
+        )
+        logger.info("examinee_identity_verified", checkup_result_id=checkup_result.id)
+        return ExamineeSession(
+            report_key=checkup_result.result_key,
+            token=token,
+            expires_at=expires_at,
+            max_age_seconds=self.session_seconds,
+        )
+
+    async def _get_viewable_dispatch(self, report_key: str) -> CheckupResultDispatch:
+        dispatch = await self.repository.get_dispatch(report_key)
+        if dispatch is None:
+            raise ExamineeReportNotFoundError()
+        checkup_result = dispatch.checkup_result
+        if (datetime.now(UTC) - checkup_result.created_at).days > _VIEWABLE_DAYS:
+            raise ExamineeReportNotFoundError()
+        if not await self.repository.exists_sent_report(checkup_result.id):
+            raise ExamineeReportNotFoundError()
+        return dispatch
+
+    async def _is_examinee(self, dispatch: CheckupResultDispatch, verification_id: str) -> bool:
+        # 로컬에 포트원 키가 있으면 로컬 통과를 켰어도 실제로 인증한다
+        if self.is_local_verification_enabled and not self.portone_client.enabled:
+            if verification_id not in (LOCAL_MATCH_ID, LOCAL_MISMATCH_ID):
+                raise IdentityVerificationFailedError()
+            return verification_id == LOCAL_MATCH_ID
+        try:
+            certification = await self.portone_client.get_certification(verification_id)
+        except PortoneRequestError as error:
+            raise IdentityVerificationFailedError() from error
+        return _is_same_person(dispatch, certification)
+
+
+def _is_same_person(dispatch: CheckupResultDispatch, certification: Certification) -> bool:
+    """네 값이 모두 같은지. 이름은 영문 대소문자를, 연락처는 숫자가 아닌 글자를 가리지 않는다."""
+    checkup_result = dispatch.checkup_result
+    return (
+        checkup_result.target_name.casefold() == certification.name.casefold()
+        and checkup_result.target_birthday == certification.birthday
+        and checkup_result.target_gender == _GENDERS[certification.gender]
+        and _digits(dispatch.target_phone) == _digits(certification.phone)
+    )
+
+
+def _digits(phone: str) -> str:
+    return "".join(character for character in phone if character.isdigit())

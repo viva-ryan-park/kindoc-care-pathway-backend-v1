@@ -1,4 +1,4 @@
-"""액세스 토큰과 리프레시 토큰 (JWT).
+"""액세스 토큰, 리프레시 토큰, 수검자 토큰 (JWT).
 
 - 액세스 토큰: 계정 키(user_key), 리프레시 토큰 해시, 만료 시각. HS384 로 서명한다.
   리프레시 토큰 해시는 요청마다 계정에 저장된 해시와 비교한다. 다른 곳에서 새로 로그인하면
@@ -7,7 +7,10 @@
   DB 에는 해시만 저장한다. jti 가 없으면 같은 초에 만든 토큰이 똑같아져, 그 사이에 다시
   로그인하거나 비밀번호를 바꿔도 이전 토큰이 계속 통한다.
 
-두 토큰은 서명 알고리즘이 달라 서로 바꿔 넣으면 거절된다.
+- 수검자 토큰: 본인인증한 보고서의 키(report_key), 만료 시각. HS256 으로 서명한다.
+  계정과 관계없고 그 보고서를 볼 때만 쓴다.
+
+세 토큰은 서명 알고리즘이 달라 서로 바꿔 넣으면 거절된다.
 """
 
 import hashlib
@@ -20,9 +23,11 @@ import jwt
 
 _ACCESS_ALGORITHM = "HS384"
 _REFRESH_ALGORITHM = "HS512"
+_EXAMINEE_ALGORITHM = "HS256"
 _ACCESS_REQUIRED_CLAIMS = ["user_key", "refresh_token_hash", "exp"]
 # jti 는 확인하지 않는다. 토큰마다 다르게 만드는 데만 쓴다.
 _REFRESH_REQUIRED_CLAIMS = ["user_key", "exp"]
+_EXAMINEE_REQUIRED_CLAIMS = ["report_key", "exp"]
 # jti 무작위 바이트 수. 128비트면 겹칠 확률을 무시할 수 있다.
 _JTI_BYTES = 16
 
@@ -82,6 +87,20 @@ def decode_refresh_token(token: str, secret: str) -> RefreshTokenClaims:
             expires_at=datetime.fromtimestamp(payload["exp"], UTC),
         )
     except (KeyError, TypeError, ValueError) as error:
+        raise InvalidTokenError() from error
+
+
+def encode_examinee_token(*, report_key: str, expires_at: datetime, secret: str) -> str:
+    payload = {"report_key": report_key, "exp": expires_at}
+    return jwt.encode(payload, secret, algorithm=_EXAMINEE_ALGORITHM)
+
+
+def decode_examinee_token(token: str, secret: str) -> str:
+    """본인인증한 보고서의 키. 만료면 TokenExpiredError, 그 밖은 InvalidTokenError."""
+    payload = _decode(token, secret, _EXAMINEE_ALGORITHM, _EXAMINEE_REQUIRED_CLAIMS)
+    try:
+        return _text(payload["report_key"])
+    except ValueError as error:
         raise InvalidTokenError() from error
 
 

@@ -100,6 +100,8 @@ class Settings(BaseSettings):
     # 로컬에서만 포트원 없이 본인인증을 확인한다. 기본은 꺼짐이고 개발·QA·운영에서 켜면 앱이
     # 시작하지 않는다. ENVIRONMENT 가 빠지면 local 로 뜨므로 따로 켜야만 동작하게 한다.
     examinee_local_verification_enabled: bool = False
+    # 본인인증한 수검자가 보고서를 볼 수 있는 시간(초). 30분이고 연장하지 않는다.
+    examinee_session_seconds: int = Field(default=1800, ge=1)
 
     # 메시지허브(LG U+) msg_hub DB 접속 주소. 개발·QA·운영은 필수, 로컬·테스트는 없으면
     # 알림톡을 메시지허브에 넣지 않고 건너뛴다. 비밀번호가 들어 있다.
