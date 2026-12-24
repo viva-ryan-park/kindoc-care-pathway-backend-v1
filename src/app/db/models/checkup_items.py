@@ -4,6 +4,7 @@ from tortoise.models import Model
 from app.db.base import BaseMixin
 from app.db.models.accounts import Account
 from app.enums.checkup_items import SmallCheckupValueType
+from app.enums.checkup_results import EvaluationLevel
 
 
 class LargeCheckup(Model, BaseMixin):
@@ -159,3 +160,38 @@ class SmallCheckupCriteria(Model, BaseMixin):
     class Meta:
         table = "small_checkup_criterias"
         indexes = (("small_checkup_id", "is_active"),)
+
+
+class SmallCheckupEvaluationRange(Model, BaseMixin):
+    """유소견 판정 범위. 판정 등급마다 한 행이다.
+
+    해석 기준의 정상 범위(보고서 표시, 주의 여부)와 다른 값이다.
+    범위는 최소 이상 ~ 최대 미만이고, 빈 쪽은 끝이 없다. 최소·최대가 모두 비면 키워드로만 판정한다.
+    한 등급의 범위가 둘이면(낮은 쪽과 높은 쪽) 같은 등급의 행을 둘 넣는다.
+    행을 고치지 않는다. 해석 기준처럼 새 해석 기준 행에 새로 넣고, 마이그레이션으로만 바꾼다.
+    """
+
+    small_checkup_criteria: fields.ForeignKeyRelation[SmallCheckupCriteria] = (
+        fields.ForeignKeyField(
+            "models.SmallCheckupCriteria",
+            related_name="evaluation_ranges",
+            on_delete=fields.CASCADE,
+            description="해석 기준",
+        )
+    )
+    small_checkup_criteria_id: int
+    evaluation_level = fields.CharEnumField(
+        EvaluationLevel,
+        max_length=20,
+        description="판정 등급. LOW 정상, MEDIUM 경계, HIGH 질환의심",
+    )
+    evaluation_male_min = fields.FloatField(null=True, description="남성 판정 범위 최소 (이상)")
+    evaluation_male_max = fields.FloatField(null=True, description="남성 판정 범위 최대 (미만)")
+    evaluation_female_min = fields.FloatField(null=True, description="여성 판정 범위 최소 (이상)")
+    evaluation_female_max = fields.FloatField(null=True, description="여성 판정 범위 최대 (미만)")
+    evaluation_keywords: list[str] = fields.JSONField(
+        default=list, description="이 등급으로 판정하는 글자 목록. 없으면 빈 목록"
+    )
+
+    class Meta:
+        table = "small_checkup_evaluation_ranges"

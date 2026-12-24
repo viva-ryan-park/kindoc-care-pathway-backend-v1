@@ -13,6 +13,7 @@ from app.db.models.checkup_items import (
     MiddleCheckup,
     SmallCheckup,
     SmallCheckupCriteria,
+    SmallCheckupEvaluationRange,
 )
 from app.db.models.checkup_results import (
     CheckupResult,
@@ -57,4 +58,5 @@ __all__ = [
     "SentFollowUpReport",
     "SmallCheckup",
     "SmallCheckupCriteria",
+    "SmallCheckupEvaluationRange",
 ]
