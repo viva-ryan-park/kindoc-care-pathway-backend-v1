@@ -428,7 +428,7 @@ async def test_callback_with_admin_token_returns_401(client: AsyncClient) -> Non
 @pytest.mark.parametrize(
     ("method", "url"),
     [
-        ("GET", "/api/v1/checkup-results"),
+        ("GET", "/api/v1/follow-up-reports"),
         ("GET", "/api/v1/accounts"),
         ("POST", "/api/v1/checkup-results"),
     ],

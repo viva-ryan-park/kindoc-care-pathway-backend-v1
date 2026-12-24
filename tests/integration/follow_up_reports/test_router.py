@@ -10,6 +10,7 @@ from app.db.models import AccessLog, Account, CheckupCenter, CheckupResult, Chec
 from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditActorType
+from app.enums.checkup_centers import CenterAccessScope
 from app.enums.checkup_results import (
     CheckupType,
     FollowUpSendState,
@@ -338,6 +339,46 @@ async def test_list_follow_up_reports_hospital_center_scope_sees_own_center_only
     assert data["sendStateCounts"]["AVAILABLE"] == 1
     assert _ids(other_code) == []
     assert other_code["sendStateCounts"] == _ZERO_COUNTS
+
+
+async def test_list_follow_up_reports_admin_sees_not_operating_center(client: AsyncClient) -> None:
+    center = await create_checkup_center(is_operation=False)
+    checkup_result = await _given_result(center)
+
+    data = await _list(client, await _admin_headers(client))
+
+    assert _ids(data) == [checkup_result.id]
+
+
+async def test_list_follow_up_reports_hospital_group_scope_sees_operating_group_centers(
+    client: AsyncClient,
+) -> None:
+    group = await create_center_group()
+    own = await create_checkup_center(group=group, access_scope=CenterAccessScope.CENTER_GROUP)
+    sibling = await create_checkup_center(group=group)
+    closed = await create_checkup_center(group=group, is_operation=False)
+    outside = await create_checkup_center()
+    expected = [await _given_result(own), await _given_result(sibling)]
+    await _given_result(closed)
+    await _given_result(outside)
+    account = await create_account(account_role=AccountRole.USER, center_id=own.id)
+
+    data = await _list(client, await _headers(client, account))
+
+    assert sorted(_ids(data)) == sorted(result.id for result in expected)
+
+
+async def test_list_follow_up_reports_hospital_not_operating_own_center_sees_nothing(
+    client: AsyncClient,
+) -> None:
+    own = await create_checkup_center(is_operation=False)
+    await _given_result(own)
+    account = await create_account(account_role=AccountRole.USER, center_id=own.id)
+
+    data = await _list(client, await _headers(client, account))
+
+    assert data["items"] == []
+    assert data["pageData"]["total"] == 0
 
 
 async def test_list_follow_up_reports_without_writer_returns_null_name(

@@ -111,15 +111,6 @@ class EvaluationSendStatus(StrEnum):
     CANCEL = "CANCEL"
 
 
-class CheckupResultDateType(StrEnum):
-    """검진 결과 목록 기간의 기준."""
-
-    # 등록일기준: 등록(수정)일시
-    CREATED = "CREATED"
-    # 검진완료일기준: 검진일
-    DONE_AT = "DONE_AT"
-
-
 class FollowUpSendState(StrEnum):
     """추적관찰 목록의 발송 상태. 발송 상태가 없는 건은 발송가능이다."""
 

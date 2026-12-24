@@ -28,7 +28,7 @@ _CenterCode = Annotated[
 
 
 class FollowUpReportListQuery(PageQuery):
-    """추적관찰 목록 검색 조건과 페이지 (쿼리 파라미터). 모두 선택. 이름은 검진 결과 목록과 같다."""
+    """추적관찰 목록 검색 조건과 페이지 (쿼리 파라미터). 모두 선택."""
 
     size: int = Field(
         default=_LIST_PAGE_SIZE,

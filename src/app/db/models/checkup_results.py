@@ -104,7 +104,7 @@ class CheckupResultDetail(Model, BaseMixin):
 class CheckupResultDispatch(Model, BaseMixin):
     """검진 결과 한 건의 진행 상태.
 
-    검진 결과, 추적관찰 보고서, 유소견 현황 목록의 한 줄이다. 검진 결과 하나에 한 줄이다.
+    추적관찰 보고서, 유소견 현황 목록의 한 줄이다. 검진 결과 하나에 한 줄이다.
     수검자·센터·검진 타입·검진일은 검진 결과에서 읽는다.
     """
 
