@@ -17,6 +17,7 @@ from app.db.models import (
     CheckupResultSummary,
     ExamineeAccessLog,
     SentFollowUpReport,
+    SmallCheckup,
 )
 from app.enums.checkup_results import SummaryKind
 from app.enums.health_ages import HealthAgeOrgan
@@ -61,6 +62,7 @@ async def checkup_result(follow_up_report_service: FollowUpReportService) -> Che
     checkup_result = await create_checkup_result()
     dispatch = await create_checkup_result_dispatch(checkup_result=checkup_result)
     await create_checkup_result_detail(checkup_result=checkup_result)
+    await SmallCheckup.all().update(precaution="8시간 금식", gender=3)
     await CheckupResultSummary.create(
         dispatch=dispatch, summary="병원 소견", status=SummaryKind.HUMAN_PRIMARY
     )
@@ -115,6 +117,8 @@ async def test_get_report_returns_sent_report_and_records_view(
     assert data == saved.model_dump(mode="json", by_alias=True, exclude={"id"})
     assert (data["target"]["name"], data["hospitalSummary"]) == ("홍*동", "병원 소견")
     assert (_values(data), len(data["healthAges"])) == (["55"], 1)
+    item = data["resultGroups"][0]["items"][0]
+    assert (item["precaution"], item["targetGender"]) == ("8시간 금식", 3)
     assert await _logs() == [(checkup_result.id, "VIEW")]
 
 
@@ -133,6 +137,25 @@ async def test_get_report_shows_sent_values_until_correction_is_sent(
     assert (_values(before.json()["data"]), _values(after.json()["data"])) == (["55"], ["95"])
     # 열 때마다 남긴다
     assert await _logs() == [(checkup_result.id, "VIEW")] * 2
+
+
+async def test_get_report_saved_without_precaution_and_target_gender_opens(
+    client: AsyncClient, checkup_result: CheckupResult
+) -> None:
+    # 두 칸이 생기기 전에 저장한 보고서
+    sent_report = await SentFollowUpReport.get()
+    for group in sent_report.report["result_groups"]:
+        for item in group["items"]:
+            del item["precaution"], item["target_gender"]
+    await sent_report.save()
+
+    response = await _get_report(
+        client, checkup_result.result_key, _token(checkup_result.result_key)
+    )
+
+    assert response.status_code == 200, response.text
+    item = response.json()["data"]["resultGroups"][0]["items"][0]
+    assert (item["value"], item["precaution"], item["targetGender"]) == ("55", "", None)
 
 
 def _no_token(_report_key: str) -> None:

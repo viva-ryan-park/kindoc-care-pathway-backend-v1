@@ -66,6 +66,12 @@ class ExamineeReportItem(Schema):
     detail_graph_type: int | None = Field(description="상세 그래프 종류")
     description: str = Field(description="검사 설명. 없으면 빈 문자열")
     method: str = Field(description="검사 방법. 없으면 빈 문자열")
+    # 두 칸이 없던 때 저장한 보고서도 열리게 기본값을 둔다
+    precaution: str = Field(default="", description="주의사항. 없으면 빈 문자열")
+    target_gender: int | None = Field(
+        default=None,
+        description="검사 대상 성별. 1 남, 2 여, 3 공통. 소분류가 지워졌거나 정하지 않았으면 null",
+    )
     sources: list[str] = Field(description="참고 출처. 없으면 빈 목록")
 
 

@@ -84,7 +84,11 @@ async def test_get_follow_up_report_returns_whole_report(client: AsyncClient) ->
     urine = await create_middle_checkup(code="EX02", name="소변검사", large_checkup=specimen)
     sugar = await create_small_checkup(code="CH131", name="공복혈당", middle_checkup=blood)
     await SmallCheckup.filter(id=sugar.id).update(
-        detail="혈액 속 포도당 농도", method="채혈", method_source="서울아산병원, 세브란스병원,"
+        detail="혈액 속 포도당 농도",
+        method="채혈",
+        method_source="서울아산병원, 세브란스병원,",
+        precaution="8시간 금식",
+        gender=3,
     )
     protein = await create_small_checkup(code="CH201", name="요단백", middle_checkup=urine)
     hdl = await create_small_checkup(code="CH140", name="HDL", middle_checkup=blood)
@@ -120,6 +124,8 @@ async def test_get_follow_up_report_returns_whole_report(client: AsyncClient) ->
         "detailGraphType": None,
         "description": "",
         "method": "",
+        "precaution": "",
+        "targetGender": None,
         "sources": [],
     }
     assert response.json()["data"] == {
@@ -155,6 +161,8 @@ async def test_get_follow_up_report_returns_whole_report(client: AsyncClient) ->
                         "detailGraphType": 1,
                         "description": "혈액 속 포도당 농도",
                         "method": "채혈",
+                        "precaution": "8시간 금식",
+                        "targetGender": 3,
                         "sources": ["서울아산병원", "세브란스병원"],
                     },
                     {
@@ -234,6 +242,7 @@ async def test_get_follow_up_report_deleted_small_checkup_keeps_value(client: As
     assert (group["largeCheckupCode"], group["middleCheckupCode"]) == ("", "")
     assert (item["smallCheckupCode"], item["name"], item["value"]) == ("", "", "7")
     assert (item["description"], item["method"], item["sources"]) == ("", "", [])
+    assert (item["precaution"], item["targetGender"]) == ("", None)
 
 
 @pytest.mark.parametrize(

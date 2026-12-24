@@ -436,6 +436,8 @@ def _to_report_item(detail: CheckupResultDetail) -> FollowUpReportItem:
         detail_graph_type=None if criteria is None else criteria.detail_graph_type,
         description="" if small_checkup is None else small_checkup.detail,
         method="" if small_checkup is None else small_checkup.method,
+        precaution="" if small_checkup is None else small_checkup.precaution,
+        target_gender=None if small_checkup is None else small_checkup.gender,
         sources=[] if small_checkup is None else _split_sources(small_checkup.method_source),
     )
 
