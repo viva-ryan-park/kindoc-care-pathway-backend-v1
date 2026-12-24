@@ -62,6 +62,7 @@ def repository(mocker: MockerFixture) -> AsyncMock:
     mock: AsyncMock = mocker.create_autospec(SmallCheckupRepository, instance=True)
     # 소분류 상세 응답을 만들 때 부른다. 따로 정하지 않으면 해석 기준이 없는 소분류다.
     mock.get_active_criteria.return_value = None
+    mock.find_evaluation_ranges.return_value = []
     return mock
 
 

@@ -2,7 +2,7 @@ from typing import Any
 
 from tortoise.expressions import Q, RawSQL
 
-from app.db.models import SmallCheckup, SmallCheckupCriteria
+from app.db.models import SmallCheckup, SmallCheckupCriteria, SmallCheckupEvaluationRange
 from app.small_checkups.schemas import SmallCheckupCreateData
 
 # 소분류 코드는 CH 뒤에 숫자다. 문자 순서로는 CH10 이 CH2 보다 앞이므로
@@ -84,6 +84,12 @@ class SmallCheckupRepository:
         return await SmallCheckupCriteria.get_or_none(
             small_checkup_id=small_checkup_id, is_active=True
         )
+
+    async def find_evaluation_ranges(self, criteria_id: int) -> list[SmallCheckupEvaluationRange]:
+        """해석 기준에 딸린 유소견 판정 범위. 넣은 순서."""
+        return await SmallCheckupEvaluationRange.filter(
+            small_checkup_criteria_id=criteria_id
+        ).order_by("id")
 
     async def exists_small_checkup(self, small_checkup_id: int) -> bool:
         return await SmallCheckup.filter(id=small_checkup_id).exists()

@@ -1,3 +1,4 @@
+import math
 from typing import Any
 
 from tortoise.exceptions import IntegrityError
@@ -8,8 +9,9 @@ from app.audit_logs.service import AuditLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_items.service import CheckupItemService
 from app.db.config import DEFAULT_CONNECTION
-from app.db.models import SmallCheckup, SmallCheckupCriteria
+from app.db.models import SmallCheckup, SmallCheckupCriteria, SmallCheckupEvaluationRange
 from app.enums.audit_logs import AuditAction, AuditTargetType
+from app.enums.checkup_results import EvaluationLevel
 from app.small_checkups.exceptions import (
     SmallCheckupCodeDuplicatedError,
     SmallCheckupCriteriaGraphTypeInvalidError,
@@ -25,6 +27,7 @@ from app.small_checkups.schemas import (
     SmallCheckupCriteriaHistoryItem,
     SmallCheckupCriteriaResponse,
     SmallCheckupCriteriaUpdateRequest,
+    SmallCheckupEvaluationRangeItem,
     SmallCheckupListItem,
     SmallCheckupListQuery,
     SmallCheckupMiddleSummary,
@@ -47,6 +50,9 @@ _CRITERIA_RANGE_FIELDS = (
     ("graph_male_min", "graph_male_max"),
     ("graph_female_min", "graph_female_max"),
 )
+
+# 판정 범위를 보여 주는 등급 순서: 정상, 경계, 질환의심.
+_EVALUATION_LEVEL_ORDER = (EvaluationLevel.LOW, EvaluationLevel.MEDIUM, EvaluationLevel.HIGH)
 
 
 class SmallCheckupService:
@@ -83,7 +89,10 @@ class SmallCheckupService:
         if small_checkup is None:
             raise SmallCheckupNotFoundError()
         criteria = await self.repository.get_active_criteria(small_checkup_id)
-        return _to_small_response(small_checkup, criteria)
+        evaluation_ranges = (
+            [] if criteria is None else await self.repository.find_evaluation_ranges(criteria.id)
+        )
+        return _to_small_response(small_checkup, criteria, evaluation_ranges)
 
     async def list_criteria_histories(
         self, small_checkup_id: int
@@ -340,8 +349,34 @@ def _to_criteria_response(criteria: SmallCheckupCriteria) -> SmallCheckupCriteri
     )
 
 
+def _evaluation_range_order(
+    evaluation_range: SmallCheckupEvaluationRange,
+) -> tuple[int, float]:
+    """등급 순서, 같은 등급은 낮은 범위 먼저. 최소가 비면 아래로 끝이 없는 범위다."""
+    minimum = evaluation_range.evaluation_male_min
+    return (
+        _EVALUATION_LEVEL_ORDER.index(evaluation_range.evaluation_level),
+        -math.inf if minimum is None else minimum,
+    )
+
+
+def _to_evaluation_range_item(
+    evaluation_range: SmallCheckupEvaluationRange,
+) -> SmallCheckupEvaluationRangeItem:
+    return SmallCheckupEvaluationRangeItem(
+        level=evaluation_range.evaluation_level,
+        male_min=evaluation_range.evaluation_male_min,
+        male_max=evaluation_range.evaluation_male_max,
+        female_min=evaluation_range.evaluation_female_min,
+        female_max=evaluation_range.evaluation_female_max,
+        keywords=evaluation_range.evaluation_keywords,
+    )
+
+
 def _to_small_response(
-    small_checkup: SmallCheckup, criteria: SmallCheckupCriteria | None
+    small_checkup: SmallCheckup,
+    criteria: SmallCheckupCriteria | None,
+    evaluation_ranges: list[SmallCheckupEvaluationRange],
 ) -> SmallCheckupResponse:
     large_checkup = small_checkup.large_checkup
     middle_checkup = small_checkup.middle_checkup
@@ -361,4 +396,8 @@ def _to_small_response(
         is_result_use=small_checkup.is_result_use,
         is_evaluation_use=small_checkup.is_evaluation_use,
         criteria=None if criteria is None else _to_criteria_response(criteria),
+        evaluation_ranges=[
+            _to_evaluation_range_item(evaluation_range)
+            for evaluation_range in sorted(evaluation_ranges, key=_evaluation_range_order)
+        ],
     )

@@ -5,6 +5,7 @@ from pydantic import Field, StringConstraints
 
 from app.core.schemas import KstDatetime, RequestSchema, Schema
 from app.enums.checkup_items import SmallCheckupValueType
+from app.enums.checkup_results import EvaluationLevel
 
 # 소분류 코드: CH 뒤에 숫자, 규칙은 대분류 코드(checkup_items)와 같다.
 SMALL_CHECKUP_CODE_PATTERN = r"^CH[1-9]\d{0,7}$"
@@ -163,6 +164,19 @@ class SmallCheckupCriteriaUpdateRequest(RequestSchema):
     reason: _CriteriaReason = Field(description="기준을 바꾼 사유 (앞뒤 공백을 지우고 1~255자)")
 
 
+class SmallCheckupEvaluationRangeItem(Schema):
+    """유소견 판정 범위 하나. 최소 이상 ~ 최대 미만이다. 해석 기준의 정상 범위와 다른 값이다."""
+
+    level: EvaluationLevel = Field(description="판정 등급. LOW 정상, MEDIUM 경계, HIGH 질환의심")
+    male_min: float | None = Field(description="남성 최소 (이상). 끝이 없으면 null")
+    male_max: float | None = Field(description="남성 최대 (미만). 끝이 없으면 null")
+    female_min: float | None = Field(description="여성 최소 (이상). 끝이 없으면 null")
+    female_max: float | None = Field(description="여성 최대 (미만). 끝이 없으면 null")
+    keywords: list[str] = Field(
+        description="이 등급으로 판정하는 글자. 최소·최대가 모두 null 이면 글자로만 판정한다"
+    )
+
+
 class SmallCheckupResponse(Schema):
     """소분류 상세. 등록·수정 응답도 같다."""
 
@@ -180,6 +194,12 @@ class SmallCheckupResponse(Schema):
     )
     criteria: SmallCheckupCriteriaResponse | None = Field(
         description="지금 쓰는 해석 기준. 아직 없으면 null"
+    )
+    evaluation_ranges: list[SmallCheckupEvaluationRangeItem] = Field(
+        description=(
+            "유소견 판정 범위. 정상·경계·질환의심 순서이고 같은 등급은 낮은 범위가 먼저다."
+            " 범위가 없으면 빈 목록. 마이그레이션으로만 바꾼다"
+        )
     )
 
 

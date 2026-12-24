@@ -10,9 +10,11 @@ from app.db.models import (
     MiddleCheckup,
     SmallCheckup,
     SmallCheckupCriteria,
+    SmallCheckupEvaluationRange,
 )
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
+from app.enums.checkup_results import EvaluationLevel
 from app.lib.timezones import to_kst
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
@@ -165,6 +167,7 @@ def _small_detail(
         "isResultUse": small.is_result_use,
         "isEvaluationUse": small.is_evaluation_use,
         "criteria": None,
+        "evaluationRanges": [],
     }
 
 
@@ -191,6 +194,7 @@ async def test_get_small_checkup_returns_detail(client: AsyncClient) -> None:
         "isResultUse": True,
         "isEvaluationUse": True,
         "criteria": None,
+        "evaluationRanges": [],
     }
 
 
@@ -235,6 +239,7 @@ async def test_create_small_checkup_returns_201_and_records_audit(client: AsyncC
         "isResultUse": False,
         "isEvaluationUse": False,
         "criteria": None,
+        "evaluationRanges": [],
     }
     log = await AuditLog.get(action=AuditAction.SMALL_CHECKUP_CREATED)
     assert (log.target_type, log.target_id) == (AuditTargetType.SMALL_CHECKUP, str(saved.id))
@@ -448,6 +453,48 @@ async def test_get_small_checkup_with_criteria_returns_active_criteria(
 
     assert response.status_code == 200
     assert response.json()["data"]["criteria"] == _CRITERIA_BODY
+
+
+async def test_get_small_checkup_returns_evaluation_ranges_in_level_order(
+    client: AsyncClient,
+) -> None:
+    headers = await _login_headers(client, account_role=AccountRole.ADMIN)
+    small = await create_small_checkup(is_evaluation_use=True)
+    old_criteria = await create_small_checkup_criteria(small_checkup=small, is_active=False)
+    criteria = await create_small_checkup_criteria(small_checkup=small)
+    # 예전 해석 기준의 범위는 나오지 않는다
+    await SmallCheckupEvaluationRange.create(
+        small_checkup_criteria=old_criteria, evaluation_level=EvaluationLevel.LOW
+    )
+    for level, male_min, male_max, female_min, female_max, keywords in (
+        (EvaluationLevel.HIGH, 30, None, 31, None, []),
+        (EvaluationLevel.HIGH, None, 18.5, None, 17.5, []),
+        (EvaluationLevel.MEDIUM, 25, 30, 26, 31, ["과체중", "저체중"]),
+        (EvaluationLevel.LOW, 18.5, 25, 17.5, 26, []),
+    ):
+        await SmallCheckupEvaluationRange.create(
+            small_checkup_criteria=criteria,
+            evaluation_level=level,
+            evaluation_male_min=male_min,
+            evaluation_male_max=male_max,
+            evaluation_female_min=female_min,
+            evaluation_female_max=female_max,
+            evaluation_keywords=keywords,
+        )
+
+    response = await client.get(f"{_SMALL_URL}/{small.id}", headers=headers)
+
+    assert response.status_code == 200
+    names = ("level", "maleMin", "maleMax", "femaleMin", "femaleMax", "keywords")
+    expected: list[tuple[object, ...]] = [
+        ("LOW", 18.5, 25.0, 17.5, 26.0, []),
+        ("MEDIUM", 25.0, 30.0, 26.0, 31.0, ["과체중", "저체중"]),
+        ("HIGH", None, 18.5, None, 17.5, []),
+        ("HIGH", 30.0, None, 31.0, None, []),
+    ]
+    assert response.json()["data"]["evaluationRanges"] == [
+        dict(zip(names, values, strict=True)) for values in expected
+    ]
 
 
 async def test_replace_criteria_first_time_returns_200_and_records_audit(
