@@ -10,13 +10,23 @@ from app.examinee_reports.exceptions import (
     ExamineeIdentityMismatchError,
     ExamineeReportNotFoundError,
     IdentityVerificationFailedError,
+    IdentityVerificationRequiredError,
 )
 from app.examinee_reports.repository import ExamineeReportRepository
-from app.examinee_reports.schemas import ExamineeReportEntranceResponse, ExamineeSession
+from app.examinee_reports.schemas import (
+    ExamineeReportEntranceResponse,
+    ExamineeReportResponse,
+    ExamineeSession,
+)
 from app.integrations.portone.client import PortoneClient
 from app.integrations.portone.exceptions import PortoneRequestError
 from app.integrations.portone.schemas import Certification
-from app.lib.tokens import encode_examinee_token
+from app.lib.tokens import (
+    InvalidTokenError,
+    TokenExpiredError,
+    decode_examinee_token,
+    encode_examinee_token,
+)
 
 # 등록하고 이 날수가 지나면 열 수 없다 (2년).
 _VIEWABLE_DAYS = 365 * 2
@@ -79,6 +89,39 @@ class ExamineeReportService:
             expires_at=expires_at,
             max_age_seconds=self.session_seconds,
         )
+
+    async def get_report(self, report_key: str, token: str | None) -> ExamineeReportResponse:
+        """본인인증한 수검자가 보는 보고서. 가장 최근에 발송성공한 내용이다.
+
+        열 때마다 수검자 열람 기록(VIEW)을 남긴다. 기록하지 못하면 보여 주지 않는다.
+
+        - 본인인증 안 함, 시간 지남, 다른 보고서의 본인인증: IdentityVerificationRequiredError (401)
+        - 볼 수 없는 보고서: ExamineeReportNotFoundError (404)
+        """
+        expires_at = self._check_token(report_key, token)
+        dispatch = await self._get_viewable_dispatch(report_key)
+        sent_report = await self.repository.get_latest_sent_report(dispatch.checkup_result_id)
+        if sent_report is None:
+            raise ExamineeReportNotFoundError()
+        report = ExamineeReportResponse.model_validate(
+            {**sent_report.report, "sent_at": sent_report.sent_at, "expires_at": expires_at}
+        )
+        await self.repository.create_access_log(
+            dispatch.checkup_result_id, ExamineeAccessAction.VIEW
+        )
+        return report
+
+    def _check_token(self, report_key: str, token: str | None) -> datetime:
+        """이 보고서에서 본인인증한 토큰인지 확인하고 만료 시각을 돌려준다."""
+        if token is None:
+            raise IdentityVerificationRequiredError()
+        try:
+            claims = decode_examinee_token(token, self.token_secret)
+        except (TokenExpiredError, InvalidTokenError) as error:
+            raise IdentityVerificationRequiredError() from error
+        if claims.report_key != report_key:
+            raise IdentityVerificationRequiredError()
+        return claims.expires_at
 
     async def _get_viewable_dispatch(self, report_key: str) -> CheckupResultDispatch:
         dispatch = await self.repository.get_dispatch(report_key)

@@ -132,7 +132,8 @@ async def test_verify_identity_sets_cookie_for_thirty_minutes(
         "max-age=1800",
         f"path=/api/v1/examinee-reports/{checkup_result.result_key}",
     }
-    assert decode_examinee_token(token, TEST_JWT_SECRET) == checkup_result.result_key
+    claims = decode_examinee_token(token, TEST_JWT_SECRET)
+    assert (claims.report_key, claims.expires_at) == (checkup_result.result_key, expires_at)
     # 토큰은 쿠키로만 준다
     assert token not in response.text
     assert portone.requests[-1].url.path == f"/certifications/{_VERIFICATION_ID}"

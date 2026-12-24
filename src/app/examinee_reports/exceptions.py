@@ -1,4 +1,9 @@
-from app.core.exceptions import BadGatewayError, ForbiddenError, NotFoundError
+from app.core.exceptions import (
+    BadGatewayError,
+    ForbiddenError,
+    NotFoundError,
+    UnauthorizedError,
+)
 
 
 class ExamineeReportNotFoundError(NotFoundError):
@@ -6,6 +11,13 @@ class ExamineeReportNotFoundError(NotFoundError):
 
     code = "EXAMINEE_REPORT_NOT_FOUND"
     message = "볼 수 있는 보고서가 없습니다."
+
+
+class IdentityVerificationRequiredError(UnauthorizedError):
+    """본인인증을 하지 않았거나, 시간이 지났거나, 다른 보고서에서 본인인증했다."""
+
+    code = "IDENTITY_VERIFICATION_REQUIRED"
+    message = "본인인증이 필요합니다."
 
 
 class ExamineeIdentityMismatchError(ForbiddenError):

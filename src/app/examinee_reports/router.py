@@ -1,12 +1,13 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Response, status
+from fastapi import APIRouter, Cookie, Depends, Path, Response, status
 
 from app.core.config import Settings, get_settings
 from app.core.responses import ApiResponse, ok
 from app.examinee_reports.dependencies import get_examinee_report_service
 from app.examinee_reports.schemas import (
     ExamineeReportEntranceResponse,
+    ExamineeReportResponse,
     IdentityVerificationRequest,
     IdentityVerificationResponse,
 )
@@ -71,3 +72,28 @@ async def verify_examinee_identity(
         samesite="strict",
     )
     return ok(IdentityVerificationResponse(expires_at=session.expires_at))
+
+
+@router.get(
+    "/{reportKey}/report",
+    response_model=ApiResponse[ExamineeReportResponse],
+    status_code=status.HTTP_200_OK,
+    summary="수검자 보고서 조회",
+)
+async def get_examinee_report(
+    report_key: Annotated[str, _ReportKey],
+    response: Response,
+    service: Annotated[ExamineeReportService, Depends(get_examinee_report_service)],
+    token: Annotated[str | None, Cookie(alias=EXAMINEE_COOKIE_NAME)] = None,
+) -> ApiResponse[ExamineeReportResponse]:
+    """본인인증을 마친 수검자에게 가장 최근에 발송성공한 보고서를 준다.
+
+    발송한 뒤 검사값을 고쳤어도 정정 발송이 성공하기 전에는 보냈던 내용이다.
+    열 때마다 수검자 열람 기록(VIEW)을 남긴다. 본인인증 시간은 연장되지 않는다.
+
+    - 401 IDENTITY_VERIFICATION_REQUIRED: 본인인증 안 함, 30분이 지남, 다른 보고서에서 본인인증함
+    - 404 EXAMINEE_REPORT_NOT_FOUND: 없는 링크, 발송성공한 적 없음, 등록하고 2년이 지남
+    """
+    # 여럿이 쓰는 기기에 건강정보가 남지 않게 브라우저가 저장하지 못하게 한다
+    response.headers["Cache-Control"] = "no-store"
+    return ok(await service.get_report(report_key, token))

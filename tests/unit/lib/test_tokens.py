@@ -182,11 +182,11 @@ def test_hash_token_same_token_returns_same_sha256_hex() -> None:
 
 
 def test_examinee_token_round_trip() -> None:
-    token = encode_examinee_token(
-        report_key="report-key", expires_at=_expires_in(1800), secret=_SECRET
-    )
+    expires_at = _expires_in(1800)
+    token = encode_examinee_token(report_key="report-key", expires_at=expires_at, secret=_SECRET)
 
-    assert decode_examinee_token(token, _SECRET) == "report-key"
+    claims = decode_examinee_token(token, _SECRET)
+    assert (claims.report_key, claims.expires_at) == ("report-key", expires_at)
     # 보고서 키와 만료 시각만 들어 있다
     assert set(jwt.decode(token, options={"verify_signature": False})) == {"report_key", "exp"}
 

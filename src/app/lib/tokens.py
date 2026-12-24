@@ -53,6 +53,12 @@ class RefreshTokenClaims:
     expires_at: datetime
 
 
+@dataclass(frozen=True)
+class ExamineeTokenClaims:
+    report_key: str
+    expires_at: datetime
+
+
 def encode_access_token(
     *, user_key: str, refresh_token_hash: str, expires_at: datetime, secret: str
 ) -> str:
@@ -95,12 +101,15 @@ def encode_examinee_token(*, report_key: str, expires_at: datetime, secret: str)
     return jwt.encode(payload, secret, algorithm=_EXAMINEE_ALGORITHM)
 
 
-def decode_examinee_token(token: str, secret: str) -> str:
-    """본인인증한 보고서의 키. 만료면 TokenExpiredError, 그 밖은 InvalidTokenError."""
+def decode_examinee_token(token: str, secret: str) -> ExamineeTokenClaims:
+    """서명·만료·필수 값을 확인한다. 만료면 TokenExpiredError, 그 밖은 InvalidTokenError."""
     payload = _decode(token, secret, _EXAMINEE_ALGORITHM, _EXAMINEE_REQUIRED_CLAIMS)
     try:
-        return _text(payload["report_key"])
-    except ValueError as error:
+        return ExamineeTokenClaims(
+            report_key=_text(payload["report_key"]),
+            expires_at=datetime.fromtimestamp(payload["exp"], UTC),
+        )
+    except (KeyError, TypeError, ValueError) as error:
         raise InvalidTokenError() from error
 
 
