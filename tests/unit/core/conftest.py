@@ -38,6 +38,10 @@ _BASE_ENV = {
     # 개발·운영으로 앱을 만들 때 필수 값. 연결하지 않는다
     "MSGHUB_DATABASE_URL": "mysql://unit:unit@127.0.0.1:2/msg_hub",  # pragma: allowlist secret
     "ADOC_WEB_URL": "https://checkup.invalid",
+    "PORTONE_API_KEY": "unit-test-only-portone-key",  # pragma: allowlist secret
+    "PORTONE_API_SECRET": "unit-test-only-portone-secret",  # pragma: allowlist secret
+    # 로컬 .env 에 켜 두었어도 개발·운영으로 앱을 만드는 시험이 막히지 않게 한다
+    "EXAMINEE_LOCAL_VERIFICATION_ENABLED": "false",
 }
 
 

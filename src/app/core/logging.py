@@ -24,6 +24,10 @@ _STDLIB_LOGGERS = ("uvicorn", "uvicorn.error", "gunicorn", "gunicorn.error", "to
 # 접근 로그는 RequestContextMiddleware 가 요청 ID 와 함께 남기므로 서버의 접근 로그는 끈다.
 _SILENCED_LOGGERS = ("uvicorn.access", "gunicorn.access")
 
+# httpx 는 요청 주소를 로그로 남긴다. 포트원은 주소에 본인인증 번호가 들어 있어 남기지 않는다.
+# 요청 결과는 integrations/portone 이 인증 번호 없이 따로 남긴다.
+_HTTPX_HIDDEN_URL = "https://api.iamport.kr/"
+
 _CONSOLE_FORMAT = (
     "<green>{time:HH:mm:ss.SSS}</green> | <level>{level: <8}</level> | "
     "<cyan>{name}</cyan> | <level>{message}</level> | {extra}"
@@ -47,6 +51,12 @@ def configure_logging(settings: Settings) -> None:
         stdlib_logger.propagate = True
     for name in _SILENCED_LOGGERS:
         logging.getLogger(name).disabled = True
+    # 같은 함수는 여러 번 더해도 한 번만 붙는다
+    logging.getLogger("httpx").addFilter(_is_httpx_url_loggable)
+
+
+def _is_httpx_url_loggable(record: logging.LogRecord) -> bool:
+    return _HTTPX_HIDDEN_URL not in record.getMessage()
 
 
 def _write_json(message: Any) -> None:

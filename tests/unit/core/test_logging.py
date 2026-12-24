@@ -5,6 +5,7 @@ import logging
 from collections.abc import Iterator
 from typing import Any
 
+import httpx
 import pytest
 from loguru import logger
 from pydantic import SecretStr
@@ -88,3 +89,16 @@ def test_stdlib_debug_below_log_level_is_dropped(capsys: pytest.CaptureFixture[s
     logging.getLogger("tortoise.db_client").debug("SELECT 1")
 
     assert _json_lines(capsys) == []
+
+
+@pytest.mark.usefixtures("json_logging")
+async def test_httpx_log_hides_only_portone_url(capsys: pytest.CaptureFixture[str]) -> None:
+    # 실제 httpx 로 보내 httpx 가 로그 문구를 바꿔도 알아챈다
+    transport = httpx.MockTransport(lambda request: httpx.Response(200))
+    async with httpx.AsyncClient(transport=transport) as client:
+        await client.get("https://api.iamport.kr/certifications/imp_123456789012")
+        await client.get("https://innerpink.test/queue")
+
+    [line] = _json_lines(capsys)
+    assert line["logger"] == "httpx"
+    assert "https://innerpink.test/queue" in line["event"]

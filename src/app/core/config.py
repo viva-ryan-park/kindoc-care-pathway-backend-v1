@@ -91,6 +91,16 @@ class Settings(BaseSettings):
     # 미리보기 토큰 유효 시간(초). 웹이 미리보기를 열 때마다 새로 받는다 (10초).
     innerpink_preview_token_seconds: int = Field(default=10, ge=1)
 
+    # 포트원(V1) 휴대폰 본인인증 키. 수검자가 보고서를 열 때 본인인지 확인한다.
+    # 개발·QA·운영은 필수. 로컬·테스트는 없으면 본인인증이 실패한다.
+    portone_api_key: SecretStr | None = None
+    portone_api_secret: SecretStr | None = None
+    portone_connect_timeout_seconds: float = Field(default=3, gt=0)
+    portone_read_timeout_seconds: float = Field(default=10, gt=0)
+    # 로컬에서만 포트원 없이 본인인증을 확인한다. 기본은 꺼짐이고 개발·QA·운영에서 켜면 앱이
+    # 시작하지 않는다. ENVIRONMENT 가 빠지면 local 로 뜨므로 따로 켜야만 동작하게 한다.
+    examinee_local_verification_enabled: bool = False
+
     # 메시지허브(LG U+) msg_hub DB 접속 주소. 개발·QA·운영은 필수, 로컬·테스트는 없으면
     # 알림톡을 메시지허브에 넣지 않고 건너뛴다. 비밀번호가 들어 있다.
     msghub_database_url: SecretStr | None = None
@@ -128,6 +138,22 @@ class Settings(BaseSettings):
             raise ValueError("MSGHUB_DATABASE_URL 은 개발·QA·운영에서 필수다")
         if not self.adoc_web_url:
             raise ValueError("ADOC_WEB_URL 은 개발·QA·운영에서 필수다")
+        return self
+
+    @model_validator(mode="after")
+    def _require_identity_verification_outside_local(self) -> Self:
+        """개발·QA·운영에서 수검자 본인인증이 빠지거나 풀린 채로 시작하지 않는다."""
+        if self.environment in ("local", "test"):
+            return self
+        if self.examinee_local_verification_enabled:
+            raise ValueError("EXAMINEE_LOCAL_VERIFICATION_ENABLED 는 로컬에서만 켤 수 있다")
+        for name, value in (
+            ("PORTONE_API_KEY", self.portone_api_key),
+            ("PORTONE_API_SECRET", self.portone_api_secret),
+        ):
+            # 빈 문자열도 없는 것으로 본다. SecretStr 은 비어 있으면 거짓이다
+            if not value:
+                raise ValueError(f"{name} 은 개발·QA·운영에서 필수다")
         return self
 
     @model_validator(mode="after")

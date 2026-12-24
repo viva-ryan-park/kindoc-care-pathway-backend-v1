@@ -19,6 +19,7 @@ from app.integrations.innerpink.dependencies import (
 )
 from app.integrations.innerpink.preview_tokens import PreviewTokenIssuer
 from app.integrations.msghub.dependencies import get_msghub_client
+from app.integrations.portone.dependencies import get_portone_client
 from tests.rsa_test_keys import TEST_PREVIEW_PRIVATE_KEY
 from tests.totp_test_keys import TEST_TOTP_ENCRYPTION_KEY
 
@@ -49,6 +50,8 @@ def _settings(**overrides: Any) -> Settings:
         "innerpink_result_page_base_url": "https://innerpink-result.test",
         "msghub_database_url": SecretStr(_MSGHUB_URL),
         "adoc_web_url": "https://checkup.test",
+        "portone_api_key": SecretStr("unit-test-only-portone-key"),
+        "portone_api_secret": SecretStr("unit-test-only-portone-secret"),
     }
     return Settings(_env_file=None, **(values | overrides))
 
@@ -84,6 +87,49 @@ def test_get_health_age_client_in_local_is_enabled_only_with_url(
     )
 
     assert client.enabled is enabled
+
+
+@pytest.mark.parametrize("environment", ["dev", "qa", "prod"])
+@pytest.mark.parametrize("name", ["portone_api_key", "portone_api_secret"])
+@pytest.mark.parametrize("value", [None, SecretStr("")])
+def test_settings_missing_portone_key_outside_local_fails(
+    environment: str, name: str, value: SecretStr | None
+) -> None:
+    with pytest.raises(ValidationError, match=f"{name.upper()} 은"):
+        _settings(environment=environment, **{name: value})
+
+
+@pytest.mark.parametrize("environment", ["dev", "qa", "prod"])
+def test_settings_local_verification_outside_local_fails(environment: str) -> None:
+    with pytest.raises(ValidationError, match="EXAMINEE_LOCAL_VERIFICATION_ENABLED"):
+        _settings(environment=environment, examinee_local_verification_enabled=True)
+
+
+def test_settings_local_verification_is_off_when_environment_is_missing() -> None:
+    # ENVIRONMENT 와 포트원 키가 함께 빠진 배포. 로컬로 뜨지만 본인인증은 풀리지 않는다
+    settings = _settings(portone_api_key=None, portone_api_secret=None)
+
+    assert settings.environment == "local"
+    assert settings.examinee_local_verification_enabled is False
+    assert get_portone_client(settings).enabled is False
+
+
+def test_settings_local_verification_in_local_is_allowed() -> None:
+    settings = _settings(environment="local", examinee_local_verification_enabled=True)
+
+    assert settings.examinee_local_verification_enabled is True
+
+
+@pytest.mark.parametrize(
+    ("environment", "is_deleted"), [("local", False), ("dev", False), ("qa", False), ("prod", True)]
+)
+def test_get_portone_client_deletes_certification_only_in_prod(
+    environment: str, is_deleted: bool
+) -> None:
+    client = get_portone_client(_settings(environment=environment))
+
+    assert client.enabled is True
+    assert client._delete_after_read is is_deleted
 
 
 def test_settings_https_innerpink_url_in_prod_is_allowed() -> None:

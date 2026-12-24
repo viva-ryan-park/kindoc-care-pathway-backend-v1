@@ -55,6 +55,10 @@ async def app(database_url: str) -> AsyncIterator[FastAPI]:
     os.environ["INNERPINK_BASE_URL"] = "http://innerpink.invalid"
     # 로컬 .env 에 주소가 있어도 시험에서는 건강나이를 받지 않는다. 받는 시험은 바꿔 끼운다.
     os.environ["INNERPINK_RESULT_PAGE_BASE_URL"] = ""
+    # 로컬 .env 에 포트원 키나 로컬 통과가 있어도 시험에서는 쓰지 않는다
+    os.environ["PORTONE_API_KEY"] = ""
+    os.environ["PORTONE_API_SECRET"] = ""
+    os.environ["EXAMINEE_LOCAL_VERIFICATION_ENABLED"] = "false"
     os.environ["INNERPINK_API_KEY"] = TEST_INNERPINK_API_KEY
     os.environ["AI_CALLBACK_API_KEY"] = TEST_AI_CALLBACK_API_KEY
     os.environ["AI_USER_KEY_SECRET"] = TEST_AI_USER_KEY_SECRET
