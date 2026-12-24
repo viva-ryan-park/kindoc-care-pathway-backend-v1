@@ -15,7 +15,7 @@ from app.db.models import (
     CheckupResultDispatchStateLog,
 )
 from app.enums.accounts import AccountRole
-from app.enums.checkup_results import CheckupType, SendState, SummaryState
+from app.enums.checkup_results import CheckupType, SendState
 from app.lib.timezones import KST
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
@@ -37,7 +37,6 @@ async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
 async def _given_result(
     center: CheckupCenter,
     *,
-    summary_state: SummaryState = SummaryState.REGISTERED,
     send_state: SendState | None = None,
     writer: Account | None = None,
 ) -> tuple[CheckupResult, CheckupResultDispatch]:
@@ -56,10 +55,9 @@ async def _given_result(
         account=writer,
         resv_type="WALK_IN",
         target_phone="01012345678",
-        summary_state=summary_state,
         send_state=send_state,
         send_date=date(2026, 12, 3) if send_state else None,
-        send_edited_at=_OLD_EDITED_AT,
+        last_edited_at=_OLD_EDITED_AT,
     )
     return checkup_result, dispatch
 
@@ -97,9 +95,7 @@ async def test_reserve_send_sets_wait_date_editor_and_logs(client: AsyncClient) 
             send_date,
             reserver.id,
         )
-        assert saved.send_edited_at is not None
-        assert saved.send_edited_at > _OLD_EDITED_AT
-        assert saved.summary_state == SummaryState.REGISTERED
+        assert saved.last_edited_at > _OLD_EDITED_AT
         logs = await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch.id)
         assert [(log.state_type, log.state, log.send_date, log.account_id) for log in logs] == [
             ("SEND", "WAIT", send_date, reserver.id)
@@ -148,27 +144,6 @@ async def test_reserve_send_turns_off_changed_mark_and_keeps_correction_mark(
     assert response.status_code == 200, response.text
     saved = await CheckupResultDispatch.get(id=dispatch.id)
     assert (saved.is_changed_after_reservation, saved.is_correction_send_required) == (False, True)
-
-
-@pytest.mark.parametrize("summary_state", list(SummaryState))
-async def test_reserve_send_any_summary_state_reserves(
-    client: AsyncClient, summary_state: SummaryState
-) -> None:
-    # 등록하면 바로 발송할 수 있다. 종합소견 상태는 보지 않는다
-    headers = await _headers(client, await create_account(account_role=AccountRole.ADMIN))
-    checkup_result, dispatch = await _given_result(
-        await create_checkup_center(), summary_state=summary_state
-    )
-
-    response = await _reserve(
-        client,
-        headers,
-        {"checkupResultIds": [checkup_result.id], "sendDate": _tomorrow().isoformat()},
-    )
-
-    assert response.status_code == 200, response.text
-    saved = await CheckupResultDispatch.get(id=dispatch.id)
-    assert saved.send_state == SendState.WAIT
 
 
 async def test_reserve_send_missing_result_returns_404_with_ids(client: AsyncClient) -> None:

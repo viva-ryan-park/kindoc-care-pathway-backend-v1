@@ -306,9 +306,7 @@ async def test_list_evaluations_created_period_uses_evaluation_edited_at_in_kst(
     await _given_result(center, edited_at=_DAY_START + timedelta(days=1))
     # 다른 화면의 수정 시각은 보지 않는다
     other = await _given_result(center, edited_at=_DAY_START - timedelta(days=3))
-    await CheckupResultDispatch.filter(checkup_result_id=other.id).update(
-        summary_edited_at=_DAY_START, send_edited_at=_DAY_START
-    )
+    await CheckupResultDispatch.filter(checkup_result_id=other.id).update(last_edited_at=_DAY_START)
 
     data = await _list(client, await _admin_headers(client))
 

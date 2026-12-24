@@ -21,7 +21,7 @@ from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditActorType
 from app.enums.checkup_centers import CenterAccessScope
-from app.enums.checkup_results import CheckupType, SendState, SummaryKind, SummaryState
+from app.enums.checkup_results import CheckupType, SendState, SummaryKind
 from app.lib.timezones import to_kst
 from tests.access_reasons import register_access_reason
 from tests.factories.accounts import PASSWORD, create_account
@@ -62,8 +62,7 @@ async def _given_result(
         account=account,
         target_phone="01012345678",
         resv_type="WALK_IN",
-        summary_state=SummaryState.AI_SUMMARY_SUCCESS,
-        summary_edited_at=_EDITED_AT,
+        last_edited_at=_EDITED_AT,
     )
     return checkup_result, dispatch
 
@@ -104,9 +103,6 @@ async def test_get_checkup_result_returns_target_checkup_groups_and_latest_summa
     await CheckupResultSummary.create(
         dispatch=dispatch, summary="병원 소견", status=SummaryKind.HUMAN_PRIMARY
     )
-    await CheckupResultSummary.create(
-        dispatch=dispatch, summary="AI 소견", status=SummaryKind.AI_PRIMARY
-    )
 
     response = await _get(client, await _headers(client, writer), checkup_result.id)
 
@@ -122,7 +118,6 @@ async def test_get_checkup_result_returns_target_checkup_groups_and_latest_summa
     assert response.json()["data"] == {
         "id": checkup_result.id,
         "resvType": "WALK_IN",
-        "summaryState": "AI_SUMMARY_SUCCESS",
         "sendState": "AVAILABLE",
         "target": {
             "name": "홍길동",
@@ -187,7 +182,6 @@ async def test_get_checkup_result_returns_target_checkup_groups_and_latest_summa
                 ],
             },
         ],
-        "summary": {"summary": "AI 소견", "status": "AI_PRIMARY"},
         "hospitalSummary": "병원 소견",
         "editedAt": "2026-12-02T10:00:00+09:00",
         "createdAt": to_kst(dispatch.created_at).isoformat(timespec="seconds"),
@@ -203,7 +197,7 @@ async def test_get_checkup_result_without_summary_details_and_writer(client: Asy
     response = await _get(client, await _headers(client, admin), checkup_result.id)
 
     data = response.json()["data"]
-    assert (data["resultGroups"], data["summary"], data["accountName"]) == ([], None, None)
+    assert (data["resultGroups"], data["accountName"]) == ([], None)
     assert data["hospitalSummary"] is None
 
 
@@ -224,29 +218,6 @@ async def test_get_checkup_result_send_state_follows_follow_up_list_rule(
     assert response.json()["data"]["sendState"] == expected
 
 
-async def test_get_checkup_result_summary_skips_hospital_summary(client: AsyncClient) -> None:
-    # 병원 소견은 종합소견의 재료라 summary 에 넣지 않는다
-    center = await create_checkup_center()
-    checkup_result, dispatch = await _given_result(center)
-    headers = await _headers(client, await create_account(account_role=AccountRole.ADMIN))
-    await CheckupResultSummary.create(
-        dispatch=dispatch, summary="병원 소견", status=SummaryKind.HUMAN_PRIMARY
-    )
-
-    only_hospital = (await _get(client, headers, checkup_result.id)).json()["data"]
-    await CheckupResultSummary.create(
-        dispatch=dispatch, summary="AI 소견", status=SummaryKind.AI_SECONDARY
-    )
-    await CheckupResultSummary.create(
-        dispatch=dispatch, summary="고친 병원 소견", status=SummaryKind.HUMAN_PRIMARY
-    )
-    after_ai = (await _get(client, headers, checkup_result.id)).json()["data"]
-
-    assert (only_hospital["summary"], only_hospital["hospitalSummary"]) == (None, "병원 소견")
-    assert after_ai["summary"] == {"summary": "AI 소견", "status": "AI_SECONDARY"}
-    assert after_ai["hospitalSummary"] == "고친 병원 소견"
-
-
 async def test_get_checkup_result_hospital_summary_is_latest_and_cleared_is_null(
     client: AsyncClient,
 ) -> None:
@@ -259,9 +230,6 @@ async def test_get_checkup_result_hospital_summary_is_latest_and_cleared_is_null
     await CheckupResultSummary.create(
         dispatch=dispatch, summary="고친 소견", status=SummaryKind.HUMAN_PRIMARY
     )
-    await CheckupResultSummary.create(
-        dispatch=dispatch, summary="확정 소견", status=SummaryKind.HUMAN_CONFIRMED
-    )
 
     latest = (await _get(client, headers, checkup_result.id)).json()["data"]
     # 지우면 빈 글 한 줄이 쌓인다
@@ -271,7 +239,6 @@ async def test_get_checkup_result_hospital_summary_is_latest_and_cleared_is_null
     cleared = (await _get(client, headers, checkup_result.id)).json()["data"]
 
     assert latest["hospitalSummary"] == "고친 소견"
-    assert latest["summary"] == {"summary": "확정 소견", "status": "HUMAN_CONFIRMED"}
     assert cleared["hospitalSummary"] is None
 
 

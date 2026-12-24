@@ -1,7 +1,7 @@
-"""AI 서버(이너핑크)에 종합소견 생성을 요청한다.
+"""AI 서버(이너핑크)에 검진 결과를 보내고 유소견 판정을 받는다.
 
 검진 결과를 저장한 트랜잭션이 끝난 뒤에 부른다. DB 를 잠근 채 바깥 서버를 기다리지 않는다.
-보낸 결과(소견생성중·소견생성실패)는 따로 트랜잭션을 열어 상태와 이력을 함께 남긴다.
+보낸 결과(분류중·분류실패)는 따로 트랜잭션을 열어 상태와 이력을 함께 남긴다.
 """
 
 import hashlib
@@ -40,7 +40,6 @@ from app.enums.checkup_results import (
     CheckupType,
     EvaluationLevel,
     EvaluationState,
-    SummaryState,
 )
 from app.integrations.innerpink.client import InnerpinkClient
 from app.integrations.innerpink.exceptions import InnerpinkNotFoundError, InnerpinkRequestError
@@ -161,46 +160,27 @@ class AiSummaryService:
             raise AiSummaryAccessDeniedError()
         return dispatch
 
-    async def request_summary(self, request: AiSummaryRequestData) -> SummaryState:
-        """검진 결과 하나를 AI 서버에 보내고 바뀐 종합소견 상태를 돌려준다.
+    async def request_summary(self, request: AiSummaryRequestData) -> None:
+        """검진 결과 하나를 AI 서버에 보내고 유소견 상태를 바꾼다.
 
         - 등록: 큐 등록. 수정·덮어쓰기: 큐 재등록, AI 서버에 없으면(404) 큐 등록
-        - 받으면 소견생성중, 못 보내면 소견생성실패. 등록·수정 자체는 실패로 돌리지 않는다.
-        - 보내는 사이에 상태가 등록완료가 아니게 됐으면(다른 수정 등) 상태를 덮지 않는다.
+        - 받으면 분류중, 못 보내면 분류실패. 등록·수정 자체는 실패로 돌리지 않는다.
         """
         dispatch = await self.repository.find_dispatch(request.checkup_result_id)
         if dispatch is None:
             logger.warning(
                 "ai_summary_request_skipped", checkup_result_id=request.checkup_result_id
             )
-            return SummaryState.REGISTERED
+            return
         details = await self.repository.find_details(request.checkup_result_id)
         prefix = _RE_ENQUEUE_PREFIX if request.is_update else _ENQUEUE_PREFIX
         queue_request = self._queue_request(dispatch, details, new_transaction_id(prefix))
         is_sent = await self._send(queue_request, request.is_update)
-        state = SummaryState.AI_SUMMARY_PROCESSING if is_sent else SummaryState.AI_SUMMARY_FAIL
         async with in_transaction(DEFAULT_CONNECTION):
             locked = await self.repository.get_dispatch_for_update(dispatch.id)
-            # 유소견은 같은 요청으로 함께 판정한다. 종합소견 상태와 따로 바꾼다
             await self._mark_evaluation_requested(
                 locked, request.checkup_result_id, is_sent, queue_request.transaction_id
             )
-            if locked.summary_state != SummaryState.REGISTERED:
-                logger.warning(
-                    "ai_summary_state_kept",
-                    checkup_result_id=request.checkup_result_id,
-                    summary_state=locked.summary_state,
-                )
-                return locked.summary_state
-            await self.repository.update_ai_requested(
-                dispatch.id,
-                summary_state=state,
-                transaction_id=queue_request.transaction_id,
-                requested_at=datetime.now(UTC),
-            )
-            # 변경자 없음 = 시스템
-            await self.repository.create_summary_state_log(dispatch.id, state, None)
-        return state
 
     async def _mark_evaluation_requested(
         self,

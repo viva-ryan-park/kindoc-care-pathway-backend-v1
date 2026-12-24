@@ -1,4 +1,4 @@
-"""검진 결과·진행 상태·종합소견·상태 이력 테이블 제약 통합 테스트 (실제 MySQL)."""
+"""검진 결과·진행 상태·병원 소견·상태 이력 테이블 제약 통합 테스트 (실제 MySQL)."""
 
 from datetime import UTC, date, datetime
 from typing import Any
@@ -32,7 +32,6 @@ from app.enums.checkup_results import (
     ReservationType,
     SendState,
     SummaryKind,
-    SummaryState,
 )
 from tests.factories.accounts import create_account
 from tests.factories.checkup_centers import create_checkup_center
@@ -52,7 +51,6 @@ async def test_create_dispatch_sets_default_states() -> None:
     dispatch = await create_checkup_result_dispatch()
 
     saved = await CheckupResultDispatch.get(id=dispatch.id)
-    assert saved.summary_state == SummaryState.REGISTERED
     assert saved.send_state is None
     assert saved.evaluation_state == EvaluationState.REGISTERED
     assert saved.is_third_party is True
@@ -62,7 +60,7 @@ async def test_create_dispatch_stores_enum_names_as_strings() -> None:
     dispatch = await create_checkup_result_dispatch()
 
     rows = await connections.get("default").execute_query_dict(
-        "SELECT r.checkup_type, d.resv_type, d.summary_state, d.evaluation_state "
+        "SELECT r.checkup_type, d.resv_type, d.evaluation_state "
         "FROM checkup_result_dispatches d JOIN checkup_results r ON r.id = d.checkup_result_id "
         "WHERE d.id = %s",
         [dispatch.id],
@@ -71,21 +69,9 @@ async def test_create_dispatch_stores_enum_names_as_strings() -> None:
         {
             "checkup_type": "TOTAL",
             "resv_type": "WALK_IN",
-            "summary_state": "REGISTERED",
             "evaluation_state": "REGISTERED",
         }
     ]
-
-
-async def test_update_dispatch_summary_state_stores_longest_name() -> None:
-    dispatch = await create_checkup_result_dispatch()
-
-    await CheckupResultDispatch.filter(id=dispatch.id).update(
-        summary_state=SummaryState.AI_SUMMARY_PROCESSING
-    )
-
-    saved = await CheckupResultDispatch.get(id=dispatch.id)
-    assert saved.summary_state == SummaryState.AI_SUMMARY_PROCESSING
 
 
 async def test_create_second_dispatch_for_same_result_raises_integrity_error() -> None:
@@ -100,12 +86,12 @@ async def test_delete_checkup_result_deletes_details_dispatch_summaries_and_logs
     dispatch = await create_checkup_result_dispatch()
     await create_checkup_result_detail(checkup_result=await dispatch.checkup_result)
     await CheckupResultSummary.create(
-        dispatch=dispatch, summary="소견", status=SummaryKind.AI_PRIMARY
+        dispatch=dispatch, summary="소견", status=SummaryKind.HUMAN_PRIMARY
     )
     await CheckupResultDispatchStateLog.create(
         dispatch=dispatch,
-        state_type=DispatchStateType.SUMMARY,
-        state=SummaryState.AI_SUMMARY_PROCESSING,
+        state_type=DispatchStateType.SEND,
+        state=FollowUpSendState.AVAILABLE,
     )
 
     await CheckupResult.filter(id=dispatch.checkup_result_id).delete()
@@ -231,13 +217,13 @@ async def test_delete_account_keeps_rows_without_account() -> None:
     dispatch = await create_checkup_result_dispatch()
     await CheckupResultDispatch.filter(id=dispatch.id).update(account_id=account.id)
     summary = await CheckupResultSummary.create(
-        dispatch=dispatch, summary="확정", account=account, status=SummaryKind.HUMAN_CONFIRMED
+        dispatch=dispatch, summary="소견", account=account, status=SummaryKind.HUMAN_PRIMARY
     )
     log = await CheckupResultDispatchStateLog.create(
         dispatch=dispatch,
         account=account,
-        state_type=DispatchStateType.SUMMARY,
-        state=SummaryState.SUMMARY_CONFIRM,
+        state_type=DispatchStateType.SEND,
+        state=SendState.WAIT,
     )
 
     await Account.filter(id=account.id).delete()
@@ -329,50 +315,33 @@ async def test_delete_checkup_result_details_deletes_only_that_result() -> None:
     assert await CheckupResultDetail.exists(id=other.id)
 
 
-async def test_reset_walk_in_dispatch_changes_writer_consent_and_summary_state_only() -> None:
+async def test_overwrite_walk_in_dispatch_changes_writer_consent_and_edited_at_only() -> None:
     dispatch = await create_checkup_result_dispatch()
     await CheckupResultDispatch.filter(id=dispatch.id).update(
-        summary_state=SummaryState.AI_SUMMARY_SUCCESS,
         evaluation_state=EvaluationState.AI_SUCCESS,
         is_third_party=False,
         resv_type=ReservationType.ADOC,
     )
     account = await create_account()
 
-    await CheckupResultRepository().reset_walk_in_dispatch(
+    await CheckupResultRepository().overwrite_walk_in_dispatch(
         dispatch.id,
         CheckupResultDispatchCreateData(
             account_id=account.id,
             target_phone="01099998888",
             is_third_party=True,
-            summary_edited_at=_EDITED_AT,
+            last_edited_at=_EDITED_AT,
         ),
     )
 
     saved = await CheckupResultDispatch.get(id=dispatch.id)
     assert saved.account_id == account.id
     assert saved.is_third_party is True
-    assert saved.summary_state == SummaryState.REGISTERED
-    assert saved.summary_edited_at == _EDITED_AT
+    assert saved.last_edited_at == _EDITED_AT
     assert saved.evaluation_state == EvaluationState.AI_SUCCESS
     assert saved.resv_type == ReservationType.ADOC
     assert saved.target_phone == "01012345678"
     assert saved.send_state is None
-
-
-async def test_create_summary_state_log_saves_summary_type_state_and_account() -> None:
-    dispatch = await create_checkup_result_dispatch()
-    account = await create_account()
-
-    await CheckupResultRepository().create_summary_state_log(
-        dispatch.id, SummaryState.REGISTERED, account.id
-    )
-
-    log = await CheckupResultDispatchStateLog.get(dispatch_id=dispatch.id)
-    assert log.state_type == DispatchStateType.SUMMARY
-    assert log.state == SummaryState.REGISTERED
-    assert log.account_id == account.id
-    assert log.send_date is None
 
 
 async def test_has_been_sent_looks_only_at_own_send_success_log() -> None:

@@ -38,7 +38,7 @@ from app.checkup_results.schemas import (
 from app.db.config import DEFAULT_CONNECTION
 from app.db.models import CheckupResult, CheckupResultDispatch
 from app.enums.audit_logs import AuditAction, AuditTargetType
-from app.enums.checkup_results import ReservationType, SendState, SummaryKind, SummaryState
+from app.enums.checkup_results import ReservationType, SendState, SummaryKind
 from app.lib.timezones import KST
 
 # 감사 기록에 남기는 등록 방법
@@ -67,8 +67,8 @@ class CheckupResultService:
     ) -> CheckupResultCreateResponse:
         """현장 검진 결과를 하나 등록하고 감사 기록을 남긴다.
 
-        결과, 결과 값, 진행 상태(현장·등록완료), 병원 소견을 한 트랜잭션에 저장한다.
-        저장한 뒤 AI 서버에 큐 등록을 보내고 바뀐 종합소견 상태를 돌려준다 (못 보내도 등록은 성공).
+        결과, 결과 값, 진행 상태(현장·발송가능), 병원 소견을 한 트랜잭션에 저장한다.
+        저장한 뒤 AI 서버에 큐 등록을 보낸다 (못 보내도 등록은 성공).
 
         - 정보제공동의 거짓: ThirdPartyConsentRequiredError (422)
         - 빈 결과 값: CheckupResultValueEmptyError (422)
@@ -100,10 +100,10 @@ class CheckupResultService:
             if duplicated is None:
                 raise
             raise duplicated from error
-        summary_state = await self.ai_summary_service.request_summary(
+        await self.ai_summary_service.request_summary(
             AiSummaryRequestData(checkup_result_id=checkup_result_id, is_update=False)
         )
-        return CheckupResultCreateResponse(id=checkup_result_id, summary_state=summary_state)
+        return CheckupResultCreateResponse(id=checkup_result_id)
 
     async def save_bulk_checkup_result(
         self, data: WalkInCheckupResultData, account: CurrentAccount, client: ClientInfo
@@ -111,10 +111,9 @@ class CheckupResultService:
         """일괄 등록 한 줄을 저장한다. 같은 결과가 있으면 덮어쓴다.
 
         검사는 개별 등록과 같고, 같은 결과가 있을 때만 다르다.
-        결과 값을 모두 바꾸고 종합소견 상태를 등록완료로 되돌린다. 발송 상태와 관계없이 덮어쓰고,
-        발송 상태와 발송일은 그대로 둔다. 검사값이 바뀌면 예약 후 결과 변경, 정정 발송 필요를
-        켠다. 병원 소견은 지금과 다를 때만 한 줄 더하고,
-        비어 있으면 그대로 둔다.
+        결과 값을 모두 바꾼다. 발송 상태와 관계없이 덮어쓰고, 발송 상태와 발송일은 그대로 둔다.
+        검사값이 바뀌면 예약 후 결과 변경, 정정 발송 필요를 켠다.
+        병원 소견은 지금과 다를 때만 한 줄 더하고, 비어 있으면 그대로 둔다.
         """
         prepared = await self._prepare(data, account)
         try:
@@ -148,10 +147,10 @@ class CheckupResultService:
     ) -> CheckupResultCreateResponse:
         """검진 결과를 고친다. 등록할 때 넣은 모든 칸을 바꾼다.
 
-        결과 값은 모두 바꾸고, 종합소견 상태는 등록완료로 되돌린다.
+        결과 값은 모두 바꾼다.
         발송 상태와 관계없이 고치고, 발송 상태와 발송일은 그대로 둔다.
         검사값이 바뀌면 예약 후 결과 변경, 정정 발송 필요를 켠다.
-        저장한 뒤 AI 서버에 큐 재등록을 보내고, 바뀐 종합소견 상태를 돌려준다.
+        저장한 뒤 AI 서버에 큐 재등록을 보낸다 (못 보내도 수정은 성공).
         병원 소견이 지금과 다르면 한 줄 더한다(지우면 빈 글).
         검사는 등록과 같고, 그 앞에 아래를 본다.
 
@@ -200,7 +199,6 @@ class CheckupResultService:
                 )
                 if is_value_changed:
                     await self._mark_value_changed(dispatch)
-                await self._log_registered(dispatch.id, account)
                 if prepared.hospital_summary != hospital_summary:
                     # 지우면 빈 글 한 줄을 쌓는다
                     await self._create_hospital_summary(
@@ -227,10 +225,10 @@ class CheckupResultService:
             if duplicated is None:
                 raise
             raise duplicated from error
-        summary_state = await self.ai_summary_service.request_summary(
+        await self.ai_summary_service.request_summary(
             AiSummaryRequestData(checkup_result_id=checkup_result_id, is_update=True)
         )
-        return CheckupResultCreateResponse(id=checkup_result_id, summary_state=summary_state)
+        return CheckupResultCreateResponse(id=checkup_result_id)
 
     async def _is_value_changed(self, checkup_result_id: int, prepared: _PreparedResult) -> bool:
         """저장된 결과 값과 하나라도 다른지. 항목이 늘거나 준 것도 바뀐 것이다.
@@ -311,7 +309,6 @@ class CheckupResultService:
         dispatch = await self.repository.create_walk_in_dispatch(
             checkup_result.id, _dispatch_data(prepared, account)
         )
-        await self._log_registered(dispatch.id, account)
         # 등록하면 바로 발송가능이다. 수정·덮어쓰기는 발송 이력에 남기지 않는다
         await self.repository.create_send_available_log(dispatch.id, account.id)
         if prepared.hospital_summary:
@@ -326,22 +323,17 @@ class CheckupResultService:
         await self.repository.update_checkup_type(checkup_result_id, prepared.data.checkup_type)
         await self.repository.delete_checkup_result_details(checkup_result_id)
         await self.repository.create_checkup_result_details(checkup_result_id, prepared.details)
-        await self.repository.reset_walk_in_dispatch(dispatch.id, _dispatch_data(prepared, account))
+        await self.repository.overwrite_walk_in_dispatch(
+            dispatch.id, _dispatch_data(prepared, account)
+        )
         if is_value_changed:
             await self._mark_value_changed(dispatch)
-        await self._log_registered(dispatch.id, account)
         if (
             prepared.hospital_summary
             and prepared.hospital_summary
             != await self.repository.find_latest_hospital_summary(dispatch.id)
         ):
             await self._create_hospital_summary(dispatch.id, prepared.hospital_summary, account)
-
-    async def _log_registered(self, dispatch_id: int, account: CurrentAccount) -> None:
-        # 등록·덮어쓰기·수정은 종합소견 상태를 등록완료로 정한다 (상태 이력).
-        await self.repository.create_summary_state_log(
-            dispatch_id, SummaryState.REGISTERED, account.id
-        )
 
     async def _create_hospital_summary(
         self, dispatch_id: int, summary: str, account: CurrentAccount
@@ -477,7 +469,7 @@ def _dispatch_data(
         account_id=account.id,
         target_phone=prepared.data.target_phone,
         is_third_party=prepared.data.is_third_party,
-        summary_edited_at=datetime.now(UTC),
+        last_edited_at=datetime.now(UTC),
     )
 
 

@@ -175,7 +175,7 @@ class EvaluationService:
     async def list_evaluations(
         self, query: EvaluationListQuery, account: CurrentAccount, client: ClientInfo
     ) -> EvaluationListResponse:
-        """유소견 현황 목록. 범위·기간·열람 기록은 종합소견·추적관찰 목록과 같다.
+        """유소견 현황 목록. 범위·기간·열람 기록은 추적관찰 목록과 같다.
 
         병원 담당자는 접근 범위 안의 운영 센터만 본다. 기간을 주지 않으면 종료일은 오늘(KST),
         시작일은 종료일 90일 전이다. 검색어를 넣은 조회만 열람 기록에 SEARCH 와 검색 조건을 남긴다.

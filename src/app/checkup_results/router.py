@@ -64,7 +64,6 @@ async def update_checkup_result(
 
     hospitalSummary 는 꼭 보낸다. 지금 병원 소견과 같으면 그대로, 다르면 새 글로,
     빈 글이나 null 이면 지운다 (앞의 글은 기록으로 남는다).
-    종합소견 상태는 등록완료로 되돌린다.
     발송 상태와 관계없이 고칠 수 있고, 발송 상태와 발송일은 그대로다.
 
     - 403 CENTER_ACCESS_DENIED: 병원 담당자가 범위 밖 결과를 고침, 범위 밖 센터로 옮김

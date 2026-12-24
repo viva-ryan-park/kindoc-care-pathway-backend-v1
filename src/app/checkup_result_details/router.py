@@ -24,7 +24,7 @@ async def get_checkup_result(
     client: Annotated[ClientInfo, Depends(get_client_info)],
     service: Annotated[CheckupResultDetailService, Depends(get_checkup_result_detail_service)],
 ) -> ApiResponse[CheckupResultDetailResponse]:
-    """수검자, 검진 정보, 중분류별 결과 값, 가장 최근 소견. 볼 때마다 열람 기록(VIEW)을 남긴다.
+    """수검자, 검진 정보, 중분류별 결과 값, 병원 소견. 볼 때마다 열람 기록(VIEW)을 남긴다.
 
     병원 담당자는 접근 범위 안의 운영 센터만 본다.
 

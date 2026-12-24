@@ -15,14 +15,13 @@ from app.enums.checkup_results import (
     ReservationType,
     SendState,
     SummaryKind,
-    SummaryState,
 )
 
 
 class CheckupResult(Model, BaseMixin):
     """검진 결과 한 건.
 
-    종합소견은 CheckupResultSummary 에 둔다.
+    병원 소견은 CheckupResultSummary 에 둔다.
     """
 
     target_name = fields.CharField(max_length=50, default="", description="수검자 이름")
@@ -105,9 +104,8 @@ class CheckupResultDetail(Model, BaseMixin):
 class CheckupResultDispatch(Model, BaseMixin):
     """검진 결과 한 건의 진행 상태.
 
-    종합소견 생성, 추적관찰 보고서, 유소견 현황 목록의 한 줄이다. 검진 결과 하나에 한 줄이다.
+    검진 결과, 추적관찰 보고서, 유소견 현황 목록의 한 줄이다. 검진 결과 하나에 한 줄이다.
     수검자·센터·검진 타입·검진일은 검진 결과에서 읽는다.
-    종합소견 상태와 발송 상태는 summary_state 와 send_state 로 나눠 둔다.
     """
 
     checkup_result: fields.OneToOneRelation[CheckupResult] = fields.OneToOneField(
@@ -128,15 +126,6 @@ class CheckupResultDispatch(Model, BaseMixin):
     resv_type = fields.CharEnumField(ReservationType, max_length=20, description="예약 방식")
     target_phone = fields.CharField(max_length=50, description="수검자 연락처. 발송에 쓴다")
     is_third_party = fields.BooleanField(default=True, description="정보제공동의")
-    # 규칙(.claude/rules/db.md)의 max_length=20 대신 30 이다. 기존 이름 AI_SUMMARY_PROCESSING 이
-    # 21자라 그대로 쓰려고 늘렸다.
-    summary_state = fields.CharEnumField(
-        SummaryState,
-        max_length=30,
-        default=SummaryState.REGISTERED,
-        db_index=True,
-        description="종합소견 상태",
-    )
     send_state = fields.CharEnumField(
         SendState,
         max_length=20,
@@ -145,12 +134,10 @@ class CheckupResultDispatch(Model, BaseMixin):
         description="발송 상태. 발송예약 전에는 비어 있다",
     )
     send_date = fields.DateField(null=True, description="발송(예정)일")
-    # 관리자가 조작한 시각만 넣는다. AI 응답·배치 같은 시스템 처리는 바꾸지 않는다.
-    summary_edited_at = fields.DatetimeField(
-        null=True, description="관리자가 종합소견을 마지막으로 바꾼 시각"
-    )
-    send_edited_at = fields.DatetimeField(
-        null=True, description="관리자가 발송을 마지막으로 바꾼 시각"
+    # 사람이 한 일만 넣는다. AI 응답·배치 같은 시스템 처리와 유소견 쪽 수정은 바꾸지 않는다.
+    last_edited_at = fields.DatetimeField(
+        auto_now_add=True,
+        description="등록(수정)일시. 등록, 결과 수정, 발송 예약·취소 중 가장 최근 시각",
     )
     # 발송예약 중 검사값이 바뀌면 켜고, 다시 예약하거나 예약을 취소하면 끈다.
     is_changed_after_reservation = fields.BooleanField(
@@ -172,12 +159,6 @@ class CheckupResultDispatch(Model, BaseMixin):
         null=True, description="관리자가 유소견을 마지막으로 바꾼 시각"
     )
     # 형식 {종류}_{KST 날짜}_{uuid4 hex} (최대 46자). 콜백에 실려 오면 최신 요청인지 본다.
-    transaction_id = fields.CharField(
-        max_length=64, null=True, description="AI 서버에 마지막으로 보낸 요청 번호"
-    )
-    # 소견생성중 재생성 대기(10분)를 여기서부터 센다.
-    ai_requested_at = fields.DatetimeField(null=True, description="AI 서버에 마지막으로 보낸 시각")
-    # 유소견 콜백이 최신 요청인지 본다.
     evaluation_transaction_id = fields.CharField(
         max_length=64, null=True, description="AI 서버에 마지막으로 보낸 유소견 요청 번호"
     )
@@ -187,10 +168,9 @@ class CheckupResultDispatch(Model, BaseMixin):
 
 
 class CheckupResultSummary(Model, BaseMixin):
-    """종합소견.
+    """병원 소견.
 
-    고치지 않고 바뀔 때마다 줄을 더한다. 화면의 확정 소견은 가장 최근 HUMAN_CONFIRMED 줄이다.
-    확정해도 검사 결과 값은 바꾸지 않는다.
+    고치지 않고 바뀔 때마다 줄을 더한다. 가장 최근 줄이 지금 병원 소견이고, 지우면 빈 글을 더한다.
     """
 
     dispatch: fields.ForeignKeyRelation[CheckupResultDispatch] = fields.ForeignKeyField(
@@ -206,7 +186,7 @@ class CheckupResultSummary(Model, BaseMixin):
         related_name="checkup_result_summaries",
         null=True,
         on_delete=fields.SET_NULL,
-        description="확정한 사람. AI 소견과 병원 원래 소견이면 비어 있다",
+        description="쓴 사람",
     )
     account_id: int | None
     status = fields.CharEnumField(
@@ -331,7 +311,7 @@ class CheckupResultMemo(Model, BaseMixin):
 
 
 class CheckupResultDispatchStateLog(Model, BaseMixin):
-    """종합소견·발송·유소견 상태 이력.
+    """발송·유소견 상태 이력.
 
     created_at 이 바꾼 시각이다. 상태를 두 칸으로 나눠 어느 상태인지 state_type 으로 구분한다.
     """
@@ -354,12 +334,10 @@ class CheckupResultDispatchStateLog(Model, BaseMixin):
     state_type = fields.CharEnumField(
         DispatchStateType,
         max_length=20,
-        description="바꾼 상태. SUMMARY 소견, SEND 발송, EVALUATION 유소견",
+        description="바꾼 상태. SEND 발송, EVALUATION 유소견",
     )
-    # 세 enum 가운데 하나라 문자열로 둔다. state_type 이 SUMMARY 면 SummaryState,
-    # SEND 면 FollowUpSendState(등록하면 AVAILABLE, 그 뒤는 SendState 와 같은 값),
-    # EVALUATION 이면 EvaluationState.
-    # 길이는 summary_state 와 같은 30 이다.
+    # 두 enum 가운데 하나라 문자열로 둔다. state_type 이 SEND 면 FollowUpSendState
+    # (등록하면 AVAILABLE, 그 뒤는 SendState 와 같은 값), EVALUATION 이면 EvaluationState.
     state = fields.CharField(max_length=30, description="바뀐 뒤 상태")
     send_date = fields.DateField(null=True, description="발송 예약할 때 고른 날짜")
 

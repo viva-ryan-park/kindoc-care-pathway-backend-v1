@@ -26,7 +26,7 @@ async def register_access_reason(
     current_account: Annotated[CurrentAccount, Depends(get_current_admin)],
     service: Annotated[AccessLogService, Depends(get_access_log_service)],
 ) -> ApiResponse[None]:
-    """관리자가 수검자 상세(종합소견·유소견·추적관찰)를 열기 전에 사유를 등록한다.
+    """관리자가 수검자 상세(검진 결과·유소견·추적관찰)를 열기 전에 사유를 등록한다.
 
     등록한 사유는 그 검진 결과에 이번 로그인 동안 통한다. 다시 로그인하면 다시 등록한다.
     상세를 열 때마다 열람 기록(VIEW)에 이 사유가 함께 남는다.

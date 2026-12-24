@@ -15,7 +15,6 @@ from app.enums.checkup_results import (
     DispatchStateType,
     EvaluationLevel,
     EvaluationState,
-    SummaryState,
 )
 from tests.factories.checkup_items import create_small_checkup
 from tests.factories.checkup_results import (
@@ -55,41 +54,6 @@ async def test_find_details_in_saved_order_with_items() -> None:
     assert details[0].small_checkup_criteria is not None
 
 
-async def test_update_ai_requested_saves_state_transaction_and_time_only() -> None:
-    dispatch = await create_checkup_result_dispatch()
-    edited_at = dispatch.summary_edited_at
-    requested_at = datetime(2026, 12, 18, 1, 2, 3, tzinfo=UTC)
-
-    await AiSummaryRepository().update_ai_requested(
-        dispatch.id,
-        summary_state=SummaryState.AI_SUMMARY_FAIL,
-        transaction_id="enq_20261218_0123456789abcdef0123456789abcdef",
-        requested_at=requested_at,
-    )
-
-    saved = await CheckupResultDispatch.get(id=dispatch.id)
-    assert saved.summary_state == SummaryState.AI_SUMMARY_FAIL
-    assert saved.transaction_id == "enq_20261218_0123456789abcdef0123456789abcdef"
-    assert saved.ai_requested_at == requested_at
-    # 시스템 처리라 소견 수정 시각은 그대로다
-    assert saved.summary_edited_at == edited_at
-
-
-async def test_create_summary_state_log_without_account_is_system() -> None:
-    dispatch = await create_checkup_result_dispatch()
-
-    await AiSummaryRepository().create_summary_state_log(
-        dispatch.id, SummaryState.AI_SUMMARY_PROCESSING, None
-    )
-
-    [log] = await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch.id)
-    assert (log.state_type, log.state, log.account_id) == (
-        DispatchStateType.SUMMARY,
-        SummaryState.AI_SUMMARY_PROCESSING,
-        None,
-    )
-
-
 async def test_find_dispatch_by_result_key_for_update_finds_by_key() -> None:
     dispatch = await create_checkup_result_dispatch()
     checkup_result = await dispatch.checkup_result
@@ -106,6 +70,7 @@ async def test_find_dispatch_by_result_key_for_update_finds_by_key() -> None:
 
 async def test_update_evaluation_requested_sets_state_and_id_without_edited_time() -> None:
     dispatch = await create_checkup_result_dispatch()
+    last_edited_at = dispatch.last_edited_at
 
     await AiSummaryRepository().update_evaluation_requested(
         dispatch.id, evaluation_state=EvaluationState.AI_PROCESSING, transaction_id="enq_1"
@@ -116,9 +81,9 @@ async def test_update_evaluation_requested_sets_state_and_id_without_edited_time
         EvaluationState.AI_PROCESSING,
         "enq_1",
     )
-    # 시스템 처리라 관리자 수정 시각은 그대로다
+    # 시스템 처리라 수정 시각은 둘 다 그대로다
     assert dispatch.evaluation_edited_at is None
-    assert dispatch.transaction_id is None
+    assert dispatch.last_edited_at == last_edited_at
 
 
 async def test_create_evaluation_state_log_marks_evaluation_type() -> None:
@@ -191,6 +156,7 @@ async def test_update_evaluation_state_keeps_edited_time_and_transaction_id() ->
 
 async def test_update_evaluation_regenerated_sets_processing_id_and_edited_time() -> None:
     dispatch = await create_checkup_result_dispatch()
+    last_edited_at = dispatch.last_edited_at
     edited_at = datetime(2026, 12, 21, 1, 2, 3, tzinfo=UTC)
 
     await AiSummaryRepository().update_evaluation_regenerated(
@@ -203,4 +169,5 @@ async def test_update_evaluation_regenerated_sets_processing_id_and_edited_time(
         dispatch.evaluation_transaction_id,
         dispatch.evaluation_edited_at,
     ) == (EvaluationState.AI_PROCESSING, "rgn_1", edited_at)
-    assert dispatch.transaction_id is None
+    # 유소견 쪽 수정이라 등록(수정)일시는 그대로다
+    assert dispatch.last_edited_at == last_edited_at

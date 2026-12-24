@@ -28,9 +28,9 @@ from app.enums.checkup_items import SmallCheckupValueType
 from app.enums.checkup_results import (
     CheckupType,
     DispatchStateType,
+    EvaluationState,
     SendState,
     SummaryKind,
-    SummaryState,
 )
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
@@ -50,14 +50,6 @@ _OLD_EDITED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
     response = await post_login(client, json={"email": account.email, "password": PASSWORD})
     return {"Authorization": f"Bearer {response.json()['data']['accessToken']}"}
-
-
-async def _state_logs(dispatch_id: int) -> list[tuple[str, str, int | None]]:
-    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서. 발송·유소견 이력은 따로 본다."""
-    logs = await CheckupResultDispatchStateLog.filter(
-        dispatch_id=dispatch_id, state_type=DispatchStateType.SUMMARY
-    ).order_by("id")
-    return [(log.state_type, log.state, log.account_id) for log in logs]
 
 
 async def _send_logs(dispatch_id: int) -> list[tuple[str, int | None]]:
@@ -248,10 +240,7 @@ async def test_upload_bulk_creates_rows_and_records_audit(
         ("이상 소견 없음", SummaryKind.HUMAN_PRIMARY, admin.id)
     ]
     # 응답한 뒤 백그라운드에서 한 건씩 큐 등록을 보낸다
-    assert [state for _, state, _ in await _state_logs(dispatch.id)] == [
-        "REGISTERED",
-        "AI_SUMMARY_PROCESSING",
-    ]
+    assert dispatch.evaluation_state == EvaluationState.AI_PROCESSING
     assert await _send_logs(dispatch.id) == [("AVAILABLE", admin.id)]
     assert innerpink.paths() == ["/queue/enqueue", "/queue/enqueue"]
     logs = await AuditLog.filter(action=AuditAction.CHECKUP_RESULT_CREATED).order_by("id")
@@ -268,7 +257,7 @@ async def test_upload_bulk_existing_result_overwrites_values_and_state(
     await _given_hdl()
     checkup_result_id = await _single_create(client, await _headers(client, first_admin), center)
     await CheckupResultDispatch.filter(checkup_result_id=checkup_result_id).update(
-        summary_state=SummaryState.AI_SUMMARY_SUCCESS, summary_edited_at=_OLD_EDITED_AT
+        evaluation_state=EvaluationState.AI_SUCCESS, last_edited_at=_OLD_EDITED_AT
     )
     uploader = await create_account(account_role=AccountRole.ADMIN)
 
@@ -286,19 +275,12 @@ async def test_upload_bulk_existing_result_overwrites_values_and_state(
     assert [detail.value for detail in details] == ["70"]
     dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
     # 덮어쓴 결과는 큐 재등록을 보낸다
-    assert dispatch.summary_state == SummaryState.AI_SUMMARY_PROCESSING
+    assert dispatch.evaluation_state == EvaluationState.AI_PROCESSING
     assert innerpink.paths()[-1] == "/queue/re-enqueue"
     assert dispatch.account_id == uploader.id
-    assert dispatch.summary_edited_at is not None
-    assert dispatch.summary_edited_at > _OLD_EDITED_AT
+    assert dispatch.last_edited_at > _OLD_EDITED_AT
     summaries = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
     assert [(item.summary, item.account_id) for item in summaries] == [("새 소견", uploader.id)]
-    assert await _state_logs(dispatch.id) == [
-        ("SUMMARY", "REGISTERED", first_admin.id),
-        ("SUMMARY", "AI_SUMMARY_PROCESSING", None),
-        ("SUMMARY", "REGISTERED", uploader.id),
-        ("SUMMARY", "AI_SUMMARY_PROCESSING", None),
-    ]
     # 덮어쓰기는 발송 이력에 남기지 않는다. 등록할 때 남은 한 줄뿐이다
     assert await _send_logs(dispatch.id) == [("AVAILABLE", first_admin.id)]
     log = await AuditLog.get(action=AuditAction.CHECKUP_RESULT_UPDATED)
@@ -361,24 +343,18 @@ async def test_upload_bulk_ch673_is_saved_as_result_value(client: AsyncClient) -
     assert not await CheckupResultSummary.filter(dispatch_id=dispatch.id).exists()
 
 
-@pytest.mark.parametrize(
-    ("summary_state", "send_state"),
-    [
-        (SummaryState.SUMMARY_CONFIRM, None),
-        *[(SummaryState.REGISTERED, state) for state in SendState],
-    ],
-)
-async def test_upload_bulk_confirmed_or_sent_result_overwrites_and_keeps_send(
-    client: AsyncClient, summary_state: SummaryState, send_state: SendState | None
+@pytest.mark.parametrize("send_state", list(SendState))
+async def test_upload_bulk_any_send_state_overwrites_and_keeps_send(
+    client: AsyncClient, send_state: SendState
 ) -> None:
     # 발송한 뒤에도 덮어쓴다. 발송 상태와 발송일은 그대로다
     headers = await _admin_headers(client)
     center = await create_checkup_center(code="H00007")
     await _given_hdl()
     checkup_result_id = await _single_create(client, headers, center)
-    send_date = date(2026, 12, 3) if send_state else None
+    send_date = date(2026, 12, 3)
     await CheckupResultDispatch.filter(checkup_result_id=checkup_result_id).update(
-        summary_state=summary_state, send_state=send_state, send_date=send_date
+        send_state=send_state, send_date=send_date
     )
 
     data = await _upload(client, headers, _xlsx(_row("H00007", 70)))
@@ -434,7 +410,7 @@ async def test_upload_bulk_same_person_twice_in_file_later_row_overwrites(
     assert innerpink.paths() == ["/queue/enqueue"]
     assert innerpink.body()["checkup_details"][0]["value"] == "60"
     dispatch = await CheckupResultDispatch.get()
-    assert dispatch.transaction_id == innerpink.body()["transaction_id"]
+    assert dispatch.evaluation_transaction_id == innerpink.body()["transaction_id"]
 
 
 async def test_upload_bulk_ai_server_failure_keeps_rows_and_sets_fail(
@@ -452,8 +428,8 @@ async def test_upload_bulk_ai_server_failure_keeps_rows_and_sets_fail(
     # 한 건이 실패해도 다음 건을 보낸다. 등록은 그대로 성공이다
     assert data["successCount"] == 2
     assert innerpink.paths() == ["/queue/enqueue", "/queue/enqueue"]
-    states = [dispatch.summary_state for dispatch in await CheckupResultDispatch.all()]
-    assert states == [SummaryState.AI_SUMMARY_FAIL, SummaryState.AI_SUMMARY_FAIL]
+    states = [dispatch.evaluation_state for dispatch in await CheckupResultDispatch.all()]
+    assert states == [EvaluationState.AI_FAILURE, EvaluationState.AI_FAILURE]
 
 
 async def test_upload_bulk_hospital_user_fails_only_rows_out_of_scope(

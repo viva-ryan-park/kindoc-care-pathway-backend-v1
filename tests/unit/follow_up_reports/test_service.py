@@ -20,7 +20,6 @@ from app.enums.checkup_results import (
     FollowUpSendState,
     ReservationType,
     SendState,
-    SummaryState,
 )
 from app.follow_up_reports.exceptions import (
     CheckupResultAccessDeniedError,
@@ -109,7 +108,7 @@ def _given_page(repository: AsyncMock, mocker: MockerFixture, *dispatches: Any) 
 def _list_dispatch(
     mocker: MockerFixture,
     *,
-    send_edited_at: datetime | None,
+    edited_at: datetime,
     account_name: str | None,
 ) -> CheckupResultDispatch:
     center = mocker.Mock(code="H00007", name_kor="강남센터")
@@ -132,13 +131,11 @@ def _list_dispatch(
         account=account,
         resv_type=ReservationType.WALK_IN,
         is_third_party=True,
-        summary_state=SummaryState.SUMMARY_CONFIRM,
         send_state=SendState.WAIT,
         send_date=date(2026, 12, 3),
-        send_edited_at=send_edited_at,
+        last_edited_at=edited_at,
         is_changed_after_reservation=True,
         is_correction_send_required=False,
-        created_at=datetime(2026, 12, 2, tzinfo=UTC),
     )
     return dispatch
 
@@ -223,8 +220,8 @@ async def test_list_follow_up_reports_maps_items_and_fills_zero_counts(
     _given_page(
         repository,
         mocker,
-        _list_dispatch(mocker, send_edited_at=edited_at, account_name="김관리"),
-        _list_dispatch(mocker, send_edited_at=None, account_name=None),
+        _list_dispatch(mocker, edited_at=edited_at, account_name="김관리"),
+        _list_dispatch(mocker, edited_at=edited_at, account_name=None),
     )
 
     response = await service.list_follow_up_reports(_list_query(), _ADMIN, _CLIENT)
@@ -247,7 +244,6 @@ async def test_list_follow_up_reports_maps_items_and_fills_zero_counts(
         is_correction_send_required=False,
         account_name="김관리",
     )
-    assert response.items[1].edited_at == datetime(2026, 12, 2, tzinfo=UTC)
     assert response.items[1].account_name is None
     assert response.send_state_counts == {
         FollowUpSendState.AVAILABLE: 0,

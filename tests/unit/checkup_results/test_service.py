@@ -45,7 +45,7 @@ from app.db.models import CheckupResult, CheckupResultDispatch, SmallCheckup, Sm
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.enums.checkup_items import SmallCheckupValueType
-from app.enums.checkup_results import CheckupType, SendState, SummaryKind, SummaryState
+from app.enums.checkup_results import CheckupType, SendState, SummaryKind
 from app.lib.timezones import KST
 
 _ADMIN = CurrentAccount(
@@ -110,7 +110,6 @@ def _no_transaction(mocker: MockerFixture) -> None:
 @pytest.fixture
 def ai_summary_service(mocker: MockerFixture) -> AsyncMock:
     mock: AsyncMock = mocker.create_autospec(AiSummaryService, instance=True)
-    mock.request_summary.return_value = SummaryState.AI_SUMMARY_PROCESSING
     return mock
 
 
@@ -192,15 +191,13 @@ def _criteria(
 
 
 def _assert_edited_now(data: CheckupResultDispatchCreateData, started_at: datetime) -> None:
-    """소견 수정 시각은 서비스가 부른 그 순간의 UTC 시각이다."""
-    assert started_at <= data.summary_edited_at <= datetime.now(UTC)
+    """등록(수정)일시는 서비스가 부른 그 순간의 UTC 시각이다."""
+    assert started_at <= data.last_edited_at <= datetime.now(UTC)
 
 
 def _given_saved(repository: AsyncMock, mocker: MockerFixture) -> None:
     repository.create_checkup_result.return_value = mocker.Mock(spec=CheckupResult, id=10)
-    repository.create_walk_in_dispatch.return_value = mocker.Mock(
-        spec=CheckupResultDispatch, id=20, summary_state=SummaryState.REGISTERED
-    )
+    repository.create_walk_in_dispatch.return_value = mocker.Mock(spec=CheckupResultDispatch, id=20)
 
 
 async def test_create_checkup_result_saves_result_details_dispatch_and_audit(
@@ -219,10 +216,8 @@ async def test_create_checkup_result_saves_result_details_dispatch_and_audit(
 
     response = await service.create_checkup_result(_request(), _HOSPITAL_USER, _CLIENT)
 
-    # 저장한 뒤 큐 등록을 보내고, 바뀐 종합소견 상태를 돌려준다
-    assert response == CheckupResultCreateResponse(
-        id=10, summary_state=SummaryState.AI_SUMMARY_PROCESSING
-    )
+    # 저장한 뒤 큐 등록을 보낸다
+    assert response == CheckupResultCreateResponse(id=10)
     ai_summary_service.request_summary.assert_awaited_once_with(
         AiSummaryRequestData(checkup_result_id=10, is_update=False)
     )
@@ -273,7 +268,7 @@ async def test_create_checkup_result_saves_result_details_dispatch_and_audit(
             account_id=2,
             target_phone="01012345678",
             is_third_party=True,
-            summary_edited_at=ANY,
+            last_edited_at=ANY,
         ),
     )
     repository.create_checkup_result_summary.assert_not_awaited()
@@ -596,14 +591,14 @@ async def test_save_bulk_checkup_result_existing_overwrites_and_resets_state(
             )
         ],
     )
-    _assert_edited_now(repository.reset_walk_in_dispatch.await_args.args[1], started_at)
-    repository.reset_walk_in_dispatch.assert_awaited_once_with(
+    _assert_edited_now(repository.overwrite_walk_in_dispatch.await_args.args[1], started_at)
+    repository.overwrite_walk_in_dispatch.assert_awaited_once_with(
         20,
         CheckupResultDispatchCreateData(
             account_id=2,
             target_phone="01012345678",
             is_third_party=True,
-            summary_edited_at=ANY,
+            last_edited_at=ANY,
         ),
     )
     repository.create_checkup_result_summary.assert_awaited_once_with(

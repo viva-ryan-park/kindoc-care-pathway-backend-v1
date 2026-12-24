@@ -38,7 +38,7 @@ async def test_list_state_logs_returns_evaluation_logs_newest_first(client: Asyn
     confirm = await _given_log(dispatch, EvaluationState.AI_CONFIRM, admin)
     # 다른 종류 이력과 다른 결과의 이력은 넣지 않는다
     await CheckupResultDispatchStateLog.create(
-        dispatch=dispatch, state_type=DispatchStateType.SUMMARY, state="SUMMARY_CONFIRM"
+        dispatch=dispatch, state_type=DispatchStateType.SEND, state="WAIT"
     )
     await _given_log(await create_checkup_result_dispatch(), EvaluationState.SENDING)
 

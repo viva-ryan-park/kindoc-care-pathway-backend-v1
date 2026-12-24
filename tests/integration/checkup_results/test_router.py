@@ -29,7 +29,6 @@ from app.enums.checkup_results import (
     EvaluationState,
     ReservationType,
     SummaryKind,
-    SummaryState,
 )
 from tests.conftest import TEST_AI_CALLBACK_API_KEY
 from tests.factories.accounts import PASSWORD, create_account
@@ -78,14 +77,6 @@ async def _given_hdl() -> None:
     await create_small_checkup_criteria(small_checkup=small_checkup)
 
 
-async def _state_logs(dispatch_id: int) -> list[tuple[str, str, int | None]]:
-    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서. 발송·유소견 이력은 따로 본다."""
-    logs = await CheckupResultDispatchStateLog.filter(
-        dispatch_id=dispatch_id, state_type=DispatchStateType.SUMMARY
-    ).order_by("id")
-    return [(log.state_type, log.state, log.account_id) for log in logs]
-
-
 async def _send_logs(dispatch_id: int) -> list[tuple[str, int | None]]:
     """추적관찰 보고서 발송 상태 이력 (상태, 바꾼 계정). 남긴 순서."""
     logs = await CheckupResultDispatchStateLog.filter(
@@ -123,11 +114,8 @@ async def test_create_checkup_result_saves_all_and_returns_201(
 
     assert response.status_code == 201
     checkup_result = await CheckupResult.get()
-    # 저장한 뒤 AI 서버에 큐 등록을 보내 소견생성중이 된다
-    assert response.json()["data"] == {
-        "id": checkup_result.id,
-        "summaryState": "AI_SUMMARY_PROCESSING",
-    }
+    # 저장한 뒤 AI 서버에 큐 등록을 보내 분류중이 된다
+    assert response.json()["data"] == {"id": checkup_result.id}
     assert innerpink.paths() == ["/queue/enqueue"]
     assert checkup_result.target_name == "홍길동"
     assert checkup_result.target_gender == 1
@@ -155,24 +143,15 @@ async def test_create_checkup_result_saves_all_and_returns_201(
     assert dispatch.resv_type == ReservationType.WALK_IN
     assert dispatch.target_phone == "01012345678"
     assert dispatch.is_third_party is True
-    assert dispatch.summary_edited_at is not None
-    assert dispatch.summary_edited_at >= dispatch.created_at.replace(microsecond=0)
-    assert dispatch.summary_state == SummaryState.AI_SUMMARY_PROCESSING
-    assert dispatch.transaction_id == innerpink.body()["transaction_id"]
-    assert dispatch.ai_requested_at is not None
+    assert dispatch.last_edited_at >= dispatch.created_at.replace(microsecond=0)
     assert dispatch.send_state is None
-    # 유소견도 같은 요청으로 분류중이 되고, 같은 요청 번호를 남긴다 (변경자 없음)
+    # 유소견은 분류중이 되고, 보낸 요청 번호를 남긴다 (변경자 없음)
     assert dispatch.evaluation_state == EvaluationState.AI_PROCESSING
     assert dispatch.evaluation_transaction_id == innerpink.body()["transaction_id"]
     assert dispatch.evaluation_edited_at is None
     assert await _evaluation_logs(dispatch.id) == [("AI_PROCESSING", None)]
     [summary] = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
     assert summary.summary == "이상 소견 없음"
-    # 등록은 등록한 계정, AI 요청 결과는 시스템(변경자 없음)
-    assert await _state_logs(dispatch.id) == [
-        ("SUMMARY", "REGISTERED", admin.id),
-        ("SUMMARY", "AI_SUMMARY_PROCESSING", None),
-    ]
     # 등록하면 바로 발송가능이다
     assert await _send_logs(dispatch.id) == [("AVAILABLE", admin.id)]
     assert summary.status == SummaryKind.HUMAN_PRIMARY
@@ -467,14 +446,7 @@ async def test_create_checkup_result_ai_server_failure_returns_201_with_fail(
 
     # 보내지 못해도 등록은 성공이다
     assert response.status_code == 201
-    assert response.json()["data"]["summaryState"] == "AI_SUMMARY_FAIL"
     dispatch = await CheckupResultDispatch.get()
-    assert dispatch.summary_state == SummaryState.AI_SUMMARY_FAIL
-    assert dispatch.transaction_id == innerpink.body()["transaction_id"]
-    assert [state for _, state, _ in await _state_logs(dispatch.id)] == [
-        "REGISTERED",
-        "AI_SUMMARY_FAIL",
-    ]
     assert dispatch.evaluation_state == EvaluationState.AI_FAILURE
     assert dispatch.evaluation_transaction_id == innerpink.body()["transaction_id"]
     assert await _evaluation_logs(dispatch.id) == [("AI_FAILURE", None)]

@@ -12,10 +12,9 @@ from app.checkup_result_details.schemas import (
     CheckupResultDetailResponse,
     CheckupResultGroup,
     CheckupResultItem,
-    CheckupResultSummaryItem,
     CheckupResultTarget,
 )
-from app.db.models import CheckupResultDetail, CheckupResultSummary
+from app.db.models import CheckupResultDetail
 from app.enums.access_logs import AccessAction
 from app.follow_up_reports.service import follow_up_send_state
 from app.lib.timezones import to_kst
@@ -55,7 +54,6 @@ class CheckupResultDetailService:
         ):
             raise CheckupResultAccessDeniedError()
         details = await self.repository.find_details(checkup_result_id)
-        summary = await self.repository.find_latest_summary(dispatch.id)
         hospital_summary = await self.repository.find_latest_hospital_summary(dispatch.id)
         await self.access_log_service.record(
             AccessEntry(
@@ -70,7 +68,6 @@ class CheckupResultDetailService:
         return CheckupResultDetailResponse(
             id=checkup_result.id,
             resv_type=dispatch.resv_type,
-            summary_state=dispatch.summary_state,
             send_state=follow_up_send_state(dispatch),
             target=CheckupResultTarget(
                 name=checkup_result.target_name,
@@ -86,11 +83,10 @@ class CheckupResultDetailService:
                 checkup_date=to_kst(checkup_result.checkup_date).date(),
             ),
             result_groups=_to_groups(details),
-            summary=_to_summary(summary),
             # 빈 글은 병원 소견을 지운 것이다
             hospital_summary=(hospital_summary.summary or None) if hospital_summary else None,
-            # 목록의 등록(수정)일시와 같다
-            edited_at=dispatch.summary_edited_at or dispatch.created_at,
+            # 추적관찰 보고서 목록의 등록(수정)일시와 같다
+            edited_at=dispatch.last_edited_at,
             created_at=dispatch.created_at,
             account_name=None if dispatch.account is None else dispatch.account.name,
         )
@@ -138,9 +134,3 @@ def _to_item(detail: CheckupResultDetail) -> CheckupResultItem:
         basic_graph_type=None if criteria is None else criteria.basic_graph_type,
         detail_graph_type=None if criteria is None else criteria.detail_graph_type,
     )
-
-
-def _to_summary(summary: CheckupResultSummary | None) -> CheckupResultSummaryItem | None:
-    if summary is None:
-        return None
-    return CheckupResultSummaryItem(summary=summary.summary, status=summary.status)

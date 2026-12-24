@@ -20,7 +20,6 @@ from app.enums.checkup_results import (
     ReservationType,
     SendState,
     SummaryKind,
-    SummaryState,
 )
 
 
@@ -91,14 +90,14 @@ class CheckupResultRepository:
     async def create_walk_in_dispatch(
         self, checkup_result_id: int, data: CheckupResultDispatchCreateData
     ) -> CheckupResultDispatch:
-        """현장 등록의 진행 상태 한 줄. 종합소견·유소견 상태는 칸 기본값(등록완료)이다."""
+        """현장 등록의 진행 상태 한 줄. 유소견 상태는 칸 기본값(결과등록)이다."""
         return await CheckupResultDispatch.create(
             checkup_result_id=checkup_result_id,
             account_id=data.account_id,
             resv_type=ReservationType.WALK_IN,
             target_phone=data.target_phone,
             is_third_party=data.is_third_party,
-            summary_edited_at=data.summary_edited_at,
+            last_edited_at=data.last_edited_at,
         )
 
     async def create_checkup_result_summary(
@@ -167,32 +166,28 @@ class CheckupResultRepository:
     async def delete_checkup_result_details(self, checkup_result_id: int) -> None:
         await CheckupResultDetail.filter(checkup_result_id=checkup_result_id).delete()
 
-    async def reset_walk_in_dispatch(
+    async def overwrite_walk_in_dispatch(
         self, dispatch_id: int, data: CheckupResultDispatchCreateData
     ) -> None:
-        """덮어쓸 때 등록한 사람·동의·소견 수정 시각을 바꾸고 종합소견 상태를 등록완료로 되돌린다.
+        """덮어쓸 때 등록한 사람·동의·등록(수정)일시를 바꾼다.
 
         연락처는 같은 결과를 찾는 기준이라 이미 같고, 예약 방식은 바꾸지 않는다.
         """
         await CheckupResultDispatch.filter(id=dispatch_id).update(
             account_id=data.account_id,
             is_third_party=data.is_third_party,
-            summary_state=SummaryState.REGISTERED,
-            summary_edited_at=data.summary_edited_at,
+            last_edited_at=data.last_edited_at,
         )
 
     async def update_walk_in_dispatch(
         self, dispatch_id: int, data: CheckupResultDispatchCreateData
     ) -> None:
-        """수정할 때 등록한 사람·연락처·동의·소견 수정 시각을 바꾸고
-        종합소견 상태를 등록완료로 되돌린다. 예약 방식은 바꾸지 않는다.
-        """
+        """수정할 때 등록한 사람·연락처·동의·등록(수정)일시를 바꾼다. 예약 방식은 바꾸지 않는다."""
         await CheckupResultDispatch.filter(id=dispatch_id).update(
             account_id=data.account_id,
             target_phone=data.target_phone,
             is_third_party=data.is_third_party,
-            summary_state=SummaryState.REGISTERED,
-            summary_edited_at=data.summary_edited_at,
+            last_edited_at=data.last_edited_at,
         )
 
     async def has_been_sent(self, dispatch_id: int) -> bool:
@@ -210,17 +205,6 @@ class CheckupResultRepository:
     async def mark_correction_send_required(self, dispatch_id: int) -> None:
         """정정 발송 필요를 켠다."""
         await CheckupResultDispatch.filter(id=dispatch_id).update(is_correction_send_required=True)
-
-    async def create_summary_state_log(
-        self, dispatch_id: int, state: SummaryState, account_id: int
-    ) -> None:
-        """종합소견 상태 이력 한 줄. 상태를 정하거나 바꾼 곳에서 같은 트랜잭션 안에 부른다."""
-        await CheckupResultDispatchStateLog.create(
-            dispatch_id=dispatch_id,
-            account_id=account_id,
-            state_type=DispatchStateType.SUMMARY,
-            state=state,
-        )
 
     async def create_send_available_log(self, dispatch_id: int, account_id: int) -> None:
         """추적관찰 보고서 발송가능 이력 한 줄. 등록하는 트랜잭션 안에서 부른다.

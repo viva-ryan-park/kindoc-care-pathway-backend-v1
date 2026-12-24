@@ -12,13 +12,12 @@ from app.enums.checkup_results import (
     CheckupResultDateType,
     CheckupType,
     ReservationType,
-    SummaryState,
 )
 
 # DB 칸 길이와 같다 (수검자 이름, 센터 병원코드).
 _TARGET_NAME_MAX_LENGTH = 50
 _CENTER_CODE_MAX_LENGTH = 50
-# 종합소견 목록 한 페이지 항목 수. 공통 기본값(20)과 다르다.
+# 검진 결과 목록 한 페이지 항목 수. 공통 기본값(20)과 다르다.
 _LIST_PAGE_SIZE = 50
 
 _CenterCode = Annotated[
@@ -27,7 +26,7 @@ _CenterCode = Annotated[
 
 
 class CheckupResultListQuery(PageQuery):
-    """종합소견 목록 검색 조건과 페이지 (쿼리 파라미터). 모두 선택."""
+    """검진 결과 목록 검색 조건과 페이지 (쿼리 파라미터). 모두 선택."""
 
     size: int = Field(
         default=_LIST_PAGE_SIZE,
@@ -46,7 +45,6 @@ class CheckupResultListQuery(PageQuery):
         max_length=_TARGET_NAME_MAX_LENGTH,
         description="이름 또는 생년월일(예: 1980-01)에 이 글자가 들어간 결과만",
     )
-    summary_state: SummaryState | None = Field(default=None, description="이 종합소견 상태만")
     checkup_type: CheckupType | None = Field(default=None, description="이 검진 타입만")
     center_codes: list[_CenterCode] | None = Field(
         default=None, description="이 병원코드들의 센터만. 병원 담당자는 범위 안에서만 본다"
@@ -60,7 +58,7 @@ class CheckupResultListQuery(PageQuery):
 
 
 class CheckupResultListItem(Schema):
-    """종합소견 목록의 한 줄. 이름·생년월일 가리기는 화면이 한다."""
+    """검진 결과 목록의 한 줄. 이름·생년월일 가리기는 화면이 한다."""
 
     id: int = Field(description="검진 결과 번호")
     resv_type: ReservationType = Field(description="예약 방식")
@@ -76,24 +74,22 @@ class CheckupResultListItem(Schema):
     target_gender: int | None = Field(description="수검자 성별. 1 남, 2 여")
     checkup_date: date = Field(description="검진일 (KST)")
     is_third_party: bool = Field(description="정보제공동의")
-    summary_state: SummaryState = Field(description="종합소견 상태")
     edited_at: KstDatetime = Field(
-        description="등록(수정)일시. 소견 수정 시각, 없으면 처음 만든 시각"
+        description="등록(수정)일시. 등록, 결과 수정, 발송 예약·취소 중 가장 최근 시각"
     )
     account_name: str | None = Field(description="최근 작성자 이름. 계정이 지워졌으면 null")
 
 
 class CheckupResultListResponse(Schema):
-    """종합소견 목록. 상태별 건수는 상태 필터를 뺀 같은 조건으로 센다."""
+    """검진 결과 목록."""
 
     items: list[CheckupResultListItem] = Field(description="이번 페이지의 항목")
-    page_data: PageData = Field(description="페이지 정보. total 은 상태 필터까지 건 건수")
-    summary_state_counts: dict[SummaryState, int] = Field(description="종합소견 상태별 건수")
+    page_data: PageData = Field(description="페이지 정보")
 
 
 @dataclass(frozen=True)
 class CheckupResultListFilter:
-    """service → repository 전달용. 상태는 목록에만 걸고 건수에는 걸지 않아 따로 넘긴다."""
+    """service → repository 전달용."""
 
     date_type: CheckupResultDateType
     # UTC [시작, 끝)

@@ -28,7 +28,7 @@ _CenterCode = Annotated[
 
 
 class FollowUpReportListQuery(PageQuery):
-    """추적관찰 목록 검색 조건과 페이지 (쿼리 파라미터). 모두 선택. 이름은 종합소견 목록과 같다."""
+    """추적관찰 목록 검색 조건과 페이지 (쿼리 파라미터). 모두 선택. 이름은 검진 결과 목록과 같다."""
 
     size: int = Field(
         default=_LIST_PAGE_SIZE,
@@ -83,7 +83,7 @@ class FollowUpReportListItem(Schema):
     is_third_party: bool = Field(description="정보제공동의")
     send_state: FollowUpSendState = Field(description="발송 상태")
     edited_at: KstDatetime = Field(
-        description="등록(수정)일시. 발송 쪽 수정 시각, 없으면 처음 만든 시각"
+        description="등록(수정)일시. 등록, 결과 수정, 발송 예약·취소 중 가장 최근 시각"
     )
     send_date: date | None = Field(description="발송(예정)일")
     is_changed_after_reservation: bool = Field(

@@ -5,7 +5,7 @@ from httpx import AsyncClient
 
 from app.db.models import Account, CheckupResultDispatch, CheckupResultDispatchStateLog
 from app.enums.accounts import AccountRole
-from app.enums.checkup_results import DispatchStateType, EvaluationState, SummaryState
+from app.enums.checkup_results import DispatchStateType, EvaluationState
 from tests.conftest import TEST_AI_CALLBACK_API_KEY
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
@@ -35,7 +35,6 @@ async def _given(
     await CheckupResultDispatch.filter(id=dispatch.id).update(
         evaluation_state=evaluation_state,
         evaluation_transaction_id=_OLD_TRANSACTION_ID,
-        summary_state=SummaryState.AI_SUMMARY_SUCCESS,
     )
     return await CheckupResultDispatch.get(id=dispatch.id).select_related("checkup_result")
 
@@ -80,9 +79,8 @@ async def test_regenerate_evaluation_sends_request_and_returns_200(
     assert saved.evaluation_transaction_id == request.url.params["transaction_id"]
     assert saved.evaluation_transaction_id.startswith("rgn_")
     assert saved.evaluation_edited_at is not None
-    # 종합소견 쪽은 그대로다
-    assert saved.summary_state == SummaryState.AI_SUMMARY_SUCCESS
-    assert saved.transaction_id is None
+    # 유소견 쪽 수정이라 등록(수정)일시는 그대로다
+    assert saved.last_edited_at == dispatch.last_edited_at
     # 누른 관리자가 변경자다
     assert await _evaluation_logs(dispatch.id) == [("AI_PROCESSING", admin.id)]
 

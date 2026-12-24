@@ -25,7 +25,6 @@ from app.enums.checkup_results import (
     CheckupResultDateType,
     CheckupType,
     ReservationType,
-    SummaryState,
 )
 from app.lib.timezones import KST
 
@@ -83,13 +82,12 @@ def _given_page(repository: AsyncMock, mocker: MockerFixture, *dispatches: Any) 
     repository.find_dispatches_paged.return_value = mocker.Mock(
         items=list(dispatches), page=1, pages=1, size=50, total=len(dispatches)
     )
-    repository.count_summary_states.return_value = {SummaryState.REGISTERED: len(dispatches)}
 
 
 def _list_dispatch(
     mocker: MockerFixture,
     *,
-    summary_edited_at: datetime | None,
+    edited_at: datetime,
     account_name: str | None,
 ) -> CheckupResultDispatch:
     center = mocker.Mock(code="H00007", name_kor="강남센터")
@@ -112,9 +110,7 @@ def _list_dispatch(
         account=account,
         resv_type=ReservationType.WALK_IN,
         is_third_party=True,
-        summary_state=SummaryState.REGISTERED,
-        summary_edited_at=summary_edited_at,
-        created_at=datetime(2026, 12, 2, tzinfo=UTC),
+        last_edited_at=edited_at,
     )
     return dispatch
 
@@ -132,7 +128,6 @@ async def test_list_checkup_results_builds_filter_from_query_and_scope(
         start_date=date(2026, 12, 1),
         end_date=date(2026, 12, 3),
         search="길동",
-        summary_state=SummaryState.SUMMARY_CONFIRM,
         checkup_type=CheckupType.RECRUIT,
         center_codes=["H00007"],
     )
@@ -149,10 +144,7 @@ async def test_list_checkup_results_builds_filter_from_query_and_scope(
         center_codes=["H00007"],
         center_ids=[7, 8],
     )
-    repository.find_dispatches_paged.assert_awaited_once_with(
-        expected, SummaryState.SUMMARY_CONFIRM, query
-    )
-    repository.count_summary_states.assert_awaited_once_with(expected)
+    repository.find_dispatches_paged.assert_awaited_once_with(expected, query)
 
 
 async def test_list_checkup_results_without_period_uses_last_90_days_in_kst(
@@ -185,15 +177,15 @@ async def test_list_checkup_results_only_end_date_starts_90_days_before(
     assert list_filter.start_at == datetime(2026, 10, 1, 15, tzinfo=UTC)
 
 
-async def test_list_checkup_results_maps_items_and_fills_zero_counts(
+async def test_list_checkup_results_maps_items(
     service: CheckupResultListService, repository: AsyncMock, mocker: MockerFixture
 ) -> None:
     edited_at = datetime(2026, 12, 5, tzinfo=UTC)
     _given_page(
         repository,
         mocker,
-        _list_dispatch(mocker, summary_edited_at=edited_at, account_name="김관리"),
-        _list_dispatch(mocker, summary_edited_at=None, account_name=None),
+        _list_dispatch(mocker, edited_at=edited_at, account_name="김관리"),
+        _list_dispatch(mocker, edited_at=edited_at, account_name=None),
     )
 
     response = await service.list_checkup_results(_list_query(), _ADMIN, _CLIENT)
@@ -209,19 +201,10 @@ async def test_list_checkup_results_maps_items_and_fills_zero_counts(
         target_gender=1,
         checkup_date=date(2026, 12, 1),
         is_third_party=True,
-        summary_state=SummaryState.REGISTERED,
         edited_at=edited_at,
         account_name="김관리",
     )
-    assert response.items[1].edited_at == datetime(2026, 12, 2, tzinfo=UTC)
     assert response.items[1].account_name is None
-    assert response.summary_state_counts == {
-        SummaryState.REGISTERED: 2,
-        SummaryState.AI_SUMMARY_PROCESSING: 0,
-        SummaryState.AI_SUMMARY_SUCCESS: 0,
-        SummaryState.SUMMARY_CONFIRM: 0,
-        SummaryState.AI_SUMMARY_FAIL: 0,
-    }
     assert response.page_data.total == 2
 
 
@@ -247,7 +230,6 @@ async def test_list_checkup_results_records_search_with_used_period(
                 "startDate": "2026-10-02",
                 "endDate": "2026-12-31",
                 "search": "길동",
-                "summaryState": None,
                 "checkupType": None,
                 "centerCodes": ["H00007"],
             },

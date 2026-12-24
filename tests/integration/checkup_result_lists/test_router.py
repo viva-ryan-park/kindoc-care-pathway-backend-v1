@@ -1,4 +1,4 @@
-"""종합소견 목록 API 통합 테스트 — HTTP 요청부터 DB 까지."""
+"""검진 결과 목록 API 통합 테스트 — HTTP 요청부터 DB 까지."""
 
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -11,8 +11,7 @@ from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditActorType
 from app.enums.checkup_centers import CenterAccessScope
-from app.enums.checkup_results import CheckupType, ReservationType, SummaryState
-from app.lib.timezones import KST, to_kst
+from app.enums.checkup_results import CheckupType, ReservationType
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.logins import post_login
@@ -21,7 +20,6 @@ _URL = "/api/v1/checkup-results"
 # 기간을 정해 부르는 테스트가 쓰는 하루 (KST 2026-12-01)
 _DAY = "2026-12-01"
 _DAY_START = datetime(2026, 11, 30, 15, tzinfo=UTC)
-_ZERO_COUNTS = {state.value: 0 for state in SummaryState}
 
 
 async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
@@ -40,8 +38,7 @@ async def _given_result(
     birthday: date = date(1980, 1, 2),
     checkup_type: CheckupType = CheckupType.TOTAL,
     checkup_date: datetime = _DAY_START,
-    summary_state: SummaryState = SummaryState.REGISTERED,
-    edited_at: datetime | None = _DAY_START,
+    edited_at: datetime = _DAY_START,
     resv_type: ReservationType = ReservationType.WALK_IN,
     account: Account | None = None,
 ) -> CheckupResult:
@@ -60,8 +57,7 @@ async def _given_result(
         account=account,
         resv_type=resv_type,
         target_phone="01012345678",
-        summary_state=summary_state,
-        summary_edited_at=edited_at,
+        last_edited_at=edited_at,
     )
     return checkup_result
 
@@ -78,7 +74,7 @@ def _ids(data: dict[str, Any]) -> list[int]:
     return [item["id"] for item in data["items"]]
 
 
-async def test_list_checkup_results_returns_items_page_and_counts(client: AsyncClient) -> None:
+async def test_list_checkup_results_returns_items_and_page(client: AsyncClient) -> None:
     writer = await create_account(account_role=AccountRole.ADMIN)
     center = await create_checkup_center(code="H00007", name_kor="강남센터")
     checkup_result = await _given_result(center, checkup_type=CheckupType.RECRUIT, account=writer)
@@ -98,55 +94,34 @@ async def test_list_checkup_results_returns_items_page_and_counts(client: AsyncC
                 "targetGender": 2,
                 "checkupDate": "2026-12-01",
                 "isThirdParty": True,
-                "summaryState": "REGISTERED",
                 "editedAt": "2026-12-01T00:00:00+09:00",
                 "accountName": writer.name,
             }
         ],
         "pageData": {"page": 1, "pages": 1, "size": 50, "total": 1},
-        "summaryStateCounts": {**_ZERO_COUNTS, "REGISTERED": 1},
     }
 
 
-async def test_list_checkup_results_orders_by_state_then_edited_at_then_id(
-    client: AsyncClient,
-) -> None:
+async def test_list_checkup_results_orders_by_edited_at_then_id(client: AsyncClient) -> None:
     center = await create_checkup_center()
-    later = _DAY_START + timedelta(hours=5)
-    # 상태가 먼저다: 가장 늦게 고쳤어도 생성실패는 맨 뒤
-    failed = await _given_result(
-        center, summary_state=SummaryState.AI_SUMMARY_FAIL, edited_at=later + timedelta(hours=1)
-    )
-    confirmed = await _given_result(center, summary_state=SummaryState.SUMMARY_CONFIRM)
-    success = await _given_result(center, summary_state=SummaryState.AI_SUMMARY_SUCCESS)
-    processing = await _given_result(center, summary_state=SummaryState.AI_SUMMARY_PROCESSING)
-    registered_old = await _given_result(center)
-    registered_same = await _given_result(center)
-    registered_new = await _given_result(center, edited_at=later)
+    old = await _given_result(center)
+    same = await _given_result(center)
+    new = await _given_result(center, edited_at=_DAY_START + timedelta(hours=5))
 
     data = await _list(client, await _admin_headers(client))
 
-    assert _ids(data) == [
-        registered_new.id,
-        registered_old.id,
-        registered_same.id,
-        processing.id,
-        success.id,
-        confirmed.id,
-        failed.id,
-    ]
+    assert _ids(data) == [new.id, old.id, same.id]
 
 
-async def test_list_checkup_results_state_filter_keeps_counts(client: AsyncClient) -> None:
-    center = await create_checkup_center()
-    await _given_result(center)
-    confirmed = await _given_result(center, summary_state=SummaryState.SUMMARY_CONFIRM)
+async def test_list_checkup_results_removed_summary_state_filter_returns_400(
+    client: AsyncClient,
+) -> None:
+    response = await client.get(
+        _URL, params={"summaryState": "REGISTERED"}, headers=await _admin_headers(client)
+    )
 
-    data = await _list(client, await _admin_headers(client), summaryState="SUMMARY_CONFIRM")
-
-    assert _ids(data) == [confirmed.id]
-    assert data["pageData"]["total"] == 1
-    assert data["summaryStateCounts"] == {**_ZERO_COUNTS, "REGISTERED": 1, "SUMMARY_CONFIRM": 1}
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
 async def test_list_checkup_results_created_period_uses_edited_at_in_kst(
@@ -163,30 +138,12 @@ async def test_list_checkup_results_created_period_uses_edited_at_in_kst(
     assert sorted(_ids(data)) == [first.id, last.id]
 
 
-async def test_list_checkup_results_created_period_without_edited_at_uses_created_at(
-    client: AsyncClient,
-) -> None:
-    center = await create_checkup_center()
-    checkup_result = await _given_result(center, edited_at=None)
-    today = datetime.now(KST).date()
-
-    data = await _list(
-        client,
-        await _admin_headers(client),
-        startDate=(today - timedelta(days=1)).isoformat(),
-        endDate=(today + timedelta(days=1)).isoformat(),
-    )
-
-    assert _ids(data) == [checkup_result.id]
-    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result.id)
-    assert data["items"][0]["editedAt"] == to_kst(dispatch.created_at).isoformat(timespec="seconds")
-
-
 async def test_list_checkup_results_done_at_period_uses_checkup_date(
     client: AsyncClient,
 ) -> None:
     center = await create_checkup_center()
-    same_day = await _given_result(center, checkup_date=_DAY_START, edited_at=None)
+    long_ago = _DAY_START - timedelta(days=9)
+    same_day = await _given_result(center, checkup_date=_DAY_START, edited_at=long_ago)
     await _given_result(center, checkup_date=_DAY_START + timedelta(days=1))
     await _given_result(center, checkup_date=_DAY_START - timedelta(days=1))
 
@@ -218,7 +175,6 @@ async def test_list_checkup_results_search_by_name_or_birthday(client: AsyncClie
 
     assert _ids(by_name) == [hong.id]
     assert _ids(by_birthday) == [kim.id]
-    assert by_name["summaryStateCounts"]["REGISTERED"] == 1
 
 
 async def test_list_checkup_results_filters_type_and_center_codes(
@@ -271,9 +227,7 @@ async def test_list_checkup_results_hospital_center_scope_sees_own_center_only(
     other_code = await _list(client, headers, centerCodes=["H00008"])
 
     assert _ids(data) == [mine.id]
-    assert data["summaryStateCounts"]["REGISTERED"] == 1
     assert _ids(other_code) == []
-    assert other_code["summaryStateCounts"] == _ZERO_COUNTS
 
 
 async def test_list_checkup_results_hospital_group_scope_sees_operating_group_centers(
@@ -420,12 +374,12 @@ async def test_list_admin_without_birthday_returns_null(client: AsyncClient) -> 
 
 
 async def test_list_without_search_records_no_access_log(client: AsyncClient) -> None:
-    # 기간·상태만 바꾼 조회는 개인정보로 찾은 것이 아니라 남기지 않는다.
+    # 기간·검진 타입만 바꾼 조회는 개인정보로 찾은 것이 아니라 남기지 않는다.
     center = await create_checkup_center()
     await _given_result(center)
     headers = await _admin_headers(client)
 
-    await _list(client, headers, summaryState="REGISTERED")
+    await _list(client, headers, checkupType="TOTAL")
     await _list(client, headers, search="")
 
     assert await AccessLog.all().count() == 0

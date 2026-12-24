@@ -110,7 +110,7 @@ async def test_get_evaluations_returns_items_state_and_last_change(client: Async
     )
     # 다른 종류 이력은 보지 않는다
     await CheckupResultDispatchStateLog.create(
-        dispatch=dispatch, state_type=DispatchStateType.SUMMARY, state="SUMMARY_CONFIRM"
+        dispatch=dispatch, state_type=DispatchStateType.SEND, state="WAIT"
     )
 
     data = await _get(client, await _admin_headers(client), dispatch.checkup_result_id)

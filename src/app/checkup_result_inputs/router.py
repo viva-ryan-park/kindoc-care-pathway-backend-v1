@@ -24,7 +24,7 @@ async def list_result_input_checkups(
     query: Annotated[ResultInputCheckupQuery, Query()],
     service: Annotated[ResultInputCheckupService, Depends(get_result_input_checkup_service)],
 ) -> ApiResponse[list[ResultInputCheckupGroup]]:
-    """종합소견 등록·수정 화면의 검사항목 추가에 쓴다. 페이지 없이 모두 준다.
+    """검진 결과 등록·수정 화면의 검사항목 추가에 쓴다. 페이지 없이 모두 준다.
 
     결과 입력 대상이면서 사용 중인 소분류만 중분류로 묶어 중분류 번호 순서로 준다.
     검색어가 중분류나 그 안 소분류 하나와 맞으면 그 중분류의 소분류를 모두 준다.

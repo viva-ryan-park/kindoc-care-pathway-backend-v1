@@ -24,7 +24,6 @@ from app.enums.checkup_results import (
     CheckupType,
     FollowUpSendState,
     ReservationType,
-    SummaryState,
 )
 
 _ADMIN = CurrentAccount(
@@ -48,7 +47,6 @@ _CLIENT = ClientInfo(ip_address="203.0.113.5", user_agent="Chrome/1")
 def repository(mocker: MockerFixture) -> AsyncMock:
     mock: AsyncMock = mocker.create_autospec(CheckupResultDetailRepository, instance=True)
     mock.find_details.return_value = []
-    mock.find_latest_summary.return_value = None
     mock.find_latest_hospital_summary.return_value = None
     return mock
 
@@ -90,11 +88,10 @@ def _dispatch(mocker: MockerFixture, *, center_id: int = 7) -> CheckupResultDisp
         checkup_result=checkup_result,
         account=None,
         resv_type=ReservationType.WALK_IN,
-        summary_state=SummaryState.REGISTERED,
         send_state=None,
         target_phone="01012345678",
         is_third_party=True,
-        summary_edited_at=None,
+        last_edited_at=datetime(2026, 12, 2, tzinfo=UTC),
         created_at=datetime(2026, 12, 1, tzinfo=UTC),
     )
     return dispatch
@@ -113,7 +110,6 @@ async def test_get_checkup_result_records_view_after_reading(
     response = await service.get_checkup_result(10, _HOSPITAL_USER, _CLIENT)
 
     repository.find_details.assert_awaited_once_with(10)
-    repository.find_latest_summary.assert_awaited_once_with(20)
     repository.find_latest_hospital_summary.assert_awaited_once_with(20)
     access_log_service.record.assert_awaited_once_with(
         AccessEntry(
@@ -125,7 +121,7 @@ async def test_get_checkup_result_records_view_after_reading(
         )
     )
     assert response.checkup.checkup_date == date(2026, 12, 1)
-    assert response.edited_at == datetime(2026, 12, 1, tzinfo=UTC)
+    assert response.edited_at == datetime(2026, 12, 2, tzinfo=UTC)
     assert response.created_at == datetime(2026, 12, 1, tzinfo=UTC)
     assert response.send_state == FollowUpSendState.AVAILABLE
 

@@ -15,7 +15,6 @@ from app.core.responses import PageData
 from app.db.models import CheckupResultDispatch
 from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
-from app.enums.checkup_results import SummaryState
 from app.lib.masking import mask_birthday, mask_name
 from app.lib.timezones import KST, kst_day_range, to_kst
 
@@ -24,7 +23,7 @@ _DEFAULT_LIST_DAYS = 90
 
 
 class CheckupResultListService:
-    """종합소견 목록. 등록·수정은 checkup_results 가 한다."""
+    """검진 결과 목록. 등록·수정은 checkup_results 가 한다."""
 
     def __init__(
         self,
@@ -39,7 +38,7 @@ class CheckupResultListService:
     async def list_checkup_results(
         self, query: CheckupResultListQuery, account: CurrentAccount, client: ClientInfo
     ) -> CheckupResultListResponse:
-        """종합소견 목록. 병원 담당자는 접근 범위 안의 운영 센터만 본다.
+        """검진 결과 목록. 병원 담당자는 접근 범위 안의 운영 센터만 본다.
 
         기간을 주지 않으면 종료일은 오늘(KST), 시작일은 종료일 90일 전이다.
         검색어를 넣은 조회만 열람 기록에 SEARCH 와 검색 조건(실제로 쓴 기간)을 남긴다.
@@ -55,8 +54,7 @@ class CheckupResultListService:
             center_codes=query.center_codes,
             center_ids=await self.center_service.find_accessible_center_ids(account),
         )
-        page = await self.repository.find_dispatches_paged(list_filter, query.summary_state, query)
-        counts = await self.repository.count_summary_states(list_filter)
+        page = await self.repository.find_dispatches_paged(list_filter, query)
         # 개인정보(이름·생년월일)로 찾은 조회만 남긴다. 저장소가 검색어로 거르는 조건과 같다.
         if query.search:
             await self.access_log_service.record(
@@ -75,7 +73,6 @@ class CheckupResultListService:
             page_data=PageData(
                 page=page.page, pages=page.pages, size=page.size, total=page.total or 0
             ),
-            summary_state_counts={state: counts.get(state, 0) for state in SummaryState},
         )
 
 
@@ -95,9 +92,7 @@ def _to_list_item(
         target_gender=checkup_result.target_gender,
         checkup_date=to_kst(checkup_result.checkup_date).date(),
         is_third_party=dispatch.is_third_party,
-        summary_state=dispatch.summary_state,
-        # 저장소가 거르고 정렬한 값과 같다 (소견 수정 시각, 없으면 처음 만든 시각)
-        edited_at=dispatch.summary_edited_at or dispatch.created_at,
+        edited_at=dispatch.last_edited_at,
         account_name=None if dispatch.account is None else dispatch.account.name,
     )
 

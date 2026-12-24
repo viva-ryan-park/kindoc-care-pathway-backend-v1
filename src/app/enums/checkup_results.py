@@ -29,23 +29,8 @@ class ReservationType(StrEnum):
     PLATFORM = "PLATFORM"
 
 
-class SummaryState(StrEnum):
-    """종합소견 상태. 소견 쪽 값만 담는다."""
-
-    # 등록완료
-    REGISTERED = "REGISTERED"
-    # 소견생성중
-    AI_SUMMARY_PROCESSING = "AI_SUMMARY_PROCESSING"
-    # 소견생성
-    AI_SUMMARY_SUCCESS = "AI_SUMMARY_SUCCESS"
-    # 생성실패
-    AI_SUMMARY_FAIL = "AI_SUMMARY_FAIL"
-    # 소견확정
-    SUMMARY_CONFIRM = "SUMMARY_CONFIRM"
-
-
 class SendState(StrEnum):
-    """발송 상태. 발송 쪽 값만 담는다. 발송예약 전에는 값이 없다."""
+    """발송 상태. 발송예약 전에는 값이 없다."""
 
     # 발송예약
     WAIT = "WAIT"
@@ -83,23 +68,15 @@ CONFIRMED_EVALUATION_STATES = frozenset(
 
 
 class SummaryKind(StrEnum):
-    """종합소견 한 줄이 어떤 소견인지."""
+    """소견 한 줄이 어떤 소견인지. 지금은 병원 소견만 있다."""
 
-    # AI 가 처음 만든 소견
-    AI_PRIMARY = "AI_PRIMARY"
-    # AI 가 다시 만든 소견
-    AI_SECONDARY = "AI_SECONDARY"
     # 병원 소견 (개별 등록·수정의 hospitalSummary, 엑셀의 병원 소견 칸)
     HUMAN_PRIMARY = "HUMAN_PRIMARY"
-    # 사용자가 확정한 소견
-    HUMAN_CONFIRMED = "HUMAN_CONFIRMED"
 
 
 class DispatchStateType(StrEnum):
     """상태 이력 한 줄이 어느 상태를 바꾼 것인지."""
 
-    # 종합소견 상태 (SummaryState)
-    SUMMARY = "SUMMARY"
     # 발송 상태 (SendState)
     SEND = "SEND"
     # 유소견 상태 (EvaluationState)
@@ -135,9 +112,9 @@ class EvaluationSendStatus(StrEnum):
 
 
 class CheckupResultDateType(StrEnum):
-    """종합소견 목록 기간의 기준."""
+    """검진 결과 목록 기간의 기준."""
 
-    # 등록일기준: 등록(수정)일시 = 소견 수정 시각, 없으면 처음 만든 시각
+    # 등록일기준: 등록(수정)일시
     CREATED = "CREATED"
     # 검진완료일기준: 검진일
     DONE_AT = "DONE_AT"
@@ -186,7 +163,7 @@ class EvaluationListDateType(StrEnum):
 class FollowUpReportDateType(StrEnum):
     """추적관찰 목록 기간의 기준."""
 
-    # 등록일기준: 등록(수정)일시 = 발송 쪽 수정 시각, 없으면 처음 만든 시각
+    # 등록일기준: 등록(수정)일시
     CREATED = "CREATED"
     # 검진완료일기준: 검진일
     DONE_AT = "DONE_AT"

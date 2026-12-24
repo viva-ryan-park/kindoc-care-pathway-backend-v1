@@ -7,8 +7,6 @@ from app.enums.checkup_results import (
     CheckupType,
     FollowUpSendState,
     ReservationType,
-    SummaryKind,
-    SummaryState,
 )
 
 
@@ -59,33 +57,22 @@ class CheckupResultGroup(Schema):
     items: list[CheckupResultItem] = Field(description="결과 값")
 
 
-class CheckupResultSummaryItem(Schema):
-    """가장 최근 종합소견 (AI 소견 또는 확정 소견)."""
-
-    summary: str = Field(description="소견 내용")
-    status: SummaryKind | None = Field(description="소견 구분")
-
-
 class CheckupResultDetailResponse(Schema):
     """검진 결과 상세 (상세와 차트 값을 함께 준다)."""
 
     id: int = Field(description="검진 결과 번호")
     resv_type: ReservationType = Field(description="예약 방식")
-    summary_state: SummaryState = Field(description="종합소견 상태")
     send_state: FollowUpSendState = Field(
         description="추적관찰 발송 상태. 추적관찰 목록과 같은 규칙"
     )
     target: CheckupResultTarget = Field(description="수검자")
     checkup: CheckupResultCheckup = Field(description="검진 정보")
     result_groups: list[CheckupResultGroup] = Field(description="중분류별 결과 값")
-    summary: CheckupResultSummaryItem | None = Field(
-        description="가장 최근 종합소견(AI 소견 또는 확정 소견). 병원 소견은 빼고, 없으면 null"
-    )
     hospital_summary: str | None = Field(
         description="병원 소견. 가장 최근의 병원 원래 소견, 없거나 지웠으면 null"
     )
     edited_at: KstDatetime = Field(
-        description="등록(수정)일시. 소견 수정 시각, 없으면 처음 만든 시각"
+        description="등록(수정)일시. 등록, 결과 수정, 발송 예약·취소 중 가장 최근 시각"
     )
     created_at: KstDatetime = Field(description="결과 등록일. 진행 상태를 처음 만든 시각")
     account_name: str | None = Field(description="최근 작성자 이름. 계정이 지워졌으면 null")

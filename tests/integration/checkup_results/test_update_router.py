@@ -29,7 +29,6 @@ from app.enums.checkup_results import (
     ReservationType,
     SendState,
     SummaryKind,
-    SummaryState,
 )
 from tests.access_reasons import register_access_reason
 from tests.factories.accounts import PASSWORD, create_account
@@ -90,14 +89,6 @@ async def _registered(client: AsyncClient, headers: dict[str, str], **fields: An
     return checkup_result_id
 
 
-async def _state_logs(dispatch_id: int) -> list[tuple[str, str, int | None]]:
-    """종합소견 상태 이력 (구분, 상태, 바꾼 계정). 남긴 순서. 발송·유소견 이력은 따로 본다."""
-    logs = await CheckupResultDispatchStateLog.filter(
-        dispatch_id=dispatch_id, state_type=DispatchStateType.SUMMARY
-    ).order_by("id")
-    return [(log.state_type, log.state, log.account_id) for log in logs]
-
-
 async def _send_logs(dispatch_id: int) -> list[tuple[str, int | None]]:
     """추적관찰 보고서 발송 상태 이력 (상태, 바꾼 계정). 남긴 순서."""
     logs = await CheckupResultDispatchStateLog.filter(
@@ -141,11 +132,8 @@ async def test_update_checkup_result_changes_all_and_returns_200(
     )
 
     assert response.status_code == 200
-    # 저장한 뒤 큐 재등록을 보내 소견생성중이 된다
-    assert response.json()["data"] == {
-        "id": checkup_result_id,
-        "summaryState": "AI_SUMMARY_PROCESSING",
-    }
+    # 저장한 뒤 큐 재등록을 보내 분류중이 된다
+    assert response.json()["data"] == {"id": checkup_result_id}
     assert innerpink.paths() == ["/queue/enqueue", "/queue/re-enqueue"]
     checkup_result = await CheckupResult.get(id=checkup_result_id)
     # 검진 결과 키는 수정해도 바뀌지 않는다
@@ -173,15 +161,8 @@ async def test_update_checkup_result_changes_all_and_returns_200(
     dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
     assert dispatch.account_id == editor.id
     assert dispatch.target_phone == "01099998888"
-    assert dispatch.summary_state == SummaryState.AI_SUMMARY_PROCESSING
-    assert dispatch.transaction_id == innerpink.body()["transaction_id"]
-    # 등록·AI 요청 두 줄, 수정·AI 요청 두 줄
-    state_logs = await _state_logs(dispatch.id)
-    assert len(state_logs) == 4
-    assert state_logs[-2:] == [
-        ("SUMMARY", "REGISTERED", editor.id),
-        ("SUMMARY", "AI_SUMMARY_PROCESSING", None),
-    ]
+    assert dispatch.evaluation_state == EvaluationState.AI_PROCESSING
+    assert dispatch.evaluation_transaction_id == innerpink.body()["transaction_id"]
     # 수정은 발송 이력에 남기지 않는다. 등록할 때 남은 한 줄뿐이다
     assert [state for state, _ in await _send_logs(dispatch.id)] == ["AVAILABLE"]
     summaries = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
@@ -358,31 +339,6 @@ async def test_update_checkup_result_ch673_is_saved_as_result_value(
     assert await _hospital_summaries(checkup_result_id) == []
 
 
-async def test_update_checkup_result_ai_summary_returns_to_registered(
-    client: AsyncClient,
-) -> None:
-    headers = await _admin_headers(client)
-    await create_checkup_center(code="H00007")
-    await _given_items()
-    checkup_result_id = await _registered(client, headers)
-    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
-    dispatch.summary_state = SummaryState.AI_SUMMARY_SUCCESS
-    await dispatch.save()
-
-    response = await client.put(f"{_URL}/{checkup_result_id}", json=_body(), headers=headers)
-
-    assert response.status_code == 200
-    await dispatch.refresh_from_db()
-    # 등록완료로 되돌린 뒤 AI 서버에 다시 보낸다
-    assert dispatch.summary_state == SummaryState.AI_SUMMARY_PROCESSING
-    assert [state for _, state, _ in await _state_logs(dispatch.id)] == [
-        "REGISTERED",
-        "AI_SUMMARY_PROCESSING",
-        "REGISTERED",
-        "AI_SUMMARY_PROCESSING",
-    ]
-
-
 @pytest.mark.parametrize(
     "evaluation_state",
     [EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT],
@@ -390,7 +346,7 @@ async def test_update_checkup_result_ai_summary_returns_to_registered(
 async def test_update_checkup_result_keeps_confirmed_evaluation(
     client: AsyncClient, innerpink: FakeInnerpink, evaluation_state: EvaluationState
 ) -> None:
-    # 유소견 확정 뒤는 AI 요청으로 덮지 않는다. 종합소견은 다시 요청한다
+    # 유소견 확정 뒤는 AI 요청으로 덮지 않는다. AI 서버에는 다시 보낸다
     headers = await _admin_headers(client)
     await create_checkup_center(code="H00007")
     await _given_items()
@@ -403,10 +359,9 @@ async def test_update_checkup_result_keeps_confirmed_evaluation(
 
     assert response.status_code == 200
     await dispatch.refresh_from_db()
-    assert dispatch.summary_state == SummaryState.AI_SUMMARY_PROCESSING
     assert dispatch.evaluation_state == evaluation_state
     assert dispatch.evaluation_transaction_id == first_transaction_id
-    assert dispatch.transaction_id == innerpink.body()["transaction_id"]
+    assert innerpink.paths()[-1] == "/queue/re-enqueue"
     # 등록 때 한 줄뿐이다
     assert await _evaluation_logs(dispatch.id) == [("AI_PROCESSING", None)]
 
@@ -415,14 +370,14 @@ async def test_update_checkup_result_keeps_confirmed_evaluation(
 async def test_update_checkup_result_any_send_state_saves_and_keeps_send(
     client: AsyncClient, send_state: SendState
 ) -> None:
-    # 발송한 뒤에도 고칠 수 있다. 발송 상태·발송일·발송 수정 시각은 그대로다
+    # 발송한 뒤에도 고칠 수 있다. 발송 상태·발송일은 그대로고 등록(수정)일시는 바뀐다
     headers = await _admin_headers(client)
     await create_checkup_center(code="H00007")
     await _given_items()
     checkup_result_id = await _registered(client, headers)
-    send_edited_at = datetime(2026, 12, 2, 1, tzinfo=UTC)
+    old_edited_at = datetime(2026, 1, 1, tzinfo=UTC)
     await CheckupResultDispatch.filter(checkup_result_id=checkup_result_id).update(
-        send_state=send_state, send_date=date(2026, 12, 3), send_edited_at=send_edited_at
+        send_state=send_state, send_date=date(2026, 12, 3), last_edited_at=old_edited_at
     )
 
     response = await client.put(
@@ -435,11 +390,8 @@ async def test_update_checkup_result_any_send_state_saves_and_keeps_send(
     details = await CheckupResultDetail.filter(checkup_result_id=checkup_result_id)
     assert [detail.value for detail in details] == ["70"]
     dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
-    assert (dispatch.send_state, dispatch.send_date, dispatch.send_edited_at) == (
-        send_state,
-        date(2026, 12, 3),
-        send_edited_at,
-    )
+    assert (dispatch.send_state, dispatch.send_date) == (send_state, date(2026, 12, 3))
+    assert dispatch.last_edited_at > old_edited_at
     assert [state for state, _ in await _send_logs(dispatch.id)] == ["AVAILABLE"]
 
 
@@ -557,23 +509,6 @@ async def test_update_checkup_result_same_values_keeps_marks_on(client: AsyncCli
 
     assert response.status_code == 200, response.text
     assert await _marks(checkup_result_id) == (True, True)
-
-
-async def test_update_checkup_result_confirmed_summary_saves(client: AsyncClient) -> None:
-    headers = await _admin_headers(client)
-    await create_checkup_center(code="H00007")
-    await _given_items()
-    checkup_result_id = await _registered(client, headers)
-    await CheckupResultDispatch.filter(checkup_result_id=checkup_result_id).update(
-        summary_state=SummaryState.SUMMARY_CONFIRM
-    )
-
-    response = await client.put(
-        f"{_URL}/{checkup_result_id}", json=_body(targetName="김철수"), headers=headers
-    )
-
-    assert response.status_code == 200, response.text
-    assert (await CheckupResult.get(id=checkup_result_id)).target_name == "김철수"
 
 
 async def test_update_checkup_result_adoc_returns_422(client: AsyncClient) -> None:
@@ -741,7 +676,7 @@ async def test_update_checkup_result_not_in_ai_server_enqueues(
     response = await client.put(f"{_URL}/{checkup_result_id}", json=_body(), headers=headers)
 
     # AI 서버에 없으면 큐 등록으로 다시 보낸다
-    assert response.json()["data"]["summaryState"] == "AI_SUMMARY_PROCESSING"
+    assert response.status_code == 200
     assert innerpink.paths() == ["/queue/enqueue", "/queue/re-enqueue", "/queue/enqueue"]
     assert innerpink.body(1)["transaction_id"] == innerpink.body(2)["transaction_id"]
     assert innerpink.body(2)["transaction_id"].startswith("renq_")
@@ -759,6 +694,5 @@ async def test_update_checkup_result_ai_server_failure_returns_200_with_fail(
     response = await client.put(f"{_URL}/{checkup_result_id}", json=_body(), headers=headers)
 
     assert response.status_code == 200
-    assert response.json()["data"]["summaryState"] == "AI_SUMMARY_FAIL"
     dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
-    assert dispatch.summary_state == SummaryState.AI_SUMMARY_FAIL
+    assert dispatch.evaluation_state == EvaluationState.AI_FAILURE

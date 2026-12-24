@@ -23,7 +23,7 @@ from app.db.models import AccessLog, AuditLog
 from app.enums.access_logs import AccessAction
 from app.lib.timezones import KST, kst_day_range
 
-# 기간을 주지 않았을 때 (종합소견 목록과 같음)
+# 기간을 주지 않았을 때 (검진 결과 목록과 같음)
 _DEFAULT_LIST_DAYS = 90
 
 

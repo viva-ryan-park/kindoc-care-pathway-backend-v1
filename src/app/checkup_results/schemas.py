@@ -5,7 +5,7 @@ from typing import Annotated
 from pydantic import Field, StringConstraints
 
 from app.core.schemas import RequestSchema, Schema
-from app.enums.checkup_results import CheckupType, SummaryKind, SummaryState
+from app.enums.checkup_results import CheckupType, SummaryKind
 
 # DB 칸 길이와 같게 둔다.
 _TARGET_NAME_MAX_LENGTH = 50
@@ -67,7 +67,6 @@ class CheckupResultUpdateRequest(CheckupResultCreateRequest):
 
 class CheckupResultCreateResponse(Schema):
     id: int = Field(description="검진 결과 번호")
-    summary_state: SummaryState = Field(description="종합소견 상태")
 
 
 @dataclass(frozen=True)
@@ -98,8 +97,8 @@ class CheckupResultDispatchCreateData:
     account_id: int
     target_phone: str
     is_third_party: bool
-    # 소견 수정 시각. 등록·덮어쓰기마다 지금 시각
-    summary_edited_at: datetime
+    # 등록·수정·덮어쓰기마다 지금 시각
+    last_edited_at: datetime
 
 
 @dataclass(frozen=True)

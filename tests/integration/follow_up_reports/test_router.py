@@ -15,9 +15,7 @@ from app.enums.checkup_results import (
     FollowUpSendState,
     ReservationType,
     SendState,
-    SummaryState,
 )
-from app.lib.timezones import KST, to_kst
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.logins import post_login
@@ -45,10 +43,9 @@ async def _given_result(
     birthday: date = date(1980, 1, 2),
     checkup_type: CheckupType = CheckupType.TOTAL,
     checkup_date: datetime = _DAY_START,
-    summary_state: SummaryState = SummaryState.SUMMARY_CONFIRM,
     send_state: SendState | None = None,
     send_date: date | None = None,
-    edited_at: datetime | None = _DAY_START,
+    edited_at: datetime = _DAY_START,
     resv_type: ReservationType = ReservationType.WALK_IN,
     account: Account | None = None,
 ) -> CheckupResult:
@@ -67,10 +64,9 @@ async def _given_result(
         account=account,
         resv_type=resv_type,
         target_phone="01012345678",
-        summary_state=summary_state,
         send_state=send_state,
         send_date=send_date,
-        send_edited_at=edited_at,
+        last_edited_at=edited_at,
     )
     return checkup_result
 
@@ -129,13 +125,10 @@ async def test_list_follow_up_reports_returns_items_page_and_counts(client: Asyn
 async def test_list_follow_up_reports_without_send_state_is_available(
     client: AsyncClient,
 ) -> None:
-    # 발송 상태가 없으면 종합소견 상태와 관계없이 발송가능
+    # 발송 상태가 없으면 발송가능
     center = await create_checkup_center()
-    available = [await _given_result(center, summary_state=state) for state in SummaryState]
-    # 발송 상태가 있으면 소견 상태와 관계없이 발송 상태를 따른다
-    sent = await _given_result(
-        center, summary_state=SummaryState.REGISTERED, send_state=SendState.SUCCESS
-    )
+    available = [await _given_result(center), await _given_result(center)]
+    sent = await _given_result(center, send_state=SendState.SUCCESS)
     headers = await _admin_headers(client)
 
     data = await _list(client, headers)
@@ -225,7 +218,7 @@ async def test_list_follow_up_reports_orders_by_send_state_then_edited_at_then_i
     ]
 
 
-async def test_list_follow_up_reports_created_period_uses_send_edited_at_in_kst(
+async def test_list_follow_up_reports_created_period_uses_edited_at_in_kst(
     client: AsyncClient,
 ) -> None:
     center = await create_checkup_center()
@@ -233,10 +226,10 @@ async def test_list_follow_up_reports_created_period_uses_send_edited_at_in_kst(
     last = await _given_result(center, edited_at=_DAY_START + timedelta(days=1, seconds=-1))
     await _given_result(center, edited_at=_DAY_START - timedelta(seconds=1))
     await _given_result(center, edited_at=_DAY_START + timedelta(days=1))
-    # 소견 쪽 수정 시각은 보지 않는다
+    # 유소견 쪽 수정 시각은 보지 않는다
     other = await _given_result(center, edited_at=_DAY_START - timedelta(days=3))
     await CheckupResultDispatch.filter(checkup_result_id=other.id).update(
-        summary_edited_at=_DAY_START
+        evaluation_edited_at=_DAY_START
     )
 
     data = await _list(client, await _admin_headers(client))
@@ -244,30 +237,12 @@ async def test_list_follow_up_reports_created_period_uses_send_edited_at_in_kst(
     assert sorted(_ids(data)) == [first.id, last.id]
 
 
-async def test_list_follow_up_reports_created_period_without_edited_at_uses_created_at(
-    client: AsyncClient,
-) -> None:
-    center = await create_checkup_center()
-    checkup_result = await _given_result(center, edited_at=None)
-    today = datetime.now(KST).date()
-
-    data = await _list(
-        client,
-        await _admin_headers(client),
-        startDate=(today - timedelta(days=1)).isoformat(),
-        endDate=(today + timedelta(days=1)).isoformat(),
-    )
-
-    assert _ids(data) == [checkup_result.id]
-    dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result.id)
-    assert data["items"][0]["editedAt"] == to_kst(dispatch.created_at).isoformat(timespec="seconds")
-
-
 async def test_list_follow_up_reports_done_at_period_uses_checkup_date(
     client: AsyncClient,
 ) -> None:
     center = await create_checkup_center()
-    same_day = await _given_result(center, checkup_date=_DAY_START, edited_at=None)
+    long_ago = _DAY_START - timedelta(days=9)
+    same_day = await _given_result(center, checkup_date=_DAY_START, edited_at=long_ago)
     await _given_result(center, checkup_date=_DAY_START + timedelta(days=1))
     await _given_result(center, checkup_date=_DAY_START - timedelta(days=1))
 

@@ -1,7 +1,7 @@
 from datetime import UTC, date, datetime
 
 from fastapi_pagination import Page
-from tortoise.expressions import Case, Q, RawSQL, When
+from tortoise.expressions import Case, Q, When
 from tortoise.queryset import QuerySet
 
 from app.core.pagination import PageQuery, paginate
@@ -36,7 +36,7 @@ class FollowUpReportRepository:
     ) -> Page[CheckupResultDispatch]:
         """추적관찰 목록 한 페이지. 발송 상태 순 → 등록(수정)일시 최근 순 → 번호 순.
 
-        각 줄에 edited_at(등록(수정)일시)을 붙이고 결과·센터·변경자를 함께 가져온다.
+        결과·센터·변경자를 함께 가져온다.
         """
         queryset = _filtered_dispatches(list_filter)
         if send_state is not None:
@@ -53,7 +53,7 @@ class FollowUpReportRepository:
                 )
             )
             .select_related("checkup_result__center", "account")
-            .order_by("state_order", "-edited_at", "id")
+            .order_by("state_order", "-last_edited_at", "id")
         )
         return await paginate(queryset, page_query)
 
@@ -79,7 +79,7 @@ class FollowUpReportRepository:
     async def find_state_logs(self, dispatch_id: int) -> list[CheckupResultDispatchStateLog]:
         """발송 상태 이력. 최신순이다. 바꾼 사람을 함께 읽는다.
 
-        종합소견·유소견 이력은 넣지 않는다.
+        유소견 이력은 넣지 않는다.
         """
         return (
             await CheckupResultDispatchStateLog.filter(
@@ -108,7 +108,7 @@ class FollowUpReportRepository:
         await CheckupResultDispatch.filter(id__in=dispatch_ids).update(
             send_state=SendState.WAIT,
             send_date=send_date,
-            send_edited_at=datetime.now(UTC),
+            last_edited_at=datetime.now(UTC),
             is_changed_after_reservation=False,
             account_id=account_id,
         )
@@ -133,7 +133,7 @@ class FollowUpReportRepository:
         await CheckupResultDispatch.filter(id=dispatch_id).update(
             send_state=SendState.CANCEL,
             send_date=None,
-            send_edited_at=datetime.now(UTC),
+            last_edited_at=datetime.now(UTC),
             is_changed_after_reservation=False,
             account_id=account_id,
         )
@@ -147,16 +147,11 @@ class FollowUpReportRepository:
 
 def _filtered_dispatches(list_filter: FollowUpReportListFilter) -> QuerySet[CheckupResultDispatch]:
     """목록과 건수가 함께 쓰는 조건. 발송 상태는 넣지 않는다."""
-    # 조인한 테이블에도 created_at 이 있어 테이블 이름을 붙인다.
-    # 이름은 모델에서 오고 요청 값은 SQL 에 들어가지 않는다.
-    table = CheckupResultDispatch._meta.db_table
-    queryset = CheckupResultDispatch.annotate(
-        edited_at=RawSQL(f"COALESCE(`{table}`.`send_edited_at`, `{table}`.`created_at`)")
-    )
+    queryset = CheckupResultDispatch.all()
     match list_filter.date_type:
         case FollowUpReportDateType.CREATED:
             queryset = queryset.filter(
-                edited_at__gte=list_filter.start_at, edited_at__lt=list_filter.end_at
+                last_edited_at__gte=list_filter.start_at, last_edited_at__lt=list_filter.end_at
             )
         case FollowUpReportDateType.DONE_AT:
             queryset = queryset.filter(

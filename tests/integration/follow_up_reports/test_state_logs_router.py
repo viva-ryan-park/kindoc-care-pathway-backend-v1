@@ -22,7 +22,6 @@ from app.enums.checkup_results import (
     EvaluationState,
     FollowUpSendState,
     SendState,
-    SummaryState,
 )
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
@@ -119,13 +118,12 @@ async def test_list_state_logs_shows_every_send_row(client: AsyncClient) -> None
     ]
 
 
-async def test_list_state_logs_leaves_out_summary_and_evaluation_logs(
+async def test_list_state_logs_leaves_out_evaluation_logs(
     client: AsyncClient,
 ) -> None:
-    # 종합소견·유소견 이력은 추적관찰 이력에 넣지 않는다
+    # 유소견 이력은 추적관찰 이력에 넣지 않는다
     admin = await create_account(account_role=AccountRole.ADMIN)
     checkup_result, dispatch = await _given_result(await create_checkup_center())
-    await _log(dispatch, DispatchStateType.SUMMARY, SummaryState.SUMMARY_CONFIRM)
     await _log(dispatch, DispatchStateType.EVALUATION, EvaluationState.AI_PROCESSING)
     send = await _log(dispatch, DispatchStateType.SEND, SendState.WAIT, admin)
 

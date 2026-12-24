@@ -6,7 +6,7 @@ from app.enums.accounts import AccessService, AccountRole
 from app.enums.audit_logs import AuditAction, AuditActorType, AuditTargetType
 from app.enums.checkup_centers import CenterAccessScope
 from app.enums.checkup_items import SmallCheckupValueType
-from app.enums.checkup_results import CheckupType, DispatchStateType, EvaluationLevel, EvaluationSendStatus, EvaluationState, MemoWriterType, ReservationType, SendState, SummaryKind, SummaryState
+from app.enums.checkup_results import CheckupType, DispatchStateType, EvaluationLevel, EvaluationSendStatus, EvaluationState, MemoWriterType, ReservationType, SendState, SummaryKind
 from app.enums.login_locks import LoginLockScope
 from json import dumps, loads
 from tortoise.fields.base import OnDelete
@@ -181,15 +181,13 @@ class Migration(migrations.Migration):
                 ('resv_type', fields.CharEnumField(description='예약 방식', enum_type=ReservationType, max_length=20)),
                 ('target_phone', fields.CharField(description='수검자 연락처. 발송에 쓴다', max_length=50)),
                 ('is_third_party', fields.BooleanField(default=True, description='정보제공동의')),
-                ('summary_state', fields.CharEnumField(default=SummaryState.REGISTERED, db_index=True, description='종합소견 상태', enum_type=SummaryState, max_length=30)),
                 ('send_state', fields.CharEnumField(null=True, db_index=True, description='발송 상태. 발송예약 전에는 비어 있다', enum_type=SendState, max_length=20)),
                 ('send_date', fields.DateField(null=True, description='발송(예정)일')),
-                ('summary_edited_at', fields.DatetimeField(null=True, description='관리자가 종합소견을 마지막으로 바꾼 시각', auto_now=False, auto_now_add=False)),
-                ('send_edited_at', fields.DatetimeField(null=True, description='관리자가 발송을 마지막으로 바꾼 시각', auto_now=False, auto_now_add=False)),
+                ('last_edited_at', fields.DatetimeField(description='등록(수정)일시. 등록, 결과 수정, 발송 예약·취소 중 가장 최근 시각', auto_now=False, auto_now_add=True)),
+                ('is_changed_after_reservation', fields.BooleanField(default=False, description='예약 후 결과 변경. 발송예약 중 검사값이 바뀜')),
+                ('is_correction_send_required', fields.BooleanField(default=False, description='정정 발송 필요. 발송성공한 뒤 검사값이 바뀜')),
                 ('evaluation_state', fields.CharEnumField(default=EvaluationState.REGISTERED, db_index=True, description='유소견 상태', enum_type=EvaluationState, max_length=20)),
                 ('evaluation_edited_at', fields.DatetimeField(null=True, description='관리자가 유소견을 마지막으로 바꾼 시각', auto_now=False, auto_now_add=False)),
-                ('transaction_id', fields.CharField(null=True, description='AI 서버에 마지막으로 보낸 요청 번호', max_length=64)),
-                ('ai_requested_at', fields.DatetimeField(null=True, description='AI 서버에 마지막으로 보낸 시각', auto_now=False, auto_now_add=False)),
                 ('evaluation_transaction_id', fields.CharField(null=True, description='AI 서버에 마지막으로 보낸 유소견 요청 번호', max_length=64)),
             ],
             options={'table': 'checkup_result_dispatches', 'app': 'models', 'pk_attr': 'id', 'table_description': '검진 결과 한 건의 진행 상태.'},
@@ -203,11 +201,11 @@ class Migration(migrations.Migration):
                 ('updated_at', fields.DatetimeField(auto_now=True, auto_now_add=False)),
                 ('dispatch', fields.ForeignKeyField('models.CheckupResultDispatch', source_field='dispatch_id', description='진행 상태 한 줄', db_constraint=True, to_field='id', related_name='state_logs', on_delete=OnDelete.CASCADE)),
                 ('account', fields.ForeignKeyField('models.Account', source_field='account_id', null=True, description='바꾼 사람. 시스템 처리면 비어 있다', db_constraint=True, to_field='id', related_name='checkup_result_dispatch_state_logs', on_delete=OnDelete.SET_NULL)),
-                ('state_type', fields.CharEnumField(description='바꾼 상태. SUMMARY 소견, SEND 발송, EVALUATION 유소견', enum_type=DispatchStateType, max_length=20)),
+                ('state_type', fields.CharEnumField(description='바꾼 상태. SEND 발송, EVALUATION 유소견', enum_type=DispatchStateType, max_length=20)),
                 ('state', fields.CharField(description='바뀐 뒤 상태', max_length=30)),
                 ('send_date', fields.DateField(null=True, description='발송 예약할 때 고른 날짜')),
             ],
-            options={'table': 'checkup_result_dispatch_state_logs', 'app': 'models', 'pk_attr': 'id', 'table_description': '종합소견·발송·유소견 상태 이력.'},
+            options={'table': 'checkup_result_dispatch_state_logs', 'app': 'models', 'pk_attr': 'id', 'table_description': '발송·유소견 상태 이력.'},
             bases=['Model', 'BaseMixin'],
         ),
         ops.CreateModel(
@@ -232,10 +230,10 @@ class Migration(migrations.Migration):
                 ('updated_at', fields.DatetimeField(auto_now=True, auto_now_add=False)),
                 ('dispatch', fields.ForeignKeyField('models.CheckupResultDispatch', source_field='dispatch_id', description='진행 상태 한 줄', db_constraint=True, to_field='id', related_name='summaries', on_delete=OnDelete.CASCADE)),
                 ('summary', fields.TextField(description='소견 내용', unique=False)),
-                ('account', fields.ForeignKeyField('models.Account', source_field='account_id', null=True, description='확정한 사람. AI 소견과 병원 원래 소견이면 비어 있다', db_constraint=True, to_field='id', related_name='checkup_result_summaries', on_delete=OnDelete.SET_NULL)),
+                ('account', fields.ForeignKeyField('models.Account', source_field='account_id', null=True, description='쓴 사람', db_constraint=True, to_field='id', related_name='checkup_result_summaries', on_delete=OnDelete.SET_NULL)),
                 ('status', fields.CharEnumField(null=True, db_index=True, description='소견 구분', enum_type=SummaryKind, max_length=20)),
             ],
-            options={'table': 'checkup_result_summaries', 'app': 'models', 'pk_attr': 'id', 'table_description': '종합소견.'},
+            options={'table': 'checkup_result_summaries', 'app': 'models', 'pk_attr': 'id', 'table_description': '병원 소견.'},
             bases=['Model', 'BaseMixin'],
         ),
         ops.CreateModel(

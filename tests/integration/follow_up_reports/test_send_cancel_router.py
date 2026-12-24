@@ -15,7 +15,7 @@ from app.db.models import (
     CheckupResultDispatchStateLog,
 )
 from app.enums.accounts import AccountRole
-from app.enums.checkup_results import CheckupType, SendState, SummaryState
+from app.enums.checkup_results import CheckupType, SendState
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
 from tests.logins import post_login
@@ -50,10 +50,9 @@ async def _given_result(
         account=writer,
         resv_type="WALK_IN",
         target_phone="01012345678",
-        summary_state=SummaryState.SUMMARY_CONFIRM,
         send_state=send_state,
         send_date=date(2099, 1, 1) if send_state else None,
-        send_edited_at=_OLD_EDITED_AT,
+        last_edited_at=_OLD_EDITED_AT,
     )
     return checkup_result, dispatch
 
@@ -77,9 +76,7 @@ async def test_cancel_send_sets_cancel_clears_date_and_logs(client: AsyncClient)
         None,
         canceller.id,
     )
-    assert saved.send_edited_at is not None
-    assert saved.send_edited_at > _OLD_EDITED_AT
-    assert saved.summary_state == SummaryState.SUMMARY_CONFIRM
+    assert saved.last_edited_at > _OLD_EDITED_AT
     logs = await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch.id)
     assert [(log.state_type, log.state, log.send_date, log.account_id) for log in logs] == [
         ("SEND", "CANCEL", None, canceller.id)
