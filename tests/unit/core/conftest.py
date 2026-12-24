@@ -13,7 +13,6 @@ from httpx import ASGITransport, AsyncClient
 from loguru import logger
 
 from app.core.config import get_settings
-from tests.rsa_test_keys import TEST_PREVIEW_PRIVATE_KEY
 from tests.totp_test_keys import TEST_TOTP_ENCRYPTION_KEY
 
 if TYPE_CHECKING:
@@ -33,7 +32,6 @@ _BASE_ENV = {
     "INNERPINK_API_KEY": "unit-test-only-innerpink-key",  # pragma: allowlist secret
     "AI_USER_KEY_SECRET": "unit-test-only-user-key-secret-" + "0" * 40,  # pragma: allowlist secret
     "AI_CALLBACK_API_KEY": "unit-test-only-ai-callback-key-" + "0" * 40,  # pragma: allowlist secret
-    "INNERPINK_PREVIEW_JWT_PRIVATE_KEY": TEST_PREVIEW_PRIVATE_KEY,
     "TOTP_ENCRYPTION_KEY": TEST_TOTP_ENCRYPTION_KEY,
     # 개발·운영으로 앱을 만들 때 필수 값. 연결하지 않는다
     "MSGHUB_DATABASE_URL": "mysql://unit:unit@127.0.0.1:2/msg_hub",  # pragma: allowlist secret

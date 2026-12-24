@@ -8,7 +8,6 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.lib.encryption import is_valid_encryption_key
-from app.lib.rsa_keys import normalize_pem, validate_rsa_private_key
 
 type Environment = Literal["local", "dev", "qa", "prod", "test"]
 type LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
@@ -84,12 +83,6 @@ class Settings(BaseSettings):
     # 큐를 받는 서버와 주소가 다르고 키는 같다.
     # 개발·QA·운영은 필수, 로컬·테스트는 없으면 건강나이를 받지 않고 비워 둔다.
     innerpink_result_page_base_url: str | None = None
-    # 추적관찰 보고서 미리보기(이너핑크 결과 페이지) 토큰을 서명하는 RSA 개인 키.
-    # 이너핑크는 짝이 되는 공개 키로 확인한다. 기본값을 두지 않는다. 값이 빠지거나 RSA 개인 키가
-    # 아니면 앱이 시작할 때 실패한다.
-    innerpink_preview_jwt_private_key: SecretStr
-    # 미리보기 토큰 유효 시간(초). 웹이 미리보기를 열 때마다 새로 받는다 (10초).
-    innerpink_preview_token_seconds: int = Field(default=10, ge=1)
 
     # 포트원(V1) 휴대폰 본인인증 키. 수검자가 보고서를 열 때 본인인지 확인한다.
     # 개발·QA·운영은 필수. 로컬·테스트는 없으면 본인인증이 실패한다.
@@ -156,22 +149,6 @@ class Settings(BaseSettings):
             # 빈 문자열도 없는 것으로 본다. SecretStr 은 비어 있으면 거짓이다
             if not value:
                 raise ValueError(f"{name} 은 개발·QA·운영에서 필수다")
-        return self
-
-    @model_validator(mode="after")
-    def _load_preview_private_key(self) -> Self:
-        """미리보기 개인 키를 PEM 으로 바꿔 두고 RSA 개인 키인지 본다.
-
-        세 형식(PEM, `\\n` 으로 적은 PEM, base64)을 받는다.
-        """
-        pem = normalize_pem(self.innerpink_preview_jwt_private_key.get_secret_value())
-        try:
-            validate_rsa_private_key(pem)
-        except ValueError:
-            raise ValueError(
-                "INNERPINK_PREVIEW_JWT_PRIVATE_KEY 가 RSA 개인 키 PEM 이 아니다"
-            ) from None
-        self.innerpink_preview_jwt_private_key = SecretStr(pem)
         return self
 
     @model_validator(mode="after")

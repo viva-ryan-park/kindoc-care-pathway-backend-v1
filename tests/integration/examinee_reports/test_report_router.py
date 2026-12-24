@@ -29,7 +29,6 @@ from app.follow_up_reports.service import FollowUpReportService
 from app.health_ages.repository import HealthAgeRepository
 from app.health_ages.service import HealthAgeService
 from app.integrations.innerpink.health_ages import HealthAgeClient
-from app.integrations.innerpink.preview_tokens import PreviewTokenIssuer
 from app.lib.tokens import encode_access_token, encode_examinee_token
 from tests.conftest import TEST_JWT_SECRET
 from tests.factories.accounts import PASSWORD, create_account
@@ -51,7 +50,6 @@ def follow_up_report_service() -> FollowUpReportService:
         FollowUpReportRepository(),
         AsyncMock(spec=CheckupCenterService),
         AsyncMock(spec=AccessLogService),
-        Mock(spec=PreviewTokenIssuer),
         HealthAgeService(HealthAgeRepository(), Mock(spec=HealthAgeClient)),
     )
 

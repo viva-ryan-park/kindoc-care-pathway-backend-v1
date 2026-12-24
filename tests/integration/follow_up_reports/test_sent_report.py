@@ -3,7 +3,7 @@
 import asyncio
 import json
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -32,7 +32,6 @@ from app.follow_up_reports.service import FollowUpReportService
 from app.health_ages.repository import HealthAgeRepository
 from app.health_ages.service import HealthAgeService
 from app.integrations.innerpink.health_ages import HealthAgeClient
-from app.integrations.innerpink.preview_tokens import PreviewTokenIssuer
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_results import (
     create_checkup_result,
@@ -66,7 +65,6 @@ def service(health_age_requests: list[httpx.Request]) -> FollowUpReportService:
         FollowUpReportRepository(),
         AsyncMock(spec=CheckupCenterService),
         AsyncMock(spec=AccessLogService),
-        Mock(spec=PreviewTokenIssuer),
         HealthAgeService(HealthAgeRepository(), client),
     )
 

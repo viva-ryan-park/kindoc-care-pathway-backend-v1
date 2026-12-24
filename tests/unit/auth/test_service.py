@@ -65,7 +65,6 @@ from app.lib.tokens import (
 from app.login_locks.schemas import LoginLockState
 from app.login_locks.service import LoginLockService
 from tests.factories.accounts import PASSWORD, build_session_account
-from tests.rsa_test_keys import TEST_PREVIEW_PRIVATE_KEY
 from tests.totp_test_keys import TEST_TOTP_ENCRYPTION_KEY
 
 _JWT_SECRET = "unit-test-only-jwt-secret-for-auth-service-" + "0" * 30  # pragma: allowlist secret
@@ -129,7 +128,6 @@ def service(
         ai_user_key_secret=SecretStr(
             "unit-test-only-ai-user-key-secret-" + "0" * 40
         ),  # pragma: allowlist secret
-        innerpink_preview_jwt_private_key=SecretStr(TEST_PREVIEW_PRIVATE_KEY),
         totp_encryption_key=SecretStr(TEST_TOTP_ENCRYPTION_KEY),
         login_token_seconds=3600,
         refreshed_access_token_seconds=10800,
@@ -1073,7 +1071,6 @@ async def test_change_password_history_count_setting_is_used(
         ai_user_key_secret=SecretStr(
             "unit-test-only-ai-user-key-secret-" + "0" * 40
         ),  # pragma: allowlist secret
-        innerpink_preview_jwt_private_key=SecretStr(TEST_PREVIEW_PRIVATE_KEY),
         totp_encryption_key=SecretStr(TEST_TOTP_ENCRYPTION_KEY),
         password_history_count=5,
     )
@@ -1217,7 +1214,6 @@ async def test_login_and_refresh_pass_inactive_days_setting(
         ai_user_key_secret=SecretStr(
             "unit-test-only-ai-user-key-secret-" + "0" * 40
         ),  # pragma: allowlist secret
-        innerpink_preview_jwt_private_key=SecretStr(TEST_PREVIEW_PRIVATE_KEY),
         totp_encryption_key=SecretStr(TEST_TOTP_ENCRYPTION_KEY),
         account_inactive_days=30,
     )

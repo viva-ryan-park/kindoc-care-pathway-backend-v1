@@ -28,7 +28,6 @@ from app.follow_up_reports.exceptions import (
 )
 from app.follow_up_reports.repository import FollowUpReportRepository
 from app.follow_up_reports.schemas import (
-    ClinicalEvidenceTokenResponse,
     EndoscopyReading,
     FollowUpReportCheckup,
     FollowUpReportGroup,
@@ -42,13 +41,11 @@ from app.follow_up_reports.schemas import (
     FollowUpReportTarget,
     FollowUpStateLogChanger,
     FollowUpStateLogItem,
-    PreviewTokenResponse,
     SendReservationRequest,
     SendReservationResponse,
     SendStateResponse,
 )
 from app.health_ages.service import HealthAgeService
-from app.integrations.innerpink.preview_tokens import PreviewTokenIssuer, PreviewUserType
 from app.lib.masking import mask_birthday, mask_name
 from app.lib.timezones import KST, kst_day_range, to_kst
 
@@ -74,13 +71,11 @@ class FollowUpReportService:
         repository: FollowUpReportRepository,
         center_service: CheckupCenterService,
         access_log_service: AccessLogService,
-        preview_token_issuer: PreviewTokenIssuer,
         health_age_service: HealthAgeService,
     ) -> None:
         self.repository = repository
         self.center_service = center_service
         self.access_log_service = access_log_service
-        self.preview_token_issuer = preview_token_issuer
         self.health_age_service = health_age_service
 
     async def list_follow_up_reports(
@@ -245,37 +240,6 @@ class FollowUpReportService:
             await self.repository.cancel_send(dispatch.id, account.id)
         return SendStateResponse(id=checkup_result_id, send_state=FollowUpSendState.CANCEL)
 
-    async def issue_preview_token(
-        self, checkup_result_id: int, account: CurrentAccount
-    ) -> PreviewTokenResponse:
-        """추적관찰 보고서 미리보기 토큰과 검진 결과 키.
-
-        토큰은 부른 계정으로 만든다.
-
-        - 없는 결과: CheckupResultNotFoundError (404)
-        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
-        """
-        dispatch = await self.repository.find_dispatch(checkup_result_id)
-        dispatch, _ = await self._check_access(dispatch, account)
-        token = self.preview_token_issuer.issue(account.user_key, _preview_user_type(account))
-        # 토큰·키 값은 남기지 않는다. 번호만
-        logger.info(
-            "preview_token_issued", checkup_result_id=checkup_result_id, account_id=account.id
-        )
-        return PreviewTokenResponse(token=token, examinee_id=dispatch.checkup_result.result_key)
-
-    def issue_clinical_evidence_token(
-        self, account: CurrentAccount
-    ) -> ClinicalEvidenceTokenResponse:
-        """임상근거 보고서 토큰. 검진 결과 없이 부른 계정으로 만든다.
-
-        내용은 미리보기 토큰과 같다. 관리자·병원 담당자 모두 받는다.
-        """
-        token = self.preview_token_issuer.issue(account.user_key, _preview_user_type(account))
-        # 토큰 값은 남기지 않는다. 번호만
-        logger.info("clinical_evidence_token_issued", account_id=account.id)
-        return ClinicalEvidenceTokenResponse(token=token)
-
     async def _build_report(
         self, dispatch: CheckupResultDispatch, health_ages: list[CheckupResultHealthAge]
     ) -> FollowUpReportResponse:
@@ -299,11 +263,6 @@ class FollowUpReportService:
         ):
             raise CheckupResultAccessDeniedError()
         return dispatch, accessible_center_ids
-
-
-def _preview_user_type(account: CurrentAccount) -> PreviewUserType:
-    """미리보기 토큰의 계정 유형. 관리자 ADMIN, 병원 담당자 HOSPITAL."""
-    return "ADMIN" if account.account_role == AccountRole.ADMIN else "HOSPITAL"
 
 
 def follow_up_send_state(dispatch: CheckupResultDispatch) -> FollowUpSendState:

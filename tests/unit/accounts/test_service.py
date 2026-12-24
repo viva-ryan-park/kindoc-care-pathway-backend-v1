@@ -51,7 +51,6 @@ from app.lib.passwords import verify_password
 from app.login_locks.service import LoginLockService
 from tests.factories.accounts import PASSWORD, build_account
 from tests.factories.checkup_centers import build_checkup_center
-from tests.rsa_test_keys import TEST_PREVIEW_PRIVATE_KEY
 from tests.totp_test_keys import TEST_TOTP_ENCRYPTION_KEY
 
 # 미사용 차단 기간 (설정 기본값과 같다)
@@ -110,7 +109,6 @@ def service(
         ai_user_key_secret=SecretStr(
             "unit-test-only-ai-user-key-secret-" + "0" * 40
         ),  # pragma: allowlist secret
-        innerpink_preview_jwt_private_key=SecretStr(TEST_PREVIEW_PRIVATE_KEY),
         totp_encryption_key=SecretStr(TEST_TOTP_ENCRYPTION_KEY),
         account_inactive_days=_INACTIVE_DAYS,
     )

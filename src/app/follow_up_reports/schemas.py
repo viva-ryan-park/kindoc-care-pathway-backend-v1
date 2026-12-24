@@ -248,22 +248,3 @@ class SendReservationResponse(Schema):
 class SendStateResponse(Schema):
     id: int = Field(description="검진 결과 번호")
     send_state: FollowUpSendState = Field(description="바뀐 발송 상태")
-
-
-class ClinicalEvidenceTokenResponse(Schema):
-    """임상근거 보고서(이너핑크 페이지) 주소에 싣는 토큰.
-
-    웹이 `{임상근거 보고서 주소}?at={token}&au={계정 user_key}` 를 만든다.
-    """
-
-    token: str = Field(description="토큰 (RS256 JWT, 10초). 미리보기 토큰과 같은 내용")
-
-
-class PreviewTokenResponse(Schema):
-    """추적관찰 보고서 미리보기(이너핑크 결과 페이지) 주소에 싣는 값.
-
-    웹이 `{미리보기 주소}/{examineeId}?at={token}&au={계정 user_key}` 를 만든다.
-    """
-
-    token: str = Field(description="미리보기 토큰 (RS256 JWT, 10초)")
-    examinee_id: str = Field(description="이너핑크에 보낸 검진 결과 키 (result_key)")
