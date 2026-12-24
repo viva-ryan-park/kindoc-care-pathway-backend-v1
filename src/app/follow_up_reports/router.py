@@ -10,6 +10,7 @@ from app.follow_up_reports.schemas import (
     ClinicalEvidenceTokenResponse,
     FollowUpReportListQuery,
     FollowUpReportListResponse,
+    FollowUpReportResponse,
     FollowUpStateLogItem,
     PreviewTokenResponse,
     SendReservationRequest,
@@ -46,6 +47,31 @@ async def list_follow_up_reports(
     - 400 VALIDATION_ERROR: 시작일이 종료일보다 늦음, 모르는 값
     """
     return ok(await service.list_follow_up_reports(query, current_account, client))
+
+
+@router.get(
+    "/{checkupResultId}",
+    response_model=ApiResponse[FollowUpReportResponse],
+    status_code=status.HTTP_200_OK,
+    summary="추적관찰 보고서 조회",
+)
+async def get_follow_up_report(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId", description="검진 결과 번호")],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[FollowUpReportService, Depends(get_follow_up_report_service)],
+) -> ApiResponse[FollowUpReportResponse]:
+    """보고서에 넣는 값 한 벌. 병원 소견, 내시경 판독문, 중분류별 검사 항목과 검사 설명이다.
+
+    지금 저장된 값이라 발송 상태와 상관없이 열린다. 수검자 이름은 가려서 준다.
+    주의 항목은 검사 항목의 isWarning 으로 고른다.
+    볼 때마다 열람 기록(VIEW)을 남긴다.
+
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
+    - 403 ACCESS_REASON_REQUIRED: 관리자가 열람 사유를 등록하지 않음
+    """
+    return ok(await service.get_follow_up_report(checkup_result_id, current_account, client))
 
 
 @router.get(

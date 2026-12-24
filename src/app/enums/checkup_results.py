@@ -162,6 +162,15 @@ class FollowUpReportDateType(StrEnum):
     SEND_AT = "SEND_AT"
 
 
+class EndoscopyType(StrEnum):
+    """추적관찰 보고서에서 내시경 판독문을 나누는 구분."""
+
+    # 위내시경
+    GASTROSCOPY = "GASTROSCOPY"
+    # 대장내시경. 위 + 대장 수면내시경도 여기에 든다
+    COLONOSCOPY = "COLONOSCOPY"
+
+
 class MemoWriterType(StrEnum):
     """검진 결과 메모를 쓴 쪽. 서버가 계정 역할로 정한다."""
 

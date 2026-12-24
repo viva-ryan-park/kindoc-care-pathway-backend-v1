@@ -10,6 +10,7 @@ from app.core.responses import PageData
 from app.core.schemas import KstDatetime, RequestSchema, Schema
 from app.enums.checkup_results import (
     CheckupType,
+    EndoscopyType,
     FollowUpReportDateType,
     FollowUpSendState,
     ReservationType,
@@ -139,6 +140,71 @@ class FollowUpStateLogItem(Schema):
     changer: FollowUpStateLogChanger | None = Field(
         description="바꾼 사람. 시스템 처리이거나 병원 담당자에게 가린 사람이면 null"
     )
+
+
+class FollowUpReportTarget(Schema):
+    """보고서의 수검자. 이름은 누구에게나 가려서 준다."""
+
+    name: str = Field(description="이름. 첫 글자와 끝 글자만 보인다")
+    gender: int | None = Field(description="성별. 1 남, 2 여")
+    age: int | None = Field(description="검진일의 만 나이. 생년월일이 없으면 null")
+
+
+class FollowUpReportCheckup(Schema):
+    center_name: str = Field(description="병원명")
+    checkup_type: CheckupType = Field(description="검진 타입")
+    checkup_date: date = Field(description="검진일 (KST)")
+
+
+class EndoscopyReading(Schema):
+    endoscopy_type: EndoscopyType = Field(description="내시경 구분")
+    name: str = Field(description="검사 이름")
+    content: str = Field(description="판독문. 입력한 결과 값 그대로다")
+
+
+class FollowUpReportItem(Schema):
+    """검사 항목 하나. 범위·그래프 값은 저장할 때 연결한 해석 기준, 설명은 지금 소분류 값이다."""
+
+    small_checkup_code: str = Field(description="소분류 코드. 소분류가 지워졌으면 빈 문자열")
+    name: str = Field(description="소분류 이름. 소분류가 지워졌으면 빈 문자열")
+    value: str = Field(description="결과 값")
+    unit: str = Field(description="저장 당시 단위")
+    is_positive: bool | None = Field(description="저장 당시 정성 기준")
+    is_warning: bool = Field(description="주의 항목인지. 저장할 때 기준 범위를 벗어났으면 true")
+    male_min: float | None = Field(description="남성 정상 범위 최소. 해석 기준이 없으면 null")
+    male_max: float | None = Field(description="남성 정상 범위 최대")
+    female_min: float | None = Field(description="여성 정상 범위 최소")
+    female_max: float | None = Field(description="여성 정상 범위 최대")
+    basic_graph_type: int | None = Field(description="기본 그래프 종류. 해석 기준이 없으면 null")
+    detail_graph_type: int | None = Field(description="상세 그래프 종류")
+    description: str = Field(description="검사 설명. 없으면 빈 문자열")
+    method: str = Field(description="검사 방법. 없으면 빈 문자열")
+    sources: list[str] = Field(description="참고 출처. 없으면 빈 목록")
+
+
+class FollowUpReportGroup(Schema):
+    """대분류·중분류 하나와 그 검사 항목들. 저장한 순서다."""
+
+    large_checkup_code: str = Field(description="대분류 코드. 소분류가 지워졌으면 빈 문자열")
+    large_checkup_name: str = Field(description="대분류 이름")
+    middle_checkup_code: str = Field(description="중분류 코드. 소분류가 지워졌으면 빈 문자열")
+    middle_checkup_name: str = Field(description="중분류 이름")
+    items: list[FollowUpReportItem] = Field(description="검사 항목")
+
+
+class FollowUpReportResponse(Schema):
+    """추적관찰 보고서 한 벌. 지금 저장된 값이다."""
+
+    id: int = Field(description="검진 결과 번호")
+    target: FollowUpReportTarget = Field(description="수검자")
+    checkup: FollowUpReportCheckup = Field(description="검진 정보")
+    hospital_summary: str | None = Field(
+        description="병원 소견. 가장 최근의 병원 원래 소견, 없거나 지웠으면 null"
+    )
+    endoscopy_readings: list[EndoscopyReading] = Field(
+        description="내시경 판독문. 값이 있는 것만, 저장한 순서다. 검사 항목에도 그대로 있다"
+    )
+    result_groups: list[FollowUpReportGroup] = Field(description="중분류별 검사 항목")
 
 
 class SendReservationRequest(RequestSchema):

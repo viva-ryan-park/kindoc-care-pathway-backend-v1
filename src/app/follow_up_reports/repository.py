@@ -5,12 +5,18 @@ from tortoise.expressions import Case, Q, When
 from tortoise.queryset import QuerySet
 
 from app.core.pagination import PageQuery, paginate
-from app.db.models import CheckupResultDispatch, CheckupResultDispatchStateLog
+from app.db.models import (
+    CheckupResultDetail,
+    CheckupResultDispatch,
+    CheckupResultDispatchStateLog,
+    CheckupResultSummary,
+)
 from app.enums.checkup_results import (
     DispatchStateType,
     FollowUpReportDateType,
     FollowUpSendState,
     SendState,
+    SummaryKind,
 )
 from app.follow_up_reports.schemas import FollowUpReportListFilter
 
@@ -75,6 +81,34 @@ class FollowUpReportRepository:
         return await CheckupResultDispatch.get_or_none(
             checkup_result_id=checkup_result_id
         ).select_related("checkup_result")
+
+    async def find_report_dispatch(self, checkup_result_id: int) -> CheckupResultDispatch | None:
+        """보고서 한 건의 진행 상태. 검진 결과와 센터를 함께 읽는다."""
+        return await CheckupResultDispatch.get_or_none(
+            checkup_result_id=checkup_result_id
+        ).select_related("checkup_result__center")
+
+    async def find_details(self, checkup_result_id: int) -> list[CheckupResultDetail]:
+        """결과 값을 저장한 순서로. 소분류·대분류·중분류·해석 기준을 함께 가져온다."""
+        return (
+            await CheckupResultDetail.filter(checkup_result_id=checkup_result_id)
+            .select_related(
+                "small_checkup__large_checkup",
+                "small_checkup__middle_checkup",
+                "small_checkup_criteria",
+            )
+            .order_by("id")
+        )
+
+    async def find_latest_hospital_summary(self, dispatch_id: int) -> CheckupResultSummary | None:
+        """가장 최근의 병원 원래 소견. 지운 것도 빈 글 한 줄로 쌓여 있다."""
+        return (
+            await CheckupResultSummary.filter(
+                dispatch_id=dispatch_id, status=SummaryKind.HUMAN_PRIMARY
+            )
+            .order_by("-id")
+            .first()
+        )
 
     async def find_state_logs(self, dispatch_id: int) -> list[CheckupResultDispatchStateLog]:
         """발송 상태 이력. 최신순이다. 바꾼 사람을 함께 읽는다.

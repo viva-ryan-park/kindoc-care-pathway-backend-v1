@@ -10,10 +10,16 @@ from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
 from app.core.responses import PageData
 from app.db.config import DEFAULT_CONNECTION
-from app.db.models import Account, CheckupResultDispatch, CheckupResultDispatchStateLog
+from app.db.models import (
+    Account,
+    CheckupResultDetail,
+    CheckupResultDispatch,
+    CheckupResultDispatchStateLog,
+    CheckupResultSummary,
+)
 from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
-from app.enums.checkup_results import FollowUpSendState, SendState
+from app.enums.checkup_results import EndoscopyType, FollowUpSendState, SendState
 from app.follow_up_reports.exceptions import (
     CheckupResultAccessDeniedError,
     CheckupResultNotFoundError,
@@ -22,10 +28,16 @@ from app.follow_up_reports.exceptions import (
 from app.follow_up_reports.repository import FollowUpReportRepository
 from app.follow_up_reports.schemas import (
     ClinicalEvidenceTokenResponse,
+    EndoscopyReading,
+    FollowUpReportCheckup,
+    FollowUpReportGroup,
+    FollowUpReportItem,
     FollowUpReportListFilter,
     FollowUpReportListItem,
     FollowUpReportListQuery,
     FollowUpReportListResponse,
+    FollowUpReportResponse,
+    FollowUpReportTarget,
     FollowUpStateLogChanger,
     FollowUpStateLogItem,
     PreviewTokenResponse,
@@ -39,10 +51,20 @@ from app.lib.timezones import KST, kst_day_range, to_kst
 
 # 목록 기간을 주지 않았을 때
 _DEFAULT_LIST_DAYS = 90
+# 내시경 판독문에 넣는 소분류 코드. 경비내시경(CH241)은 넣지 않는다.
+_ENDOSCOPY_TYPES = {
+    # 위내시경, 수면 위내시경
+    "CH238": EndoscopyType.GASTROSCOPY,
+    "CH239": EndoscopyType.GASTROSCOPY,
+    # 대장내시경, 수면 대장내시경, 위 + 대장 수면내시경
+    "CH230": EndoscopyType.COLONOSCOPY,
+    "CH231": EndoscopyType.COLONOSCOPY,
+    "CH242": EndoscopyType.COLONOSCOPY,
+}
 
 
 class FollowUpReportService:
-    """추적관찰 보고서. 목록, 상태 이력, 발송 예약과 취소가 있다."""
+    """추적관찰 보고서. 목록, 보고서 조회, 상태 이력, 발송 예약과 취소가 있다."""
 
     def __init__(
         self,
@@ -102,6 +124,34 @@ class FollowUpReportService:
             ),
             send_state_counts={state: counts.get(state, 0) for state in FollowUpSendState},
         )
+
+    async def get_follow_up_report(
+        self, checkup_result_id: int, account: CurrentAccount, client: ClientInfo
+    ) -> FollowUpReportResponse:
+        """추적관찰 보고서 한 벌. 지금 저장된 값으로 만든다.
+
+        병원 담당자는 접근 범위 안의 운영 센터만 본다.
+
+        - 없는 결과: CheckupResultNotFoundError (404)
+        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
+
+        본 뒤 열람 기록에 VIEW 를 남긴다. 관리자는 열람 사유가 없으면 여기서 막힌다.
+        """
+        dispatch, _ = await self._check_access(
+            await self.repository.find_report_dispatch(checkup_result_id), account
+        )
+        details = await self.repository.find_details(checkup_result_id)
+        hospital_summary = await self.repository.find_latest_hospital_summary(dispatch.id)
+        await self.access_log_service.record(
+            AccessEntry(
+                action=AccessAction.VIEW,
+                account=account,
+                checkup_result_id=checkup_result_id,
+                ip_address=client.ip_address,
+                user_agent=client.user_agent,
+            )
+        )
+        return _to_report(dispatch, details, hospital_summary)
 
     async def list_state_logs(
         self, checkup_result_id: int, account: CurrentAccount
@@ -253,6 +303,103 @@ def _to_list_item(
         is_correction_send_required=dispatch.is_correction_send_required,
         account_name=None if dispatch.account is None else dispatch.account.name,
     )
+
+
+def _to_report(
+    dispatch: CheckupResultDispatch,
+    details: list[CheckupResultDetail],
+    hospital_summary: CheckupResultSummary | None,
+) -> FollowUpReportResponse:
+    checkup_result = dispatch.checkup_result
+    checkup_date = to_kst(checkup_result.checkup_date).date()
+    birthday = checkup_result.target_birthday
+    return FollowUpReportResponse(
+        id=checkup_result.id,
+        target=FollowUpReportTarget(
+            name=mask_name(checkup_result.target_name),
+            gender=checkup_result.target_gender,
+            age=None if birthday is None else _age_on(birthday, checkup_date),
+        ),
+        checkup=FollowUpReportCheckup(
+            center_name=checkup_result.center.name_kor,
+            checkup_type=checkup_result.checkup_type,
+            checkup_date=checkup_date,
+        ),
+        # 빈 글은 병원 소견을 지운 것이다
+        hospital_summary=(hospital_summary.summary or None) if hospital_summary else None,
+        endoscopy_readings=_to_endoscopy_readings(details),
+        result_groups=_to_report_groups(details),
+    )
+
+
+def _age_on(birthday: date, day: date) -> int:
+    """그날의 만 나이."""
+    is_before_birthday = (day.month, day.day) < (birthday.month, birthday.day)
+    return day.year - birthday.year - int(is_before_birthday)
+
+
+def _to_endoscopy_readings(details: list[CheckupResultDetail]) -> list[EndoscopyReading]:
+    """내시경 판독문. 값이 비었거나 빈칸뿐이면 뺀다."""
+    return [
+        EndoscopyReading(
+            endoscopy_type=endoscopy_type,
+            name=detail.small_checkup.name,
+            content=detail.value,
+        )
+        for detail in details
+        if detail.small_checkup is not None
+        and (endoscopy_type := _ENDOSCOPY_TYPES.get(detail.small_checkup.code)) is not None
+        and detail.value.strip()
+    ]
+
+
+def _to_report_groups(details: list[CheckupResultDetail]) -> list[FollowUpReportGroup]:
+    """대분류·중분류별로 묶는다. 처음 나온 순서, 그 안은 저장한 순서다."""
+    groups: dict[tuple[str, str], FollowUpReportGroup] = {}
+    for detail in details:
+        small_checkup = detail.small_checkup
+        large = None if small_checkup is None else small_checkup.large_checkup
+        middle = None if small_checkup is None else small_checkup.middle_checkup
+        key = ("" if large is None else large.code, "" if middle is None else middle.code)
+        group = groups.get(key)
+        if group is None:
+            group = FollowUpReportGroup(
+                large_checkup_code=key[0],
+                large_checkup_name="" if large is None else large.name,
+                middle_checkup_code=key[1],
+                middle_checkup_name="" if middle is None else middle.name,
+                items=[],
+            )
+            groups[key] = group
+        group.items.append(_to_report_item(detail))
+    return list(groups.values())
+
+
+def _to_report_item(detail: CheckupResultDetail) -> FollowUpReportItem:
+    small_checkup = detail.small_checkup
+    criteria = detail.small_checkup_criteria
+    return FollowUpReportItem(
+        small_checkup_code="" if small_checkup is None else small_checkup.code,
+        name="" if small_checkup is None else small_checkup.name,
+        value=detail.value,
+        unit=detail.unit,
+        is_positive=detail.is_positive,
+        is_warning=detail.is_warning,
+        male_min=None if criteria is None else criteria.male_min,
+        male_max=None if criteria is None else criteria.male_max,
+        female_min=None if criteria is None else criteria.female_min,
+        female_max=None if criteria is None else criteria.female_max,
+        basic_graph_type=None if criteria is None else criteria.basic_graph_type,
+        detail_graph_type=None if criteria is None else criteria.detail_graph_type,
+        description="" if small_checkup is None else small_checkup.detail,
+        method="" if small_checkup is None else small_checkup.method,
+        sources=[] if small_checkup is None else _split_sources(small_checkup.method_source),
+    )
+
+
+def _split_sources(method_source: str) -> list[str]:
+    """쉼표로 이은 출처를 나눈다. 빈칸뿐인 것은 뺀다."""
+    return [source.strip() for source in method_source.split(",") if source.strip()]
 
 
 def _to_state_log_item(
