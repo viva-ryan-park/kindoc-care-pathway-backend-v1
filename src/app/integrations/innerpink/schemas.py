@@ -39,8 +39,11 @@ class QueueEvaluationRange(BaseModel):
 
 
 class QueueEvaluationCheckupDetail(QueueCheckupDetail):
-    """유소견 판정 범위를 붙인 검진 결과 값. 큐 등록·재등록에만 쓴다."""
+    """유소견 판정에 쓰는 값을 붙인 검진 결과 값. 큐 등록·재등록에만 쓴다."""
 
+    is_evaluation_use: bool = Field(
+        description="유소견 판정 항목 여부. 글자로 판정하는 항목은 참이어도 판정 범위가 비어 있다"
+    )
     evaluation_ranges: list[QueueEvaluationRange] = Field(
         description="유소견 판정 범위. 범위가 없는 항목은 빈 목록"
     )

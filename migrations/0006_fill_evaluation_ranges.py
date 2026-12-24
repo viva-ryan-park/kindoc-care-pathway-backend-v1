@@ -61,7 +61,7 @@ GENDER_RANGES = {
     "CH387": [("LOW", 0, 20, 0, 28), ("MEDIUM", 20, 25, 28, 30), ("HIGH", 25, None, 30, None)],
 }
 
-# 글자로 판정하는 말. 흉부 X-RAY 는 정상·경계의 말이 없으면 질환의심이다
+# 글자로 판정하는 말. 맞는 말이 없으면 AI 가 판정한다
 CHEST_X_RAY_KEYWORDS = {"LOW": ["정상"], "MEDIUM": ["비활동성 폐결핵"]}
 KEYWORDS = {
     "CH18": {

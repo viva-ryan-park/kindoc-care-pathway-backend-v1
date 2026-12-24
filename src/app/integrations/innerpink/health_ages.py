@@ -27,7 +27,7 @@ class HealthAgeRequest(BaseModel):
     gender: int = Field(description="성별. 1 남, 2 여")
     checkup_date: date = Field(description="검진일 (KST)")
     checkup_details: list[QueueCheckupDetail] = Field(
-        description="결과 값. 큐 등록에서 판정 범위를 뺀 모양"
+        description="결과 값. 큐 등록에서 판정 항목 여부와 판정 범위를 뺀 모양"
     )
 
 

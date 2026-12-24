@@ -1,4 +1,4 @@
-"""AI 서버로 보내는 큐 등록·재등록 본문의 판정 범위 통합 테스트."""
+"""AI 서버로 보내는 큐 등록·재등록 본문의 판정 항목 여부와 판정 범위 통합 테스트."""
 
 from typing import Any
 
@@ -31,6 +31,7 @@ def _body(value: str) -> dict[str, Any]:
             {"smallCheckupCode": "CH164", "value": value},
             {"smallCheckupCode": "CH230", "value": "음성"},
             {"smallCheckupCode": "CH262", "value": "정상"},
+            {"smallCheckupCode": "CH500", "value": "음성"},
         ],
         "hospitalSummary": None,
     }
@@ -57,18 +58,24 @@ async def test_queue_request_has_evaluation_ranges_of_saved_criteria(
     client: AsyncClient, innerpink: FakeInnerpink
 ) -> None:
     center = await create_checkup_center(code="H00007")
-    glucose = await create_small_checkup(code="CH164")
+    glucose = await create_small_checkup(code="CH164", is_evaluation_use=True)
     old_criteria = await create_small_checkup_criteria(small_checkup=glucose, is_active=False)
     await _create_ranges(old_criteria, borderline_max=120)
     criteria = await create_small_checkup_criteria(small_checkup=glucose)
     await _create_ranges(criteria, borderline_max=126)
-    # 판정 범위가 없는 항목
+    # 판정하지 않는 항목
     await create_small_checkup_criteria(
-        small_checkup=await create_small_checkup(code="CH230"), detail_graph_type=5
+        small_checkup=await create_small_checkup(code="CH500"), detail_graph_type=5
+    )
+    # 판정 항목이지만 범위가 없는 항목
+    await create_small_checkup_criteria(
+        small_checkup=await create_small_checkup(code="CH230", is_evaluation_use=True),
+        detail_graph_type=5,
     )
     # 글자로만 판정하는 항목
     x_ray_criteria = await create_small_checkup_criteria(
-        small_checkup=await create_small_checkup(code="CH262"), detail_graph_type=5
+        small_checkup=await create_small_checkup(code="CH262", is_evaluation_use=True),
+        detail_graph_type=5,
     )
     await SmallCheckupEvaluationRange.create(
         small_checkup_criteria=x_ray_criteria,
@@ -95,10 +102,11 @@ async def test_queue_request_has_evaluation_ranges_of_saved_criteria(
         ("abnormal", 126.0, None, 127.0, None, []),
     ]
     for index in range(2):
-        ranges = {
-            detail["small_checkup_code"]: detail["evaluation_ranges"]
-            for detail in innerpink.body(index)["checkup_details"]
-        }
+        details = innerpink.body(index)["checkup_details"]
+        assert {
+            detail["small_checkup_code"]: detail["is_evaluation_use"] for detail in details
+        } == {"CH164": True, "CH230": True, "CH262": True, "CH500": False}
+        ranges = {detail["small_checkup_code"]: detail["evaluation_ranges"] for detail in details}
         assert ranges == {
             "CH164": [dict(zip(names, values, strict=True)) for values in expected],
             "CH230": [],
@@ -112,6 +120,7 @@ async def test_queue_request_has_evaluation_ranges_of_saved_criteria(
                     "keywords": ["비활동성 폐결핵"],
                 }
             ],
+            "CH500": [],
         }
 
 

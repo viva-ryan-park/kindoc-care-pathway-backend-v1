@@ -123,6 +123,7 @@ def _detail(mocker: MockerFixture) -> Mock:
     small_checkup = mocker.Mock(
         spec=SmallCheckup,
         code="CH131",
+        is_evaluation_use=True,
         large_checkup=_named(mocker.Mock(spec=LargeCheckup, code="L01"), "혈액"),
         middle_checkup=_named(mocker.Mock(spec=MiddleCheckup, code="M01"), "지질"),
     )
@@ -230,6 +231,7 @@ async def test_request_summary_builds_body_like_legacy(
                 basic_graph_type=1,
                 detail_graph_type=None,
                 is_warning=True,
+                is_evaluation_use=True,
                 evaluation_ranges=[],
             )
         ],
@@ -252,6 +254,7 @@ async def test_request_summary_detail_without_item_and_criteria_sends_blanks(
     [sent_detail] = _sent(innerpink_client.enqueue).checkup_details
     assert (sent_detail.small_checkup_code, sent_detail.large_checkup_code) == ("", "")
     assert (sent_detail.male_min, sent_detail.basic_graph_type) == (None, None)
+    assert (sent_detail.is_evaluation_use, sent_detail.evaluation_ranges) == (False, [])
 
 
 @pytest.mark.parametrize(
