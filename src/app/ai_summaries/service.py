@@ -7,7 +7,9 @@
 import hashlib
 import hmac
 import uuid
+from collections import defaultdict
 from datetime import UTC, date, datetime
+from typing import Literal
 
 from loguru import logger
 from tortoise.transactions import in_transaction
@@ -34,7 +36,12 @@ from app.ai_summaries.schemas import (
 from app.auth.schemas import CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
 from app.db.config import DEFAULT_CONNECTION
-from app.db.models import CheckupResultDetail, CheckupResultDispatch, CheckupResultEvaluation
+from app.db.models import (
+    CheckupResultDetail,
+    CheckupResultDispatch,
+    CheckupResultEvaluation,
+    SmallCheckupEvaluationRange,
+)
 from app.enums.checkup_results import (
     CONFIRMED_EVALUATION_STATES,
     CheckupType,
@@ -43,7 +50,12 @@ from app.enums.checkup_results import (
 )
 from app.integrations.innerpink.client import InnerpinkClient
 from app.integrations.innerpink.exceptions import InnerpinkNotFoundError, InnerpinkRequestError
-from app.integrations.innerpink.schemas import QueueCheckupDetail, QueueRequest
+from app.integrations.innerpink.schemas import (
+    QueueCheckupDetail,
+    QueueEvaluationCheckupDetail,
+    QueueEvaluationRange,
+    QueueRequest,
+)
 from app.lib.timezones import to_kst
 
 # 요청 번호 형식 {종류}_{KST 날짜}_{uuid4 hex} 의 종류
@@ -67,6 +79,12 @@ _LEVEL_BY_LEGACY: dict[LegacyEvaluationLevel, EvaluationLevel] = {
     1: EvaluationLevel.LOW,
     2: EvaluationLevel.MEDIUM,
     3: EvaluationLevel.HIGH,
+}
+# 판정 범위를 보낼 때 쓰는 AI 서버의 등급 이름
+_QUEUE_LEVEL_BY_LEVEL: dict[EvaluationLevel, Literal["normal", "borderline", "abnormal"]] = {
+    EvaluationLevel.LOW: "normal",
+    EvaluationLevel.MEDIUM: "borderline",
+    EvaluationLevel.HIGH: "abnormal",
 }
 _LEGACY_BY_LEVEL: dict[EvaluationLevel, LegacyEvaluationLevel] = {
     EvaluationLevel.LOW: 1,
@@ -173,14 +191,29 @@ class AiSummaryService:
             )
             return
         details = await self.repository.find_details(request.checkup_result_id)
+        ranges = await self._find_evaluation_ranges(details)
         prefix = _RE_ENQUEUE_PREFIX if request.is_update else _ENQUEUE_PREFIX
-        queue_request = self._queue_request(dispatch, details, new_transaction_id(prefix))
+        queue_request = self._queue_request(dispatch, details, ranges, new_transaction_id(prefix))
         is_sent = await self._send(queue_request, request.is_update)
         async with in_transaction(DEFAULT_CONNECTION):
             locked = await self.repository.get_dispatch_for_update(dispatch.id)
             await self._mark_evaluation_requested(
                 locked, request.checkup_result_id, is_sent, queue_request.transaction_id
             )
+
+    async def _find_evaluation_ranges(
+        self, details: list[CheckupResultDetail]
+    ) -> dict[int, list[SmallCheckupEvaluationRange]]:
+        """해석 기준 번호마다 판정 범위. 정상 범위처럼 결과 값에 딸린 해석 기준의 것을 쓴다."""
+        criteria_ids = {
+            detail.small_checkup_criteria.id
+            for detail in details
+            if detail.small_checkup_criteria is not None
+        }
+        ranges: dict[int, list[SmallCheckupEvaluationRange]] = defaultdict(list)
+        for evaluation_range in await self.repository.find_evaluation_ranges(criteria_ids):
+            ranges[evaluation_range.small_checkup_criteria_id].append(evaluation_range)
+        return ranges
 
     async def _mark_evaluation_requested(
         self,
@@ -333,6 +366,7 @@ class AiSummaryService:
         self,
         dispatch: CheckupResultDispatch,
         details: list[CheckupResultDetail],
+        ranges: dict[int, list[SmallCheckupEvaluationRange]],
         transaction_id: str,
     ) -> QueueRequest:
         checkup_result = dispatch.checkup_result
@@ -353,7 +387,7 @@ class AiSummaryService:
             center_code=center.code,
             checkup_date=to_kst(checkup_result.checkup_date).date(),
             checkup_type=_CHECKUP_TYPE_NAMES[checkup_result.checkup_type],
-            checkup_details=[to_queue_detail(detail) for detail in details],
+            checkup_details=[_to_evaluation_detail(detail, ranges) for detail in details],
         )
 
     def _walk_in_user_key(
@@ -374,7 +408,7 @@ def new_transaction_id(prefix: str) -> str:
 
 
 def to_queue_detail(detail: CheckupResultDetail) -> QueueCheckupDetail:
-    """AI 서버에 보내는 결과 값 하나. 큐 등록과 건강나이 요청이 같은 모양을 쓴다."""
+    """AI 서버에 보내는 결과 값 하나. 큐 등록은 여기에 판정 범위를 붙인다."""
     small_checkup = detail.small_checkup
     large = None if small_checkup is None else small_checkup.large_checkup
     middle = None if small_checkup is None else small_checkup.middle_checkup
@@ -396,6 +430,26 @@ def to_queue_detail(detail: CheckupResultDetail) -> QueueCheckupDetail:
         basic_graph_type=None if criteria is None else criteria.basic_graph_type,
         detail_graph_type=None if criteria is None else criteria.detail_graph_type,
         is_warning=detail.is_warning,
+    )
+
+
+def _to_evaluation_detail(
+    detail: CheckupResultDetail, ranges: dict[int, list[SmallCheckupEvaluationRange]]
+) -> QueueEvaluationCheckupDetail:
+    criteria = detail.small_checkup_criteria
+    return QueueEvaluationCheckupDetail(
+        **to_queue_detail(detail).model_dump(),
+        evaluation_ranges=[
+            QueueEvaluationRange(
+                level=_QUEUE_LEVEL_BY_LEVEL[evaluation_range.evaluation_level],
+                male_min=evaluation_range.evaluation_male_min,
+                male_max=evaluation_range.evaluation_male_max,
+                female_min=evaluation_range.evaluation_female_min,
+                female_max=evaluation_range.evaluation_female_max,
+                keywords=evaluation_range.evaluation_keywords,
+            )
+            for evaluation_range in ([] if criteria is None else ranges.get(criteria.id, []))
+        ],
     )
 
 

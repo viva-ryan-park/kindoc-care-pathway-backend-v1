@@ -45,7 +45,7 @@ from app.enums.checkup_results import (
 )
 from app.integrations.innerpink.client import InnerpinkClient
 from app.integrations.innerpink.exceptions import InnerpinkNotFoundError, InnerpinkRequestError
-from app.integrations.innerpink.schemas import QueueCheckupDetail, QueueRequest
+from app.integrations.innerpink.schemas import QueueEvaluationCheckupDetail, QueueRequest
 
 _SECRET = "unit-test-only-ai-user-key-secret-" + "0" * 40  # pragma: allowlist secret
 _RESULT_KEY = "6f1c7f0e-2b7a-4d4e-9a51-0d2b6f3c8e11"
@@ -129,6 +129,7 @@ def _detail(mocker: MockerFixture) -> Mock:
     small_checkup.configure_mock(name="HDL 콜레스테롤")
     criteria = mocker.Mock(
         spec=SmallCheckupCriteria,
+        id=7,
         male_min=40.0,
         male_max=None,
         female_min=50.0,
@@ -151,6 +152,7 @@ def _detail(mocker: MockerFixture) -> Mock:
 def _given(repository: AsyncMock, dispatch: Mock, details: list[Mock] | None = None) -> None:
     repository.find_dispatch.return_value = dispatch
     repository.find_details.return_value = details or []
+    repository.find_evaluation_ranges.return_value = []
     repository.get_dispatch_for_update.return_value = dispatch
 
 
@@ -211,7 +213,7 @@ async def test_request_summary_builds_body_like_legacy(
         checkup_date=date(2026, 12, 1),
         checkup_type="일반",
         checkup_details=[
-            QueueCheckupDetail(
+            QueueEvaluationCheckupDetail(
                 small_checkup_code="CH131",
                 small_checkup_name="HDL 콜레스테롤",
                 middle_checkup_code="M01",
@@ -228,6 +230,7 @@ async def test_request_summary_builds_body_like_legacy(
                 basic_graph_type=1,
                 detail_graph_type=None,
                 is_warning=True,
+                evaluation_ranges=[],
             )
         ],
     )

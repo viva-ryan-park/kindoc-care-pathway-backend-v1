@@ -26,7 +26,9 @@ class HealthAgeRequest(BaseModel):
     birthday: date = Field(description="수검자 생년월일")
     gender: int = Field(description="성별. 1 남, 2 여")
     checkup_date: date = Field(description="검진일 (KST)")
-    checkup_details: list[QueueCheckupDetail] = Field(description="결과 값. 큐 등록과 같은 모양")
+    checkup_details: list[QueueCheckupDetail] = Field(
+        description="결과 값. 큐 등록에서 판정 범위를 뺀 모양"
+    )
 
 
 class HealthAgePrediction(BaseModel):

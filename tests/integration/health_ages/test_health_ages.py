@@ -126,12 +126,17 @@ async def test_health_age_request_has_values_without_identity(
         request.headers["Authorization"] == "integration-test-only-innerpink-key"
     )  # pragma: allowlist secret
     sent = FakeInnerpink(requests=[request]).body()
-    # 결과 값은 큐 등록에 보낸 것과 같고, 이름·센터·검진 결과 키는 없다
+    # 결과 값은 큐 등록에 보낸 것에서 판정 범위만 뺀 것이고, 이름·센터·검진 결과 키는 없다
+    queue_details = innerpink.body()["checkup_details"]
+    assert all("evaluation_ranges" in detail for detail in queue_details)
     assert sent == {
         "birthday": "1980-01-02",
         "gender": 1,
         "checkup_date": "2026-12-01",
-        "checkup_details": innerpink.body()["checkup_details"],
+        "checkup_details": [
+            {name: value for name, value in detail.items() if name != "evaluation_ranges"}
+            for detail in queue_details
+        ],
     }
     assert sent["checkup_details"][0]["small_checkup_code"] == "CH131"
 

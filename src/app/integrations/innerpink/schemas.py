@@ -1,6 +1,7 @@
 """AI 서버(이너핑크) 요청 본문. 키 이름은 AI 서버가 받는 그대로다 (snake_case)."""
 
 from datetime import date
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -26,6 +27,25 @@ class QueueCheckupDetail(BaseModel):
     is_warning: bool = Field(description="기준 범위를 벗어났는지")
 
 
+class QueueEvaluationRange(BaseModel):
+    """유소견 판정 범위 하나. 최소 이상 ~ 최대 미만이고 null 은 끝이 없다."""
+
+    level: Literal["normal", "borderline", "abnormal"] = Field(description="판정 등급")
+    male_min: float | None = Field(description="남성 최소 (이상)")
+    male_max: float | None = Field(description="남성 최대 (미만)")
+    female_min: float | None = Field(description="여성 최소 (이상)")
+    female_max: float | None = Field(description="여성 최대 (미만)")
+    keywords: list[str] = Field(description="이 등급으로 판정하는 글자. 없으면 빈 목록")
+
+
+class QueueEvaluationCheckupDetail(QueueCheckupDetail):
+    """유소견 판정 범위를 붙인 검진 결과 값. 큐 등록·재등록에만 쓴다."""
+
+    evaluation_ranges: list[QueueEvaluationRange] = Field(
+        description="유소견 판정 범위. 범위가 없는 항목은 빈 목록"
+    )
+
+
 class QueueRequest(BaseModel):
     """큐 등록·재등록 본문. 값을 채우는 일은 도메인 service 가 한다."""
 
@@ -39,4 +59,4 @@ class QueueRequest(BaseModel):
     center_code: str = Field(description="검진 센터 코드")
     checkup_date: date = Field(description="검진일 (KST)")
     checkup_type: str = Field(description="검진 타입")
-    checkup_details: list[QueueCheckupDetail] = Field(description="결과 값")
+    checkup_details: list[QueueEvaluationCheckupDetail] = Field(description="결과 값")

@@ -7,6 +7,7 @@ from app.db.models import (
     CheckupResultDispatchStateLog,
     CheckupResultEvaluation,
     SmallCheckup,
+    SmallCheckupEvaluationRange,
 )
 from app.enums.checkup_results import (
     DispatchStateType,
@@ -45,6 +46,14 @@ class AiSummaryRepository:
             )
             .order_by("id")
         )
+
+    async def find_evaluation_ranges(
+        self, criteria_ids: set[int]
+    ) -> list[SmallCheckupEvaluationRange]:
+        """해석 기준들에 딸린 유소견 판정 범위. 넣은 순서."""
+        return await SmallCheckupEvaluationRange.filter(
+            small_checkup_criteria_id__in=criteria_ids
+        ).order_by("id")
 
     async def get_dispatch_for_update(self, dispatch_id: int) -> CheckupResultDispatch:
         """상태를 바꾸기 전에 진행 상태 한 줄을 잠그고 읽는다. 트랜잭션 안에서 부른다."""

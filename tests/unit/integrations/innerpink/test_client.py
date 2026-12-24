@@ -12,7 +12,7 @@ from pytest_mock import MockerFixture
 
 from app.integrations.innerpink.client import InnerpinkClient
 from app.integrations.innerpink.exceptions import InnerpinkNotFoundError, InnerpinkRequestError
-from app.integrations.innerpink.schemas import QueueCheckupDetail, QueueRequest
+from app.integrations.innerpink.schemas import QueueEvaluationCheckupDetail, QueueRequest
 
 _API_KEY = "unit-test-only-innerpink-key"  # pragma: allowlist secret
 _RESULT_KEY = "3f2b8c1e-9a4d-4c7b-8e21-5d6f0a9b1c2d"
@@ -61,7 +61,7 @@ def _request() -> QueueRequest:
         checkup_date=date(2026, 12, 1),
         checkup_type="TOTAL",
         checkup_details=[
-            QueueCheckupDetail(
+            QueueEvaluationCheckupDetail(
                 small_checkup_code="CH131",
                 small_checkup_name="공복혈당",
                 middle_checkup_code="EX01",
@@ -78,6 +78,7 @@ def _request() -> QueueRequest:
                 basic_graph_type=0,
                 detail_graph_type=1,
                 is_warning=True,
+                evaluation_ranges=[],
             )
         ],
     )
