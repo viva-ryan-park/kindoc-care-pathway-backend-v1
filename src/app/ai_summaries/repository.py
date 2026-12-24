@@ -6,14 +6,12 @@ from app.db.models import (
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
     CheckupResultEvaluation,
-    CheckupResultSummary,
     SmallCheckup,
 )
 from app.enums.checkup_results import (
     DispatchStateType,
     EvaluationLevel,
     EvaluationState,
-    SummaryKind,
     SummaryState,
 )
 
@@ -60,18 +58,6 @@ class AiSummaryRepository:
         return await CheckupResultDispatch.select_for_update().get_or_none(
             checkup_result__result_key=result_key
         )
-
-    async def has_summary(self, dispatch_id: int, kind: SummaryKind) -> bool:
-        """그 종류의 소견이 한 줄이라도 있는지."""
-        return await CheckupResultSummary.filter(dispatch_id=dispatch_id, status=kind).exists()
-
-    async def create_ai_summary(self, dispatch_id: int, summary: str, kind: SummaryKind) -> None:
-        """AI 소견 한 줄을 더한다. 고치지 않고 쌓는다. 쓴 계정은 없다."""
-        await CheckupResultSummary.create(dispatch_id=dispatch_id, summary=summary, status=kind)
-
-    async def update_summary_state(self, dispatch_id: int, summary_state: SummaryState) -> None:
-        """콜백으로 정한 종합소견 상태. 시스템 처리라 summary_edited_at 은 바꾸지 않는다."""
-        await CheckupResultDispatch.filter(id=dispatch_id).update(summary_state=summary_state)
 
     async def update_ai_requested(
         self,

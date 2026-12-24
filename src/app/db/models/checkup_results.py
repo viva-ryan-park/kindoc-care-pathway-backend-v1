@@ -177,7 +177,7 @@ class CheckupResultDispatch(Model, BaseMixin):
     )
     # 소견생성중 재생성 대기(10분)를 여기서부터 센다.
     ai_requested_at = fields.DatetimeField(null=True, description="AI 서버에 마지막으로 보낸 시각")
-    # 유소견 콜백이 최신 요청인지 본다. 종합소견 재생성은 이 칸을 바꾸지 않는다.
+    # 유소견 콜백이 최신 요청인지 본다.
     evaluation_transaction_id = fields.CharField(
         max_length=64, null=True, description="AI 서버에 마지막으로 보낸 유소견 요청 번호"
     )

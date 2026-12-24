@@ -1,5 +1,4 @@
 import hmac
-from datetime import timedelta
 from typing import Annotated
 
 from fastapi import Depends, Security
@@ -32,7 +31,6 @@ def get_ai_summary_service(
         innerpink_client,
         center_service,
         settings.ai_user_key_secret.get_secret_value(),
-        timedelta(seconds=settings.ai_regenerate_wait_seconds),
     )
 
 

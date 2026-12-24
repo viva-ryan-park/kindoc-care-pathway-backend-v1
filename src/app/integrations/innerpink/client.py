@@ -1,4 +1,4 @@
-"""AI 서버(이너핑크) 클라이언트. 큐 등록·재등록·종합소견 재생성·유소견 재판정을 보낸다.
+"""AI 서버(이너핑크) 클라이언트. 큐 등록·재등록·유소견 재판정을 보낸다.
 
 주소·메서드·헤더는 AI 서버에 맞춘다. 인증은 `Authorization: <키>` (Bearer 없음).
 """
@@ -16,13 +16,11 @@ from app.integrations.innerpink.schemas import QueueRequest
 
 ENQUEUE = "enqueue"
 RE_ENQUEUE = "re_enqueue"
-CHANGE_STATE = "change_state"
 REGENERATE_EVALUATION = "regenerate_evaluation"
 
 _PATHS = {
     ENQUEUE: "/queue/enqueue",
     RE_ENQUEUE: "/queue/re-enqueue",
-    CHANGE_STATE: "/queue/change-state",
     REGENERATE_EVALUATION: "/finding-classification/regenerate",
 }
 # 받기 전에 끊긴 것이 확실한 응답만 다시 보낸다. 응답 지연은 AI 서버가 이미 받았을 수 있어
@@ -65,15 +63,6 @@ class InnerpinkClient:
             request.examinee_id,
             request.transaction_id,
             json=request.model_dump(mode="json"),
-        )
-
-    async def change_state(self, examinee_id: str, transaction_id: str) -> None:
-        """종합소견 재생성. AI 서버에 없으면 InnerpinkNotFoundError."""
-        await self._put(
-            CHANGE_STATE,
-            examinee_id,
-            transaction_id,
-            params={"examinee_id": examinee_id, "transaction_id": transaction_id},
         )
 
     async def regenerate_evaluation(self, examinee_id: str, transaction_id: str) -> None:

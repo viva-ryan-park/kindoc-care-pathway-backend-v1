@@ -120,20 +120,6 @@ async def test_re_enqueue_puts_to_re_enqueue_path() -> None:
     assert sent[0].url.path == "/queue/re-enqueue"
 
 
-async def test_change_state_sends_ids_as_query_without_body() -> None:
-    handler, sent = _answer(200)
-
-    await _client(handler).change_state(_RESULT_KEY, "chg_20261218_abc")
-
-    [request] = sent
-    assert request.url.path == "/queue/change-state"
-    assert dict(request.url.params) == {
-        "examinee_id": _RESULT_KEY,
-        "transaction_id": "chg_20261218_abc",
-    }
-    assert request.content == b""
-
-
 async def test_re_enqueue_not_found_raises_not_found_without_retry() -> None:
     handler, sent = _answer(404)
     client = _client(handler)
@@ -143,14 +129,6 @@ async def test_re_enqueue_not_found_raises_not_found_without_retry() -> None:
 
     assert error.value.status_code == 404
     assert len(sent) == 1
-
-
-async def test_change_state_not_found_raises_not_found() -> None:
-    handler, _ = _answer(404)
-    client = _client(handler)
-
-    with pytest.raises(InnerpinkNotFoundError):
-        await client.change_state(_RESULT_KEY, "chg_1")
 
 
 @pytest.mark.parametrize("status_code", [502, 503, 504])

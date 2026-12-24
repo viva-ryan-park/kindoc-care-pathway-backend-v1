@@ -7,7 +7,7 @@
 import hashlib
 import hmac
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 
 from loguru import logger
 from tortoise.transactions import in_transaction
@@ -17,10 +17,7 @@ from app.ai_summaries.exceptions import (
     AiCallbackSmallCheckupNotFoundError,
     AiEvaluationRegenerateNotAllowedError,
     AiEvaluationRequestFailedError,
-    AiPrimarySummaryExistsError,
     AiSummaryAccessDeniedError,
-    AiSummaryRegenerateNotAllowedError,
-    AiSummaryRequestFailedError,
     AiSummaryResultNotFoundError,
 )
 from app.ai_summaries.repository import AiSummaryRepository, EvaluationRowData
@@ -31,8 +28,6 @@ from app.ai_summaries.schemas import (
     AiEvaluationItem,
     AiEvaluationRegenerateResponse,
     AiEvaluationSuccessRequest,
-    AiSummaryCallbackResponse,
-    AiSummaryRegenerateResponse,
     AiSummaryRequestData,
     LegacyEvaluationLevel,
 )
@@ -45,8 +40,6 @@ from app.enums.checkup_results import (
     CheckupType,
     EvaluationLevel,
     EvaluationState,
-    SendState,
-    SummaryKind,
     SummaryState,
 )
 from app.integrations.innerpink.client import InnerpinkClient
@@ -57,7 +50,6 @@ from app.lib.timezones import to_kst
 # 요청 번호 형식 {종류}_{KST 날짜}_{uuid4 hex} 의 종류
 _ENQUEUE_PREFIX = "enq"
 _RE_ENQUEUE_PREFIX = "renq"
-_CHANGE_STATE_PREFIX = "chg"
 _REGENERATE_EVALUATION_PREFIX = "rgn"
 # 검진 타입마다 AI 서버에 보내는 이름. 국가·특수는 엑셀 양식 이름을 쓴다
 # (이너핑크 확인 필요).
@@ -71,27 +63,6 @@ _CHECKUP_TYPE_NAMES = {
 }
 # 현장 수검자 키의 접두어 (비회원 표시)
 _WALK_IN_USER_KEY_PREFIX = "WALKIN#"
-# 콜백은 AI 소견을 요청한 결과에만 반영한다. 다른 상태면 아무것도 바꾸지 않고 성공으로 응답한다.
-# 오류를 주면 AI 서버가 다시 보낸다.
-_CALLBACK_ACCEPTED_STATES = frozenset(
-    {SummaryState.AI_SUMMARY_PROCESSING, SummaryState.AI_SUMMARY_FAIL}
-)
-# 콜백 응답의 진행 상태는 AI 서버가 받는 숫자다 (ADR 0022).
-# 발송 상태가 있으면 발송 상태 숫자를 준다.
-_LEGACY_SEND_STATES = {
-    SendState.WAIT: 2,
-    SendState.SUCCESS: 3,
-    SendState.FAIL: 4,
-    SendState.CANCEL: 5,
-}
-_LEGACY_SUMMARY_STATES = {
-    SummaryState.REGISTERED: 1,
-    SummaryState.AI_SUMMARY_SUCCESS: 6,
-    SummaryState.AI_SUMMARY_FAIL: 7,
-    SummaryState.SUMMARY_CONFIRM: 8,
-    SummaryState.AI_SUMMARY_PROCESSING: 9,
-}
-
 # 유소견 콜백의 판정 등급·상태는 AI 서버와 주고받는 숫자다 (ADR 0022)
 _LEVEL_BY_LEGACY: dict[LegacyEvaluationLevel, EvaluationLevel] = {
     1: EvaluationLevel.LOW,
@@ -126,63 +97,11 @@ class AiSummaryService:
         innerpink_client: InnerpinkClient,
         center_service: CheckupCenterService,
         user_key_secret: str,
-        regenerate_wait: timedelta,
     ) -> None:
         self.repository = repository
         self.innerpink_client = innerpink_client
         self.center_service = center_service
         self.user_key_secret = user_key_secret
-        self.regenerate_wait = regenerate_wait
-
-    async def regenerate_summary(
-        self, checkup_result_id: int, account: CurrentAccount
-    ) -> AiSummaryRegenerateResponse:
-        """종합소견 재생성. AI 서버에 다시 요청하고 소견생성중으로 바꾼다.
-
-        - 소견생성완료·소견생성실패, 요청한 지 기다리는 시간(10분)이 지난 소견생성중:
-          상태 변경(change-state)을 보낸다. AI 서버에 없으면(404) 큐 등록으로 다시 보낸다.
-        - 진행 상태를 만든 지 기다리는 시간이 지난 등록완료: AI 서버가 받은 적이 없어 큐 등록.
-        - 누른 계정을 상태 이력의 변경자로 남긴다. 요청 번호는 새로 만든다.
-        - 없는 결과: AiSummaryResultNotFoundError (404)
-        - 다룰 수 없는 센터의 결과: AiSummaryAccessDeniedError (403)
-        - 종합소견 확정, 기다리는 시간 안의 소견생성중·등록완료:
-          AiSummaryRegenerateNotAllowedError (409, 기다리는 중이면 다시 요청할 수 있는 시각)
-        - AI 서버에 보내지 못함: AiSummaryRequestFailedError (502). 상태는 그대로다.
-        """
-        dispatch = await self._find_accessible_dispatch(checkup_result_id, account)
-        self._ensure_regenerable(dispatch)
-        details = await self.repository.find_details(checkup_result_id)
-        is_registered = dispatch.summary_state == SummaryState.REGISTERED
-        prefix = _ENQUEUE_PREFIX if is_registered else _CHANGE_STATE_PREFIX
-        queue_request = self._queue_request(dispatch, details, new_transaction_id(prefix))
-        try:
-            if is_registered:
-                await self.innerpink_client.enqueue(queue_request)
-            else:
-                await self._change_state(queue_request)
-        except InnerpinkRequestError as error:
-            raise AiSummaryRequestFailedError(
-                details=[{"checkupResultId": checkup_result_id}]
-            ) from error
-        async with in_transaction(DEFAULT_CONNECTION):
-            locked = await self.repository.get_dispatch_for_update(dispatch.id)
-            if locked.summary_state == SummaryState.SUMMARY_CONFIRM:
-                # 보내는 사이에 종합소견을 확정했다. 확정을 덮지 않는다.
-                raise AiSummaryRegenerateNotAllowedError(
-                    details=[{"summaryState": locked.summary_state}]
-                )
-            await self.repository.update_ai_requested(
-                dispatch.id,
-                summary_state=SummaryState.AI_SUMMARY_PROCESSING,
-                transaction_id=queue_request.transaction_id,
-                requested_at=datetime.now(UTC),
-            )
-            await self.repository.create_summary_state_log(
-                dispatch.id, SummaryState.AI_SUMMARY_PROCESSING, account.id
-            )
-        return AiSummaryRegenerateResponse(
-            id=checkup_result_id, summary_state=SummaryState.AI_SUMMARY_PROCESSING
-        )
 
     async def regenerate_evaluation(
         self, checkup_result_id: int, account: CurrentAccount
@@ -230,7 +149,7 @@ class AiSummaryService:
     async def _find_accessible_dispatch(
         self, checkup_result_id: int, account: CurrentAccount
     ) -> CheckupResultDispatch:
-        """재생성할 결과. 없으면 404, 다룰 수 없는 센터면 403."""
+        """다시 판정할 결과. 없으면 404, 다룰 수 없는 센터면 403."""
         dispatch = await self.repository.find_dispatch(checkup_result_id)
         if dispatch is None:
             raise AiSummaryResultNotFoundError()
@@ -241,39 +160,6 @@ class AiSummaryService:
         ):
             raise AiSummaryAccessDeniedError()
         return dispatch
-
-    def _ensure_regenerable(self, dispatch: CheckupResultDispatch) -> None:
-        state = dispatch.summary_state
-        if state == SummaryState.SUMMARY_CONFIRM:
-            raise AiSummaryRegenerateNotAllowedError(details=[{"summaryState": state}])
-        # 기다리는 기준: 소견생성중은 마지막으로 보낸 시각, 등록완료는 진행 상태를 만든 시각
-        if state == SummaryState.AI_SUMMARY_PROCESSING:
-            since = dispatch.ai_requested_at
-        elif state == SummaryState.REGISTERED:
-            since = dispatch.created_at
-        else:
-            return
-        if since is None:
-            return
-        available_at = since + self.regenerate_wait
-        if datetime.now(UTC) < available_at:
-            raise AiSummaryRegenerateNotAllowedError(
-                details=[
-                    {
-                        "summaryState": state,
-                        "retryAvailableAt": to_kst(available_at).isoformat(),
-                    }
-                ]
-            )
-
-    async def _change_state(self, queue_request: QueueRequest) -> None:
-        try:
-            await self.innerpink_client.change_state(
-                queue_request.examinee_id, queue_request.transaction_id
-            )
-        except InnerpinkNotFoundError:
-            # AI 서버에 없는 결과(보내지 못했던 건)는 큐 등록으로 다시 보낸다
-            await self.innerpink_client.enqueue(queue_request)
 
     async def request_summary(self, request: AiSummaryRequestData) -> SummaryState:
         """검진 결과 하나를 AI 서버에 보내고 바뀐 종합소견 상태를 돌려준다.
@@ -350,62 +236,6 @@ class AiSummaryService:
                 logger.opt(exception=True).error(
                     "ai_summary_request_failed", checkup_result_id=request.checkup_result_id
                 )
-
-    async def receive_summary(
-        self, result_key: str, kind: SummaryKind, summary: str
-    ) -> AiSummaryCallbackResponse:
-        """AI 소견 콜백. 소견 한 줄을 더하고 소견생성완료로 바꾼다.
-
-        - 없는 검진 결과 키: AiCallbackResultNotFoundError (404)
-        - 처음 소견이 이미 있는데 처음 소견이 또 옴: AiPrimarySummaryExistsError (400)
-        - 소견생성중·소견생성실패가 아님: 바꾸지 않고 지금 상태를 돌려준다
-        - 소견이 비어 있으면 줄을 더하지 않고 소견생성실패로 본다
-        """
-        return await self._receive(result_key, kind, summary)
-
-    async def receive_failure(self, result_key: str) -> AiSummaryCallbackResponse:
-        """AI 소견 생성 실패 콜백. 소견생성실패로 바꾼다. 처리 규칙은 receive_summary 와 같다."""
-        return await self._receive(result_key, None, None)
-
-    async def _receive(
-        self, result_key: str, kind: SummaryKind | None, summary: str | None
-    ) -> AiSummaryCallbackResponse:
-        saved_summary: str | None = None
-        async with in_transaction(DEFAULT_CONNECTION):
-            dispatch = await self.repository.find_dispatch_by_result_key_for_update(result_key)
-            if dispatch is None:
-                raise AiCallbackResultNotFoundError(f"검진결과 KEY: {result_key}")
-            if kind == SummaryKind.AI_PRIMARY and await self.repository.has_summary(
-                dispatch.id, SummaryKind.AI_PRIMARY
-            ):
-                raise AiPrimarySummaryExistsError(f"검진결과 KEY: {result_key}")
-            if dispatch.summary_state not in _CALLBACK_ACCEPTED_STATES:
-                logger.warning(
-                    "ai_summary_callback_skipped",
-                    result_key=result_key,
-                    kind=kind or "FAILURE",
-                    summary_state=dispatch.summary_state,
-                )
-                return _callback_response(result_key, dispatch, None)
-            if kind is not None and summary is not None and summary.strip():
-                # 소견은 받은 그대로 둔다
-                await self.repository.create_ai_summary(dispatch.id, summary, kind)
-                state = SummaryState.AI_SUMMARY_SUCCESS
-                saved_summary = summary
-            else:
-                state = SummaryState.AI_SUMMARY_FAIL
-            await self.repository.update_summary_state(dispatch.id, state)
-            # 변경자 없음 = 시스템
-            await self.repository.create_summary_state_log(dispatch.id, state, None)
-            dispatch.summary_state = state
-        # 소견 내용은 남기지 않는다. 키·종류·결과만
-        logger.info(
-            "ai_summary_callback_received",
-            result_key=result_key,
-            kind=kind or "FAILURE",
-            summary_state=state,
-        )
-        return _callback_response(result_key, dispatch, saved_summary)
 
     async def receive_evaluation(
         self, request: AiEvaluationSuccessRequest
@@ -586,20 +416,6 @@ def _queue_detail(detail: CheckupResultDetail) -> QueueCheckupDetail:
         detail_graph_type=None if criteria is None else criteria.detail_graph_type,
         is_warning=detail.is_warning,
     )
-
-
-def _callback_response(
-    result_key: str, dispatch: CheckupResultDispatch, summary: str | None
-) -> AiSummaryCallbackResponse:
-    """AI 서버가 받는 콜백 응답.
-
-    진행 상태는 한 칸의 숫자로 바꾼다 (발송 상태가 있으면 발송 상태).
-    """
-    if dispatch.send_state is not None:
-        state = _LEGACY_SEND_STATES[dispatch.send_state]
-    else:
-        state = _LEGACY_SUMMARY_STATES[dispatch.summary_state]
-    return AiSummaryCallbackResponse(result_key=result_key, state=state, summary=summary)
 
 
 def _is_latest_evaluation(dispatch: CheckupResultDispatch, transaction_id: str | None) -> bool:

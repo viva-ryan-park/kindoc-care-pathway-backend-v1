@@ -2,7 +2,7 @@ import hashlib
 import hmac
 import re
 from contextlib import nullcontext
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -14,10 +14,7 @@ from app.ai_summaries.exceptions import (
     AiCallbackSmallCheckupNotFoundError,
     AiEvaluationRegenerateNotAllowedError,
     AiEvaluationRequestFailedError,
-    AiPrimarySummaryExistsError,
     AiSummaryAccessDeniedError,
-    AiSummaryRegenerateNotAllowedError,
-    AiSummaryRequestFailedError,
     AiSummaryResultNotFoundError,
 )
 from app.ai_summaries.repository import AiSummaryRepository, EvaluationRowData
@@ -25,11 +22,9 @@ from app.ai_summaries.schemas import (
     AiEvaluationFailureRequest,
     AiEvaluationRegenerateResponse,
     AiEvaluationSuccessRequest,
-    AiSummaryCallbackResponse,
-    AiSummaryRegenerateResponse,
     AiSummaryRequestData,
 )
-from app.ai_summaries.service import AiSummaryService, _callback_response
+from app.ai_summaries.service import AiSummaryService
 from app.auth.schemas import CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
 from app.db.models import (
@@ -47,14 +42,11 @@ from app.enums.checkup_results import (
     CheckupType,
     EvaluationLevel,
     EvaluationState,
-    SendState,
-    SummaryKind,
     SummaryState,
 )
 from app.integrations.innerpink.client import InnerpinkClient
 from app.integrations.innerpink.exceptions import InnerpinkNotFoundError, InnerpinkRequestError
 from app.integrations.innerpink.schemas import QueueCheckupDetail, QueueRequest
-from app.lib.timezones import to_kst
 
 _SECRET = "unit-test-only-ai-user-key-secret-" + "0" * 40  # pragma: allowlist secret
 _RESULT_KEY = "6f1c7f0e-2b7a-4d4e-9a51-0d2b6f3c8e11"
@@ -91,9 +83,7 @@ def center_service(mocker: MockerFixture) -> AsyncMock:
 def service(
     repository: AsyncMock, innerpink_client: AsyncMock, center_service: AsyncMock
 ) -> AiSummaryService:
-    return AiSummaryService(
-        repository, innerpink_client, center_service, _SECRET, timedelta(minutes=10)
-    )
+    return AiSummaryService(repository, innerpink_client, center_service, _SECRET)
 
 
 def _dispatch(
@@ -532,178 +522,6 @@ async def test_request_summaries_error_in_one_continues_next(
     assert [call.args[0] for call in request_summary.await_args_list] == requests
 
 
-def _locked(
-    mocker: MockerFixture, summary_state: SummaryState, send_state: SendState | None = None
-) -> Mock:
-    dispatch = _dispatch(mocker)
-    dispatch.summary_state = summary_state
-    dispatch.send_state = send_state
-    return dispatch
-
-
-def _given_locked(repository: AsyncMock, dispatch: Mock, *, has_primary: bool = False) -> None:
-    repository.find_dispatch_by_result_key_for_update.return_value = dispatch
-    repository.has_summary.return_value = has_primary
-
-
-@pytest.mark.parametrize(
-    "summary_state", [SummaryState.AI_SUMMARY_PROCESSING, SummaryState.AI_SUMMARY_FAIL]
-)
-@pytest.mark.parametrize("kind", [SummaryKind.AI_PRIMARY, SummaryKind.AI_SECONDARY])
-async def test_receive_summary_adds_row_and_sets_success(
-    service: AiSummaryService,
-    repository: AsyncMock,
-    mocker: MockerFixture,
-    summary_state: SummaryState,
-    kind: SummaryKind,
-) -> None:
-    _given_locked(repository, _locked(mocker, summary_state))
-
-    response = await service.receive_summary(_RESULT_KEY, kind, " 이상 소견 없음 ")
-
-    # AI 서버가 받는 응답 모양: 6 = AI 소견생성 성공, 저장한 소견을 그대로 돌려준다
-    assert response == AiSummaryCallbackResponse(
-        result_key=_RESULT_KEY, state=6, summary=" 이상 소견 없음 "
-    )
-    repository.find_dispatch_by_result_key_for_update.assert_awaited_once_with(_RESULT_KEY)
-    # 받은 그대로 둔다
-    repository.create_ai_summary.assert_awaited_once_with(20, " 이상 소견 없음 ", kind)
-    repository.update_summary_state.assert_awaited_once_with(20, SummaryState.AI_SUMMARY_SUCCESS)
-    repository.create_summary_state_log.assert_awaited_once_with(
-        20, SummaryState.AI_SUMMARY_SUCCESS, None
-    )
-
-
-async def test_receive_primary_checks_existing_primary_only(
-    service: AiSummaryService, repository: AsyncMock, mocker: MockerFixture
-) -> None:
-    _given_locked(repository, _locked(mocker, SummaryState.AI_SUMMARY_PROCESSING))
-
-    await service.receive_summary(_RESULT_KEY, SummaryKind.AI_PRIMARY, "소견")
-
-    repository.has_summary.assert_awaited_once_with(20, SummaryKind.AI_PRIMARY)
-
-
-async def test_receive_secondary_does_not_check_existing_primary(
-    service: AiSummaryService, repository: AsyncMock, mocker: MockerFixture
-) -> None:
-    _given_locked(repository, _locked(mocker, SummaryState.AI_SUMMARY_PROCESSING), has_primary=True)
-
-    response = await service.receive_summary(_RESULT_KEY, SummaryKind.AI_SECONDARY, "소견")
-
-    assert response.state == 6
-    repository.has_summary.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    "summary_state",
-    [SummaryState.AI_SUMMARY_PROCESSING, SummaryState.SUMMARY_CONFIRM],
-)
-async def test_receive_primary_when_primary_exists_returns_400_and_changes_nothing(
-    service: AiSummaryService,
-    repository: AsyncMock,
-    mocker: MockerFixture,
-    summary_state: SummaryState,
-) -> None:
-    _given_locked(repository, _locked(mocker, summary_state), has_primary=True)
-
-    with pytest.raises(AiPrimarySummaryExistsError) as error:
-        await service.receive_summary(_RESULT_KEY, SummaryKind.AI_PRIMARY, "소견")
-
-    assert (error.value.status_code, error.value.code) == (400, "4000206")
-    assert error.value.detail == f"검진결과 KEY: {_RESULT_KEY}"
-    repository.create_ai_summary.assert_not_awaited()
-    repository.update_summary_state.assert_not_awaited()
-
-
-@pytest.mark.parametrize("summary", ["", "  \n"])
-async def test_receive_summary_blank_sets_fail_without_row(
-    service: AiSummaryService, repository: AsyncMock, mocker: MockerFixture, summary: str
-) -> None:
-    _given_locked(repository, _locked(mocker, SummaryState.AI_SUMMARY_PROCESSING))
-
-    response = await service.receive_summary(_RESULT_KEY, SummaryKind.AI_PRIMARY, summary)
-
-    assert response == AiSummaryCallbackResponse(result_key=_RESULT_KEY, state=7, summary=None)
-    repository.create_ai_summary.assert_not_awaited()
-    repository.update_summary_state.assert_awaited_once_with(20, SummaryState.AI_SUMMARY_FAIL)
-    repository.create_summary_state_log.assert_awaited_once_with(
-        20, SummaryState.AI_SUMMARY_FAIL, None
-    )
-
-
-async def test_receive_failure_sets_fail(
-    service: AiSummaryService, repository: AsyncMock, mocker: MockerFixture
-) -> None:
-    _given_locked(repository, _locked(mocker, SummaryState.AI_SUMMARY_PROCESSING))
-
-    response = await service.receive_failure(_RESULT_KEY)
-
-    # 7 = AI 소견생성 실패
-    assert response == AiSummaryCallbackResponse(result_key=_RESULT_KEY, state=7, summary=None)
-    repository.has_summary.assert_not_awaited()
-    repository.create_ai_summary.assert_not_awaited()
-    repository.update_summary_state.assert_awaited_once_with(20, SummaryState.AI_SUMMARY_FAIL)
-
-
-@pytest.mark.parametrize(
-    ("summary_state", "send_state", "state"),
-    [
-        (SummaryState.REGISTERED, None, 1),
-        (SummaryState.AI_SUMMARY_SUCCESS, None, 6),
-        (SummaryState.SUMMARY_CONFIRM, None, 8),
-        # 발송 상태가 있으면 발송 상태를 준다
-        (SummaryState.SUMMARY_CONFIRM, SendState.WAIT, 2),
-        (SummaryState.SUMMARY_CONFIRM, SendState.SUCCESS, 3),
-        (SummaryState.SUMMARY_CONFIRM, SendState.FAIL, 4),
-        (SummaryState.SUMMARY_CONFIRM, SendState.CANCEL, 5),
-    ],
-)
-@pytest.mark.parametrize("kind", [SummaryKind.AI_PRIMARY, SummaryKind.AI_SECONDARY, None])
-async def test_receive_not_requested_returns_current_state_and_changes_nothing(
-    service: AiSummaryService,
-    repository: AsyncMock,
-    mocker: MockerFixture,
-    summary_state: SummaryState,
-    send_state: SendState | None,
-    state: int,
-    kind: SummaryKind | None,
-) -> None:
-    _given_locked(repository, _locked(mocker, summary_state, send_state))
-
-    if kind is None:
-        response = await service.receive_failure(_RESULT_KEY)
-    else:
-        response = await service.receive_summary(_RESULT_KEY, kind, "소견")
-
-    assert response == AiSummaryCallbackResponse(result_key=_RESULT_KEY, state=state, summary=None)
-    repository.create_ai_summary.assert_not_awaited()
-    repository.update_summary_state.assert_not_awaited()
-    repository.create_summary_state_log.assert_not_awaited()
-
-
-async def test_receive_processing_maps_to_legacy_9(
-    service: AiSummaryService, repository: AsyncMock, mocker: MockerFixture
-) -> None:
-    # 소견생성중은 받아들이는 상태라 응답에 바로 나오지 않는다. 숫자표만 확인한다.
-    dispatch = _locked(mocker, SummaryState.AI_SUMMARY_PROCESSING)
-
-    assert _callback_response(_RESULT_KEY, dispatch, None).state == 9
-
-
-async def test_receive_failure_unknown_key_returns_404(
-    service: AiSummaryService, repository: AsyncMock
-) -> None:
-    repository.find_dispatch_by_result_key_for_update.return_value = None
-
-    with pytest.raises(AiCallbackResultNotFoundError) as error:
-        await service.receive_failure(_RESULT_KEY)
-
-    assert (error.value.status_code, error.value.code) == (404, "4040047")
-    assert error.value.detail == f"검진결과 KEY: {_RESULT_KEY}"
-    repository.update_summary_state.assert_not_awaited()
-
-
 _ADMIN = CurrentAccount(
     id=1,
     user_key="0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f",
@@ -715,228 +533,6 @@ _ADMIN = CurrentAccount(
     is_totp_registered=False,
     is_totp_setup_required=False,
 )
-
-
-def _regenerable(
-    mocker: MockerFixture,
-    summary_state: SummaryState,
-    *,
-    ai_requested_at: datetime | None = None,
-    created_at: datetime | None = None,
-) -> Mock:
-    dispatch = _dispatch(mocker, center_id=7)
-    dispatch.summary_state = summary_state
-    dispatch.ai_requested_at = ai_requested_at
-    dispatch.created_at = created_at or datetime(2026, 1, 1, tzinfo=UTC)
-    return dispatch
-
-
-def _given_regenerable(repository: AsyncMock, dispatch: Mock) -> None:
-    repository.find_dispatch.return_value = dispatch
-    repository.find_details.return_value = []
-    repository.get_dispatch_for_update.return_value = dispatch
-
-
-_LONG_AGO = datetime(2026, 1, 1, tzinfo=UTC)
-
-
-@pytest.mark.parametrize(
-    ("summary_state", "ai_requested_at"),
-    [
-        (SummaryState.AI_SUMMARY_SUCCESS, None),
-        (SummaryState.AI_SUMMARY_FAIL, None),
-        # 마지막으로 보낸 지 10분이 지난 소견생성중
-        (SummaryState.AI_SUMMARY_PROCESSING, _LONG_AGO),
-    ],
-)
-async def test_regenerate_summary_changes_state_and_sets_processing(
-    service: AiSummaryService,
-    repository: AsyncMock,
-    innerpink_client: AsyncMock,
-    mocker: MockerFixture,
-    summary_state: SummaryState,
-    ai_requested_at: datetime | None,
-) -> None:
-    _given_regenerable(
-        repository, _regenerable(mocker, summary_state, ai_requested_at=ai_requested_at)
-    )
-    started_at = datetime.now(UTC)
-
-    response = await service.regenerate_summary(10, _ADMIN)
-
-    assert response == AiSummaryRegenerateResponse(
-        id=10, summary_state=SummaryState.AI_SUMMARY_PROCESSING
-    )
-    examinee_id, transaction_id = innerpink_client.change_state.await_args.args
-    assert examinee_id == _RESULT_KEY
-    assert re.match(r"^chg_\d{8}_[0-9a-f]{32}$", transaction_id)
-    innerpink_client.enqueue.assert_not_awaited()
-    kwargs = repository.update_ai_requested.await_args.kwargs
-    assert kwargs["summary_state"] == SummaryState.AI_SUMMARY_PROCESSING
-    assert kwargs["transaction_id"] == transaction_id
-    assert started_at <= kwargs["requested_at"] <= datetime.now(UTC)
-    # 누른 계정이 변경자다
-    repository.create_summary_state_log.assert_awaited_once_with(
-        20, SummaryState.AI_SUMMARY_PROCESSING, 1
-    )
-
-
-async def test_regenerate_summary_not_in_ai_server_enqueues(
-    service: AiSummaryService,
-    repository: AsyncMock,
-    innerpink_client: AsyncMock,
-    mocker: MockerFixture,
-) -> None:
-    _given_regenerable(repository, _regenerable(mocker, SummaryState.AI_SUMMARY_FAIL))
-    innerpink_client.change_state.side_effect = InnerpinkNotFoundError("change_state", 404)
-
-    await service.regenerate_summary(10, _ADMIN)
-
-    _, transaction_id = innerpink_client.change_state.await_args.args
-    sent = _sent(innerpink_client.enqueue)
-    assert sent.transaction_id == transaction_id
-    assert sent.examinee_id == _RESULT_KEY
-    assert repository.update_ai_requested.await_args.kwargs["transaction_id"] == transaction_id
-
-
-async def test_regenerate_summary_registered_after_wait_enqueues(
-    service: AiSummaryService,
-    repository: AsyncMock,
-    innerpink_client: AsyncMock,
-    mocker: MockerFixture,
-) -> None:
-    # 진행 상태를 만든 지 10분이 지났는데 등록완료 = AI 서버가 받은 적이 없다
-    _given_regenerable(
-        repository, _regenerable(mocker, SummaryState.REGISTERED, created_at=_LONG_AGO)
-    )
-
-    response = await service.regenerate_summary(10, _ADMIN)
-
-    assert response.summary_state == SummaryState.AI_SUMMARY_PROCESSING
-    innerpink_client.change_state.assert_not_awaited()
-    assert _sent(innerpink_client.enqueue).transaction_id.startswith("enq_")
-
-
-@pytest.mark.parametrize(
-    ("summary_state", "field"),
-    [
-        (SummaryState.AI_SUMMARY_PROCESSING, "ai_requested_at"),
-        (SummaryState.REGISTERED, "created_at"),
-    ],
-)
-async def test_regenerate_summary_within_wait_returns_409_with_retry_time(
-    service: AiSummaryService,
-    repository: AsyncMock,
-    innerpink_client: AsyncMock,
-    mocker: MockerFixture,
-    summary_state: SummaryState,
-    field: str,
-) -> None:
-    since = datetime.now(UTC) - timedelta(minutes=3)
-    _given_regenerable(repository, _regenerable(mocker, summary_state, **{field: since}))
-
-    with pytest.raises(AiSummaryRegenerateNotAllowedError) as error:
-        await service.regenerate_summary(10, _ADMIN)
-
-    assert error.value.details == [
-        {
-            "summaryState": summary_state,
-            "retryAvailableAt": to_kst(since + timedelta(minutes=10)).isoformat(),
-        }
-    ]
-    innerpink_client.change_state.assert_not_awaited()
-    innerpink_client.enqueue.assert_not_awaited()
-    repository.update_ai_requested.assert_not_awaited()
-
-
-async def test_regenerate_summary_confirmed_returns_409(
-    service: AiSummaryService,
-    repository: AsyncMock,
-    innerpink_client: AsyncMock,
-    mocker: MockerFixture,
-) -> None:
-    _given_regenerable(repository, _regenerable(mocker, SummaryState.SUMMARY_CONFIRM))
-
-    with pytest.raises(AiSummaryRegenerateNotAllowedError) as error:
-        await service.regenerate_summary(10, _ADMIN)
-
-    assert error.value.details == [{"summaryState": SummaryState.SUMMARY_CONFIRM}]
-    innerpink_client.change_state.assert_not_awaited()
-
-
-async def test_regenerate_summary_confirmed_while_sending_keeps_confirm(
-    service: AiSummaryService,
-    repository: AsyncMock,
-    mocker: MockerFixture,
-) -> None:
-    _given_regenerable(repository, _regenerable(mocker, SummaryState.AI_SUMMARY_SUCCESS))
-    repository.get_dispatch_for_update.return_value = _regenerable(
-        mocker, SummaryState.SUMMARY_CONFIRM
-    )
-
-    with pytest.raises(AiSummaryRegenerateNotAllowedError):
-        await service.regenerate_summary(10, _ADMIN)
-
-    repository.update_ai_requested.assert_not_awaited()
-    repository.create_summary_state_log.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    ("change_state_error", "enqueue_error"),
-    [
-        (InnerpinkRequestError("change_state", 503), None),
-        (InnerpinkNotFoundError("change_state", 404), InnerpinkRequestError("enqueue", 500)),
-    ],
-)
-async def test_regenerate_summary_send_failure_returns_502_and_keeps_state(
-    service: AiSummaryService,
-    repository: AsyncMock,
-    innerpink_client: AsyncMock,
-    mocker: MockerFixture,
-    change_state_error: InnerpinkRequestError,
-    enqueue_error: InnerpinkRequestError | None,
-) -> None:
-    _given_regenerable(repository, _regenerable(mocker, SummaryState.AI_SUMMARY_SUCCESS))
-    innerpink_client.change_state.side_effect = change_state_error
-    innerpink_client.enqueue.side_effect = enqueue_error
-
-    with pytest.raises(AiSummaryRequestFailedError) as error:
-        await service.regenerate_summary(10, _ADMIN)
-
-    assert error.value.details == [{"checkupResultId": 10}]
-    repository.update_ai_requested.assert_not_awaited()
-    repository.create_summary_state_log.assert_not_awaited()
-
-
-async def test_regenerate_summary_unknown_result_returns_404(
-    service: AiSummaryService, repository: AsyncMock, innerpink_client: AsyncMock
-) -> None:
-    repository.find_dispatch.return_value = None
-
-    with pytest.raises(AiSummaryResultNotFoundError):
-        await service.regenerate_summary(10, _ADMIN)
-
-    innerpink_client.change_state.assert_not_awaited()
-
-
-async def test_regenerate_summary_out_of_scope_returns_403(
-    service: AiSummaryService,
-    repository: AsyncMock,
-    center_service: AsyncMock,
-    innerpink_client: AsyncMock,
-    mocker: MockerFixture,
-) -> None:
-    _given_regenerable(repository, _regenerable(mocker, SummaryState.AI_SUMMARY_SUCCESS))
-    center_service.find_accessible_center_ids.return_value = [8]
-    hospital_user = _ADMIN.model_copy(
-        update={"id": 2, "account_role": AccountRole.USER, "center_id": 8}
-    )
-
-    with pytest.raises(AiSummaryAccessDeniedError):
-        await service.regenerate_summary(10, hospital_user)
-
-    center_service.find_accessible_center_ids.assert_awaited_once_with(hospital_user)
-    innerpink_client.change_state.assert_not_awaited()
 
 
 _EVALUATION_TRANSACTION_ID = "enq_20261221_0123456789abcdef0123456789abcdef"
@@ -1239,7 +835,6 @@ async def test_regenerate_evaluation_sends_and_sets_processing(
     )
     # 종합소견은 건드리지 않는다
     repository.update_ai_requested.assert_not_awaited()
-    innerpink_client.change_state.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

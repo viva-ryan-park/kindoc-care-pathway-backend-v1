@@ -108,9 +108,8 @@ def test_settings_ai_defaults_match_decision() -> None:
         settings.innerpink_connect_timeout_seconds,
         settings.innerpink_read_timeout_seconds,
         settings.innerpink_retry_count,
-        settings.ai_regenerate_wait_seconds,
         settings.innerpink_preview_token_seconds,
-    ) == (3, 10, 2, 600, 10)
+    ) == (3, 10, 2, 10)
 
 
 def test_get_innerpink_client_builds_from_settings() -> None:

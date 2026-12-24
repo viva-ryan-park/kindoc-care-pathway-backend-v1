@@ -10,13 +10,16 @@ from app.db.models import (
     CheckupResultDispatchStateLog,
     CheckupResultEvaluation,
 )
+from app.enums.accounts import AccountRole
 from app.enums.checkup_results import DispatchStateType, EvaluationLevel, EvaluationState
 from tests.conftest import TEST_AI_CALLBACK_API_KEY
+from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_items import create_small_checkup
 from tests.factories.checkup_results import (
     create_checkup_result_dispatch,
     create_checkup_result_evaluation,
 )
+from tests.logins import post_login
 
 _KEY_HEADERS = {"x-adoc-api-key": TEST_AI_CALLBACK_API_KEY}
 _SUCCESS_URL = "/api/v1/result/evaluation/callback/success"
@@ -382,19 +385,61 @@ async def test_success_callback_bad_body_returns_legacy_422(
 
 
 @pytest.mark.parametrize("url", [_SUCCESS_URL, _FAILURE_URL])
-async def test_callback_without_right_key_returns_legacy_401(client: AsyncClient, url: str) -> None:
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {"x-adoc-api-key": "wrong"}, {"x-adoc-api-key": ""}],
+    ids=["no-key", "wrong-key", "empty-key"],
+)
+async def test_callback_without_right_key_returns_legacy_401(
+    client: AsyncClient, url: str, headers: dict[str, str]
+) -> None:
     dispatch = await _requested()
 
     response = await client.post(
         url,
         json={"result_key": await _result_key(dispatch), "evaluations": []},
-        headers={"x-adoc-api-key": "wrong"},
+        headers=headers,
     )
 
     assert response.status_code == 401
     assert response.json()["code"] == "4010001"
     await dispatch.refresh_from_db()
     assert dispatch.evaluation_state == EvaluationState.AI_PROCESSING
+
+
+async def test_callback_with_admin_token_returns_401(client: AsyncClient) -> None:
+    # 관리자 토큰으로는 콜백을 부를 수 없다
+    dispatch = await _requested()
+    account = await create_account(account_role=AccountRole.ADMIN)
+    login = await post_login(client, json={"email": account.email, "password": PASSWORD})
+
+    response = await client.post(
+        _SUCCESS_URL,
+        json={"result_key": await _result_key(dispatch), "evaluations": []},
+        headers={"Authorization": f"Bearer {login.json()['data']['accessToken']}"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["code"] == "4010001"
+    await dispatch.refresh_from_db()
+    assert dispatch.evaluation_state == EvaluationState.AI_PROCESSING
+
+
+@pytest.mark.parametrize(
+    ("method", "url"),
+    [
+        ("GET", "/api/v1/checkup-results"),
+        ("GET", "/api/v1/accounts"),
+        ("POST", "/api/v1/checkup-results"),
+    ],
+)
+async def test_callback_key_on_other_api_returns_401(
+    client: AsyncClient, method: str, url: str
+) -> None:
+    # 콜백 키로는 콜백 밖의 API 를 부를 수 없다
+    response = await client.request(method, url, headers=_KEY_HEADERS)
+
+    assert response.status_code == 401
 
 
 @pytest.mark.parametrize(

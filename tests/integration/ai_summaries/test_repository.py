@@ -10,13 +10,11 @@ from app.db.models import (
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
     CheckupResultEvaluation,
-    CheckupResultSummary,
 )
 from app.enums.checkup_results import (
     DispatchStateType,
     EvaluationLevel,
     EvaluationState,
-    SummaryKind,
     SummaryState,
 )
 from tests.factories.checkup_items import create_small_checkup
@@ -104,40 +102,6 @@ async def test_find_dispatch_by_result_key_for_update_finds_by_key() -> None:
     assert found is not None
     assert found.id == dispatch.id
     assert missing is None
-
-
-async def test_create_ai_summary_adds_row_without_account() -> None:
-    dispatch = await create_checkup_result_dispatch()
-
-    await AiSummaryRepository().create_ai_summary(dispatch.id, "소견", SummaryKind.AI_SECONDARY)
-
-    [summary] = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
-    assert (summary.summary, summary.status, summary.account_id) == (
-        "소견",
-        SummaryKind.AI_SECONDARY,
-        None,
-    )
-
-
-async def test_update_summary_state_keeps_edited_time() -> None:
-    dispatch = await create_checkup_result_dispatch()
-
-    await AiSummaryRepository().update_summary_state(dispatch.id, SummaryState.AI_SUMMARY_SUCCESS)
-
-    saved = await CheckupResultDispatch.get(id=dispatch.id)
-    assert saved.summary_state == SummaryState.AI_SUMMARY_SUCCESS
-    assert saved.summary_edited_at == dispatch.summary_edited_at
-
-
-async def test_has_summary_checks_only_given_kind_of_dispatch() -> None:
-    dispatch = await create_checkup_result_dispatch()
-    other = await create_checkup_result_dispatch()
-    repository = AiSummaryRepository()
-    await repository.create_ai_summary(dispatch.id, "다시", SummaryKind.AI_SECONDARY)
-    await repository.create_ai_summary(other.id, "처음", SummaryKind.AI_PRIMARY)
-
-    assert await repository.has_summary(dispatch.id, SummaryKind.AI_SECONDARY) is True
-    assert await repository.has_summary(dispatch.id, SummaryKind.AI_PRIMARY) is False
 
 
 async def test_update_evaluation_requested_sets_state_and_id_without_edited_time() -> None:

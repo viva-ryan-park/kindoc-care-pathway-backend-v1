@@ -25,14 +25,6 @@ class AiCallbackResultNotFoundError(InnerpinkCallbackError):
     msg = "검진결과를 찾을 수 없습니다."
 
 
-class AiPrimarySummaryExistsError(InnerpinkCallbackError):
-    """AI 처음 소견이 이미 있는데 처음 소견 콜백이 또 옴. 저장하지 않는다."""
-
-    status_code = 400
-    code = "4000206"
-    msg = "AI 최초 소견이 이미 존재합니다."
-
-
 class AiCallbackSmallCheckupNotFoundError(InnerpinkCallbackError):
     """판정 결과의 소검사 코드가 없음. detail 은 없는 코드 목록을 적는다."""
 
@@ -42,31 +34,17 @@ class AiCallbackSmallCheckupNotFoundError(InnerpinkCallbackError):
 
 
 class AiSummaryResultNotFoundError(NotFoundError):
-    """재생성할 검진 결과가 없음. 검진 결과 상세와 같은 코드다."""
+    """다시 판정할 검진 결과가 없음. 검진 결과 상세와 같은 코드다."""
 
     code = "CHECKUP_RESULT_NOT_FOUND"
     message = "검진 결과를 찾을 수 없습니다."
 
 
 class AiSummaryAccessDeniedError(ForbiddenError):
-    """다룰 수 없는 센터의 결과. 등록·상세·확정의 범위 밖 오류와 같은 코드다."""
+    """다룰 수 없는 센터의 결과. 등록·상세의 범위 밖 오류와 같은 코드다."""
 
     code = "CENTER_ACCESS_DENIED"
     message = "이 센터의 데이터를 다룰 권한이 없습니다."
-
-
-class AiSummaryRegenerateNotAllowedError(ConflictError):
-    """종합소견 확정이거나, 소견생성중·등록완료가 기다리는 시간 안."""
-
-    code = "AI_SUMMARY_REGENERATE_NOT_ALLOWED"
-    message = "지금은 종합소견을 다시 만들 수 없습니다."
-
-
-class AiSummaryRequestFailedError(BadGatewayError):
-    """AI 서버에 재생성 요청을 보내지 못함. 상태는 바꾸지 않는다."""
-
-    code = "AI_SUMMARY_REQUEST_FAILED"
-    message = "AI 서버에 요청하지 못했습니다. 잠시 뒤 다시 시도해 주세요."
 
 
 class AiEvaluationRegenerateNotAllowedError(ConflictError):

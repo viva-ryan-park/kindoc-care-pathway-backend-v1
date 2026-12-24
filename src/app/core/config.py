@@ -80,8 +80,6 @@ class Settings(BaseSettings):
     innerpink_connect_timeout_seconds: float = Field(default=3, gt=0)
     innerpink_read_timeout_seconds: float = Field(default=10, gt=0)
     innerpink_retry_count: int = Field(default=2, ge=0)
-    # 소견생성중·등록완료가 이만큼 지나면 종합소견 재생성을 허용한다 (10분).
-    ai_regenerate_wait_seconds: int = Field(default=600, ge=1)
     # 추적관찰 보고서 미리보기(이너핑크 결과 페이지) 토큰을 서명하는 RSA 개인 키.
     # 이너핑크는 짝이 되는 공개 키로 확인한다. 기본값을 두지 않는다. 값이 빠지거나 RSA 개인 키가
     # 아니면 앱이 시작할 때 실패한다.

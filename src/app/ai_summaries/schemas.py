@@ -4,7 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.core.schemas import Schema
-from app.enums.checkup_results import EvaluationState, SummaryState
+from app.enums.checkup_results import EvaluationState
 
 
 @dataclass(frozen=True)
@@ -15,31 +15,9 @@ class AiSummaryRequestData:
     is_update: bool
 
 
-class AiSummaryCallbackRequest(BaseModel):
-    """AI 서버가 보내는 소견. 모르는 칸은 무시한다 (ADR 0022)."""
-
-    summary: str = Field(description="AI 가 만든 종합소견. 비어 있으면 소견생성실패로 본다")
-
-
-class AiSummaryCallbackResponse(BaseModel):
-    """AI 서버가 받는 콜백 응답 (ADR 0022). envelope 없이 snake_case 로 준다."""
-
-    result_key: str = Field(description="결과키")
-    state: int = Field(
-        description="진행 상태 (숫자). 1 등록완료, 2 발송대기, 3 발송완료, 4 발송실패, "
-        "5 발송취소, 6 AI 소견생성 성공, 7 AI 소견생성 실패, 8 소견 확정, 9 AI 소견생성 중"
-    )
-    summary: str | None = Field(default=None, description="이번 콜백으로 저장한 소견. 없으면 null")
-
-
 class AiEvaluationRegenerateResponse(Schema):
     id: int = Field(description="검진 결과 번호")
     evaluation_state: EvaluationState = Field(description="바뀐 유소견 상태 (분류중)")
-
-
-class AiSummaryRegenerateResponse(Schema):
-    id: int = Field(description="검진 결과 번호")
-    summary_state: SummaryState = Field(description="바뀐 종합소견 상태 (소견생성중)")
 
 
 # 유소견 판정 콜백. 모르는 칸은 무시한다 (ADR 0022).
