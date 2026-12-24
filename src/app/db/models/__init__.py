@@ -24,6 +24,7 @@ from app.db.models.checkup_results import (
     CheckupResultMemo,
     CheckupResultSummary,
 )
+from app.db.models.follow_up_reports import SentFollowUpReport
 from app.db.models.health_ages import CheckupResultHealthAge
 from app.db.models.login_locks import LoginFailure, LoginLock
 from app.db.models.notifications import Notification
@@ -51,6 +52,7 @@ __all__ = [
     "MiddleCheckup",
     "Notification",
     "PasswordHistory",
+    "SentFollowUpReport",
     "SmallCheckup",
     "SmallCheckupCriteria",
 ]

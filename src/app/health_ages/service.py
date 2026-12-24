@@ -33,6 +33,10 @@ class HealthAgeService:
     async def get_health_ages(self, checkup_result_id: int) -> list[CheckupResultHealthAge]:
         """저장된 건강나이. 빈 부위가 있으면 먼저 다시 받아 채운다. 받지 못한 부위는 빠진다."""
         await self.fill_health_ages(checkup_result_id)
+        return await self.find_saved_health_ages(checkup_result_id)
+
+    async def find_saved_health_ages(self, checkup_result_id: int) -> list[CheckupResultHealthAge]:
+        """저장된 건강나이만. AI 서버를 부르지 않아 트랜잭션 안에서 써도 된다."""
         health_ages = await self.repository.find_health_ages(checkup_result_id)
         return sorted(health_ages, key=lambda health_age: _ORGAN_ORDER[health_age.organ])
 

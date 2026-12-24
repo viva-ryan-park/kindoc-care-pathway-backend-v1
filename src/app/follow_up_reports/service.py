@@ -156,9 +156,28 @@ class FollowUpReportService:
             )
         )
         health_ages = await self.health_age_service.get_health_ages(checkup_result_id)
-        details = await self.repository.find_details(checkup_result_id)
-        hospital_summary = await self.repository.find_latest_hospital_summary(dispatch.id)
-        return _to_report(dispatch, details, hospital_summary, health_ages)
+        return await self._build_report(dispatch, health_ages)
+
+    async def save_sent_report(self, checkup_result_id: int, sent_at: datetime) -> None:
+        """지금 저장된 값으로 보고서 한 벌을 만들어 발송한 보고서로 남긴다.
+
+        발송성공으로 바꾸는 트랜잭션 안에서 부른다. 하나라도 실패하면 함께 되돌린다.
+        빈 건강나이는 여기서 받지 않는다. 발송하기 전에 HealthAgeService.fill_health_ages 로 채운다.
+
+        - 없는 결과: CheckupResultNotFoundError (404)
+        """
+        async with in_transaction(DEFAULT_CONNECTION):
+            # 검진 결과 수정도 같은 줄을 먼저 잠근다. 고치는 도중의 값이 섞이지 않게 한다
+            await self.repository.find_dispatches_for_update([checkup_result_id])
+            dispatch = await self.repository.find_report_dispatch(checkup_result_id)
+            if dispatch is None:
+                raise CheckupResultNotFoundError()
+            health_ages = await self.health_age_service.find_saved_health_ages(checkup_result_id)
+            report = await self._build_report(dispatch, health_ages)
+            await self.repository.create_sent_report(
+                checkup_result_id, report.model_dump(mode="json", by_alias=False), sent_at
+            )
+        logger.info("sent_report_saved", checkup_result_id=checkup_result_id)
 
     async def list_state_logs(
         self, checkup_result_id: int, account: CurrentAccount
@@ -256,6 +275,13 @@ class FollowUpReportService:
         # 토큰 값은 남기지 않는다. 번호만
         logger.info("clinical_evidence_token_issued", account_id=account.id)
         return ClinicalEvidenceTokenResponse(token=token)
+
+    async def _build_report(
+        self, dispatch: CheckupResultDispatch, health_ages: list[CheckupResultHealthAge]
+    ) -> FollowUpReportResponse:
+        details = await self.repository.find_details(dispatch.checkup_result_id)
+        hospital_summary = await self.repository.find_latest_hospital_summary(dispatch.id)
+        return _to_report(dispatch, details, hospital_summary, health_ages)
 
     async def _check_access(
         self, dispatch: CheckupResultDispatch | None, account: CurrentAccount
