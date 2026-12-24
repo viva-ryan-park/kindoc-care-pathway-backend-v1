@@ -53,6 +53,8 @@ async def app(database_url: str) -> AsyncIterator[FastAPI]:
     os.environ["JWT_SECRET"] = TEST_JWT_SECRET
     # AI 서버에는 실제로 보내지 않는다. 보내는 시험은 클라이언트를 바꿔 끼운다.
     os.environ["INNERPINK_BASE_URL"] = "http://innerpink.invalid"
+    # 로컬 .env 에 주소가 있어도 시험에서는 건강나이를 받지 않는다. 받는 시험은 바꿔 끼운다.
+    os.environ["INNERPINK_RESULT_PAGE_BASE_URL"] = ""
     os.environ["INNERPINK_API_KEY"] = TEST_INNERPINK_API_KEY
     os.environ["AI_CALLBACK_API_KEY"] = TEST_AI_CALLBACK_API_KEY
     os.environ["AI_USER_KEY_SECRET"] = TEST_AI_USER_KEY_SECRET

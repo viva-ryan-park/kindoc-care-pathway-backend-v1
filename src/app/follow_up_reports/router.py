@@ -61,10 +61,12 @@ async def get_follow_up_report(
     client: Annotated[ClientInfo, Depends(get_client_info)],
     service: Annotated[FollowUpReportService, Depends(get_follow_up_report_service)],
 ) -> ApiResponse[FollowUpReportResponse]:
-    """보고서에 넣는 값 한 벌. 병원 소견, 내시경 판독문, 중분류별 검사 항목과 검사 설명이다.
+    """보고서에 넣는 값 한 벌. 병원 소견, 내시경 판독문, 부위별 건강나이,
+    중분류별 검사 항목과 검사 설명이다.
 
     지금 저장된 값이라 발송 상태와 상관없이 열린다. 수검자 이름은 가려서 준다.
     주의 항목은 검사 항목의 isWarning 으로 고른다.
+    건강나이가 한 부위라도 비어 있으면 AI 서버에서 다시 받아 채운다. 받지 못한 부위는 빠진다.
     볼 때마다 열람 기록(VIEW)을 남긴다.
 
     - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과

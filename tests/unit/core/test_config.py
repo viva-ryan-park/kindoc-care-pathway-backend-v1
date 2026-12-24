@@ -12,7 +12,11 @@ from pydantic import SecretStr, ValidationError
 from app.core.config import Settings
 from app.db.config import build_tortoise_config
 from app.integrations.innerpink.client import InnerpinkClient
-from app.integrations.innerpink.dependencies import get_innerpink_client, get_preview_token_issuer
+from app.integrations.innerpink.dependencies import (
+    get_health_age_client,
+    get_innerpink_client,
+    get_preview_token_issuer,
+)
 from app.integrations.innerpink.preview_tokens import PreviewTokenIssuer
 from app.integrations.msghub.dependencies import get_msghub_client
 from tests.rsa_test_keys import TEST_PREVIEW_PRIVATE_KEY
@@ -42,6 +46,7 @@ def _settings(**overrides: Any) -> Settings:
         "ai_user_key_secret": SecretStr("unit-test-only-ai-user-key-secret-" + "0" * 40),
         "innerpink_preview_jwt_private_key": SecretStr(TEST_PREVIEW_PRIVATE_KEY),
         "totp_encryption_key": SecretStr(TEST_TOTP_ENCRYPTION_KEY),
+        "innerpink_result_page_base_url": "https://innerpink-result.test",
         "msghub_database_url": SecretStr(_MSGHUB_URL),
         "adoc_web_url": "https://checkup.test",
     }
@@ -59,6 +64,26 @@ def test_settings_http_innerpink_url_in_local_is_allowed(environment: str) -> No
     settings = _settings(environment=environment, innerpink_base_url="http://localhost:8100")
 
     assert settings.innerpink_base_url == "http://localhost:8100"
+
+
+@pytest.mark.parametrize("environment", ["dev", "qa", "prod"])
+@pytest.mark.parametrize("url", [None, "", "http://innerpink-result.test"])
+def test_settings_missing_or_http_result_page_url_outside_local_fails(
+    environment: str, url: str | None
+) -> None:
+    with pytest.raises(ValidationError, match="INNERPINK_RESULT_PAGE_BASE_URL"):
+        _settings(environment=environment, innerpink_result_page_base_url=url)
+
+
+@pytest.mark.parametrize(("url", "enabled"), [("http://localhost:8100", True), (None, False)])
+def test_get_health_age_client_in_local_is_enabled_only_with_url(
+    url: str | None, enabled: bool
+) -> None:
+    client = get_health_age_client(
+        _settings(environment="local", innerpink_result_page_base_url=url)
+    )
+
+    assert client.enabled is enabled
 
 
 def test_settings_https_innerpink_url_in_prod_is_allowed() -> None:

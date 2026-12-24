@@ -29,6 +29,7 @@ _BASE_ENV = {
     "CORS_ORIGINS": "[]",
     "JWT_SECRET": "unit-test-only-jwt-secret-" + "0" * 40,  # pragma: allowlist secret
     "INNERPINK_BASE_URL": "https://innerpink.invalid",
+    "INNERPINK_RESULT_PAGE_BASE_URL": "https://innerpink-result.invalid",
     "INNERPINK_API_KEY": "unit-test-only-innerpink-key",  # pragma: allowlist secret
     "AI_USER_KEY_SECRET": "unit-test-only-user-key-secret-" + "0" * 40,  # pragma: allowlist secret
     "AI_CALLBACK_API_KEY": "unit-test-only-ai-callback-key-" + "0" * 40,  # pragma: allowlist secret

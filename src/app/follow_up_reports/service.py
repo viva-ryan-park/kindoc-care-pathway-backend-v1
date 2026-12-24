@@ -15,6 +15,7 @@ from app.db.models import (
     CheckupResultDetail,
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
+    CheckupResultHealthAge,
     CheckupResultSummary,
 )
 from app.enums.access_logs import AccessAction
@@ -31,6 +32,7 @@ from app.follow_up_reports.schemas import (
     EndoscopyReading,
     FollowUpReportCheckup,
     FollowUpReportGroup,
+    FollowUpReportHealthAge,
     FollowUpReportItem,
     FollowUpReportListFilter,
     FollowUpReportListItem,
@@ -45,6 +47,7 @@ from app.follow_up_reports.schemas import (
     SendReservationResponse,
     SendStateResponse,
 )
+from app.health_ages.service import HealthAgeService
 from app.integrations.innerpink.preview_tokens import PreviewTokenIssuer, PreviewUserType
 from app.lib.masking import mask_birthday, mask_name
 from app.lib.timezones import KST, kst_day_range, to_kst
@@ -72,11 +75,13 @@ class FollowUpReportService:
         center_service: CheckupCenterService,
         access_log_service: AccessLogService,
         preview_token_issuer: PreviewTokenIssuer,
+        health_age_service: HealthAgeService,
     ) -> None:
         self.repository = repository
         self.center_service = center_service
         self.access_log_service = access_log_service
         self.preview_token_issuer = preview_token_issuer
+        self.health_age_service = health_age_service
 
     async def list_follow_up_reports(
         self, query: FollowUpReportListQuery, account: CurrentAccount, client: ClientInfo
@@ -135,13 +140,12 @@ class FollowUpReportService:
         - 없는 결과: CheckupResultNotFoundError (404)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
 
-        본 뒤 열람 기록에 VIEW 를 남긴다. 관리자는 열람 사유가 없으면 여기서 막힌다.
+        열람 기록에 VIEW 를 남긴다. 관리자는 열람 사유가 없으면 여기서 막힌다.
+        비어 있는 건강나이는 이때 AI 서버에서 다시 받는다. 받지 못해도 보고서는 열린다.
         """
         dispatch, _ = await self._check_access(
             await self.repository.find_report_dispatch(checkup_result_id), account
         )
-        details = await self.repository.find_details(checkup_result_id)
-        hospital_summary = await self.repository.find_latest_hospital_summary(dispatch.id)
         await self.access_log_service.record(
             AccessEntry(
                 action=AccessAction.VIEW,
@@ -151,7 +155,10 @@ class FollowUpReportService:
                 user_agent=client.user_agent,
             )
         )
-        return _to_report(dispatch, details, hospital_summary)
+        health_ages = await self.health_age_service.get_health_ages(checkup_result_id)
+        details = await self.repository.find_details(checkup_result_id)
+        hospital_summary = await self.repository.find_latest_hospital_summary(dispatch.id)
+        return _to_report(dispatch, details, hospital_summary, health_ages)
 
     async def list_state_logs(
         self, checkup_result_id: int, account: CurrentAccount
@@ -309,6 +316,7 @@ def _to_report(
     dispatch: CheckupResultDispatch,
     details: list[CheckupResultDetail],
     hospital_summary: CheckupResultSummary | None,
+    health_ages: list[CheckupResultHealthAge],
 ) -> FollowUpReportResponse:
     checkup_result = dispatch.checkup_result
     checkup_date = to_kst(checkup_result.checkup_date).date()
@@ -328,6 +336,15 @@ def _to_report(
         # 빈 글은 병원 소견을 지운 것이다
         hospital_summary=(hospital_summary.summary or None) if hospital_summary else None,
         endoscopy_readings=_to_endoscopy_readings(details),
+        health_ages=[
+            FollowUpReportHealthAge(
+                organ=health_age.organ,
+                health_age=health_age.health_age,
+                peer_rank=health_age.peer_rank,
+                best_age_difference=health_age.best_age_difference,
+            )
+            for health_age in health_ages
+        ],
         result_groups=_to_report_groups(details),
     )
 

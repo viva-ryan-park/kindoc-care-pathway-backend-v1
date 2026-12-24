@@ -12,6 +12,8 @@ from app.checkup_result_values.dependencies import get_checkup_result_value_serv
 from app.checkup_result_values.service import CheckupResultValueService
 from app.checkup_results.repository import CheckupResultRepository
 from app.checkup_results.service import CheckupResultService
+from app.health_ages.dependencies import get_health_age_service
+from app.health_ages.service import HealthAgeService
 
 
 def get_checkup_result_repository() -> CheckupResultRepository:
@@ -24,7 +26,13 @@ def get_checkup_result_service(
     center_service: Annotated[CheckupCenterService, Depends(get_checkup_center_service)],
     value_service: Annotated[CheckupResultValueService, Depends(get_checkup_result_value_service)],
     ai_summary_service: Annotated[AiSummaryService, Depends(get_ai_summary_service)],
+    health_age_service: Annotated[HealthAgeService, Depends(get_health_age_service)],
 ) -> CheckupResultService:
     return CheckupResultService(
-        repository, audit_service, center_service, value_service, ai_summary_service
+        repository,
+        audit_service,
+        center_service,
+        value_service,
+        ai_summary_service,
+        health_age_service,
     )

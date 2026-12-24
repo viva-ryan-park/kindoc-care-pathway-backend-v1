@@ -33,6 +33,7 @@ from app.follow_up_reports.schemas import (
     PreviewTokenResponse,
 )
 from app.follow_up_reports.service import FollowUpReportService, follow_up_send_state
+from app.health_ages.service import HealthAgeService
 from app.integrations.innerpink.preview_tokens import PreviewTokenIssuer
 from app.lib.timezones import KST
 
@@ -90,7 +91,11 @@ def service(
     preview_token_issuer: Mock,
 ) -> FollowUpReportService:
     return FollowUpReportService(
-        repository, center_service, access_log_service, preview_token_issuer
+        repository,
+        center_service,
+        access_log_service,
+        preview_token_issuer,
+        AsyncMock(spec=HealthAgeService),
     )
 
 

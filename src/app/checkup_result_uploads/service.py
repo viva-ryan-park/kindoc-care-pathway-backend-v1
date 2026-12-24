@@ -33,6 +33,7 @@ from app.checkup_results.schemas import CheckupResultValueData, WalkInCheckupRes
 from app.checkup_results.service import CheckupResultService
 from app.core.exceptions import RequestError
 from app.enums.checkup_results import CheckupType
+from app.health_ages.service import HealthAgeService
 
 # 시트 이름·행 배치. 처리결과 칸은 두지 않고(결과는 응답으로 준다) I열에 병원 소견을 둔다.
 SHEET_TITLE = "검진결과지발송 업로드 양식"
@@ -114,10 +115,12 @@ class CheckupResultUploadService:
         repository: CheckupResultUploadRepository,
         checkup_result_service: CheckupResultService,
         ai_summary_service: AiSummaryService,
+        health_age_service: HealthAgeService,
     ) -> None:
         self.repository = repository
         self.checkup_result_service = checkup_result_service
         self.ai_summary_service = ai_summary_service
+        self.health_age_service = health_age_service
 
     async def build_bulk_template(self) -> bytes:
         """지금 DB 의 결과 입력 항목으로 일괄 등록 양식(xlsx)을 만든다. 예시 줄은 넣지 않는다."""
@@ -184,6 +187,12 @@ class CheckupResultUploadService:
                 )
                 for saved in saved_results
             ]
+        )
+
+    async def fill_health_ages(self, saved_results: list[BulkSavedResult]) -> None:
+        """일괄 등록한 결과의 건강나이를 한 건씩 받는다. 응답한 뒤 백그라운드에서 부른다."""
+        await self.health_age_service.fill_all_health_ages(
+            [saved.checkup_result_id for saved in saved_results]
         )
 
     async def _upload_row(

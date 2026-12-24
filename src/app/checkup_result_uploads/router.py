@@ -78,4 +78,5 @@ async def upload_bulk(
     result = await service.upload_bulk(file.filename, content, current_account, client)
     # 저장한 결과는 응답한 뒤 한 건씩 AI 서버에 보낸다
     background_tasks.add_task(service.request_ai_summaries, result.saved_results)
+    background_tasks.add_task(service.fill_health_ages, result.saved_results)
     return ok(result.response)

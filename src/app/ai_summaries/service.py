@@ -353,7 +353,7 @@ class AiSummaryService:
             center_code=center.code,
             checkup_date=to_kst(checkup_result.checkup_date).date(),
             checkup_type=_CHECKUP_TYPE_NAMES[checkup_result.checkup_type],
-            checkup_details=[_queue_detail(detail) for detail in details],
+            checkup_details=[to_queue_detail(detail) for detail in details],
         )
 
     def _walk_in_user_key(
@@ -373,7 +373,8 @@ def new_transaction_id(prefix: str) -> str:
     return f"{prefix}_{to_kst(datetime.now(UTC)):%Y%m%d}_{uuid.uuid4().hex}"
 
 
-def _queue_detail(detail: CheckupResultDetail) -> QueueCheckupDetail:
+def to_queue_detail(detail: CheckupResultDetail) -> QueueCheckupDetail:
+    """AI 서버에 보내는 결과 값 하나. 큐 등록과 건강나이 요청이 같은 모양을 쓴다."""
     small_checkup = detail.small_checkup
     large = None if small_checkup is None else small_checkup.large_checkup
     middle = None if small_checkup is None else small_checkup.middle_checkup

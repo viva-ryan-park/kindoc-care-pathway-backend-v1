@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Path, status
 
 from app.auth.dependencies import get_client_info, get_current_account
 from app.auth.schemas import ClientInfo, CurrentAccount
@@ -25,6 +25,7 @@ router = APIRouter(prefix="/checkup-results", tags=["검진 결과"])
 )
 async def create_checkup_result(
     request: CheckupResultCreateRequest,
+    background_tasks: BackgroundTasks,
     current_account: Annotated[CurrentAccount, Depends(get_current_account)],
     client: Annotated[ClientInfo, Depends(get_client_info)],
     service: Annotated[CheckupResultService, Depends(get_checkup_result_service)],
@@ -44,7 +45,10 @@ async def create_checkup_result(
     - 422 CHECKUP_RESULT_VALUE_INVALID: 값 형식이 틀림
     - 400 VALIDATION_ERROR: 형식이 틀림, 결과 값이 하나도 없음
     """
-    return ok(await service.create_checkup_result(request, current_account, client))
+    response = await service.create_checkup_result(request, current_account, client)
+    # 건강나이는 응답한 뒤 AI 서버에서 받는다
+    background_tasks.add_task(service.fill_health_ages, response.id)
+    return ok(response)
 
 
 @router.put(
@@ -56,6 +60,7 @@ async def create_checkup_result(
 async def update_checkup_result(
     checkup_result_id: Annotated[int, Path(alias="checkupResultId")],
     request: CheckupResultUpdateRequest,
+    background_tasks: BackgroundTasks,
     current_account: Annotated[CurrentAccount, Depends(get_current_account)],
     client: Annotated[ClientInfo, Depends(get_client_info)],
     service: Annotated[CheckupResultService, Depends(get_checkup_result_service)],
@@ -74,6 +79,9 @@ async def update_checkup_result(
     - 422 그 밖: 개별 등록과 같음
     - 400 VALIDATION_ERROR: 형식이 틀림, 결과 값이 하나도 없음
     """
-    return ok(
-        await service.update_checkup_result(checkup_result_id, request, current_account, client)
+    response = await service.update_checkup_result(
+        checkup_result_id, request, current_account, client
     )
+    # 건강나이는 응답한 뒤 AI 서버에서 받는다
+    background_tasks.add_task(service.fill_health_ages, response.id)
+    return ok(response)

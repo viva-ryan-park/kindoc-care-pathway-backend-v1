@@ -15,6 +15,7 @@ from app.enums.checkup_results import (
     FollowUpSendState,
     ReservationType,
 )
+from app.enums.health_ages import HealthAgeOrgan
 from app.lib.timezones import KST
 
 # DB 칸 길이와 같다 (수검자 이름, 센터 병원코드).
@@ -192,6 +193,17 @@ class FollowUpReportGroup(Schema):
     items: list[FollowUpReportItem] = Field(description="검사 항목")
 
 
+class FollowUpReportHealthAge(Schema):
+    organ: HealthAgeOrgan = Field(description="부위")
+    health_age: float = Field(description="건강나이 (세)")
+    peer_rank: int | None = Field(
+        description="또래 순위. 상위 몇 %인지 1~100. 순위표가 없으면 null"
+    )
+    best_age_difference: int | None = Field(
+        description="또래 1위의 건강나이에서 실제 나이를 뺀 값 (세). 순위표가 없으면 null"
+    )
+
+
 class FollowUpReportResponse(Schema):
     """추적관찰 보고서 한 벌. 지금 저장된 값이다."""
 
@@ -203,6 +215,9 @@ class FollowUpReportResponse(Schema):
     )
     endoscopy_readings: list[EndoscopyReading] = Field(
         description="내시경 판독문. 값이 있는 것만, 저장한 순서다. 검사 항목에도 그대로 있다"
+    )
+    health_ages: list[FollowUpReportHealthAge] = Field(
+        description="부위별 건강나이. 받지 못한 부위는 빠진다"
     )
     result_groups: list[FollowUpReportGroup] = Field(description="중분류별 검사 항목")
 

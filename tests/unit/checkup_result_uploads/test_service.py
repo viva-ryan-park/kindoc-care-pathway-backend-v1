@@ -42,6 +42,7 @@ from app.core.exceptions import BusinessRuleError, ConflictError, RequestError
 from app.db.models import SmallCheckup
 from app.enums.accounts import AccountRole
 from app.enums.checkup_results import CheckupType
+from app.health_ages.service import HealthAgeService
 
 _ACCOUNT = CurrentAccount(
     id=2,
@@ -74,7 +75,10 @@ async def _template(*small_checkups: SmallCheckup) -> Worksheet:
     repository.find_result_input_small_checkups.return_value = list(small_checkups)
     checkup_result_service = AsyncMock(spec=CheckupResultService)
     content = await CheckupResultUploadService(
-        repository, checkup_result_service, AsyncMock(spec=AiSummaryService)
+        repository,
+        checkup_result_service,
+        AsyncMock(spec=AiSummaryService),
+        AsyncMock(spec=HealthAgeService),
     ).build_bulk_template()
     workbook = load_workbook(BytesIO(content))
     assert workbook.sheetnames == [SHEET_TITLE]
@@ -153,7 +157,12 @@ def ai_summary_service(mocker: MockerFixture) -> AsyncMock:
 def service(
     repository: AsyncMock, checkup_result_service: AsyncMock, ai_summary_service: AsyncMock
 ) -> CheckupResultUploadService:
-    return CheckupResultUploadService(repository, checkup_result_service, ai_summary_service)
+    return CheckupResultUploadService(
+        repository,
+        checkup_result_service,
+        ai_summary_service,
+        AsyncMock(spec=HealthAgeService),
+    )
 
 
 @pytest.fixture

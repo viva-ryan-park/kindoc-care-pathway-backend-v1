@@ -132,6 +132,7 @@ async def test_get_follow_up_report_returns_whole_report(client: AsyncClient) ->
         },
         "hospitalSummary": "병원 소견",
         "endoscopyReadings": [],
+        "healthAges": [],
         "resultGroups": [
             {
                 "largeCheckupCode": "CA1",

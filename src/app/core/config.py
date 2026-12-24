@@ -80,6 +80,10 @@ class Settings(BaseSettings):
     innerpink_connect_timeout_seconds: float = Field(default=3, gt=0)
     innerpink_read_timeout_seconds: float = Field(default=10, gt=0)
     innerpink_retry_count: int = Field(default=2, ge=0)
+    # 부위별 건강나이를 주는 AI 서버의 결과 화면 서버 주소.
+    # 큐를 받는 서버와 주소가 다르고 키는 같다.
+    # 개발·QA·운영은 필수, 로컬·테스트는 없으면 건강나이를 받지 않고 비워 둔다.
+    innerpink_result_page_base_url: str | None = None
     # 추적관찰 보고서 미리보기(이너핑크 결과 페이지) 토큰을 서명하는 RSA 개인 키.
     # 이너핑크는 짝이 되는 공개 키로 확인한다. 기본값을 두지 않는다. 값이 빠지거나 RSA 개인 키가
     # 아니면 앱이 시작할 때 실패한다.
@@ -152,6 +156,13 @@ class Settings(BaseSettings):
             "https://"
         ):
             raise ValueError("INNERPINK_BASE_URL 은 개발·QA·운영에서 https:// 로 시작해야 한다")
+        if self.environment not in ("local", "test") and not (
+            self.innerpink_result_page_base_url or ""
+        ).startswith("https://"):
+            raise ValueError(
+                "INNERPINK_RESULT_PAGE_BASE_URL 은 개발·QA·운영에서 필수고 "
+                "https:// 로 시작해야 한다"
+            )
         return self
 
     @property

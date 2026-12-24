@@ -39,12 +39,15 @@ from app.db.config import DEFAULT_CONNECTION
 from app.db.models import CheckupResult, CheckupResultDispatch
 from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.enums.checkup_results import ReservationType, SendState, SummaryKind
+from app.health_ages.service import HealthAgeService
 from app.lib.timezones import KST
 
 # 감사 기록에 남기는 등록 방법
 _SOURCE_SINGLE = "SINGLE"
 _SOURCE_BULK = "BULK"
 _SOURCE_EDIT = "EDIT"
+# 바뀌면 건강나이를 다시 받는 칸 (감사 기록에 남기는 칸 이름)
+_HEALTH_AGE_FIELDS = frozenset({"target_gender", "target_birthday", "checkup_date", "details"})
 
 
 class CheckupResultService:
@@ -55,12 +58,14 @@ class CheckupResultService:
         center_service: CheckupCenterService,
         value_service: CheckupResultValueService,
         ai_summary_service: AiSummaryService,
+        health_age_service: HealthAgeService,
     ) -> None:
         self.repository = repository
         self.audit_service = audit_service
         self.center_service = center_service
         self.value_service = value_service
         self.ai_summary_service = ai_summary_service
+        self.health_age_service = health_age_service
 
     async def create_checkup_result(
         self, request: CheckupResultCreateRequest, account: CurrentAccount, client: ClientInfo
@@ -112,7 +117,7 @@ class CheckupResultService:
 
         검사는 개별 등록과 같고, 같은 결과가 있을 때만 다르다.
         결과 값을 모두 바꾼다. 발송 상태와 관계없이 덮어쓰고, 발송 상태와 발송일은 그대로 둔다.
-        검사값이 바뀌면 예약 후 결과 변경, 정정 발송 필요를 켠다.
+        검사값이 바뀌면 예약 후 결과 변경, 정정 발송 필요를 켜고 저장된 건강나이를 지운다.
         병원 소견은 지금과 다를 때만 한 줄 더하고, 비어 있으면 그대로 둔다.
         """
         prepared = await self._prepare(data, account)
@@ -150,6 +155,7 @@ class CheckupResultService:
         결과 값은 모두 바꾼다.
         발송 상태와 관계없이 고치고, 발송 상태와 발송일은 그대로 둔다.
         검사값이 바뀌면 예약 후 결과 변경, 정정 발송 필요를 켠다.
+        검사값·성별·생년월일·검진일이 바뀌면 저장된 건강나이를 지운다.
         저장한 뒤 AI 서버에 큐 재등록을 보낸다 (못 보내도 수정은 성공).
         병원 소견이 지금과 다르면 한 줄 더한다(지우면 빈 글).
         검사는 등록과 같고, 그 앞에 아래를 본다.
@@ -199,6 +205,8 @@ class CheckupResultService:
                 )
                 if is_value_changed:
                     await self._mark_value_changed(dispatch)
+                if _HEALTH_AGE_FIELDS & set(changed_fields):
+                    await self.health_age_service.clear_health_ages(checkup_result_id)
                 if prepared.hospital_summary != hospital_summary:
                     # 지우면 빈 글 한 줄을 쌓는다
                     await self._create_hospital_summary(
@@ -229,6 +237,10 @@ class CheckupResultService:
             AiSummaryRequestData(checkup_result_id=checkup_result_id, is_update=True)
         )
         return CheckupResultCreateResponse(id=checkup_result_id)
+
+    async def fill_health_ages(self, checkup_result_id: int) -> None:
+        """등록·수정한 결과의 건강나이를 받는다. 응답한 뒤 백그라운드에서 부른다."""
+        await self.health_age_service.fill_all_health_ages([checkup_result_id])
 
     async def _is_value_changed(self, checkup_result_id: int, prepared: _PreparedResult) -> bool:
         """저장된 결과 값과 하나라도 다른지. 항목이 늘거나 준 것도 바뀐 것이다.
@@ -328,6 +340,7 @@ class CheckupResultService:
         )
         if is_value_changed:
             await self._mark_value_changed(dispatch)
+            await self.health_age_service.clear_health_ages(checkup_result_id)
         if (
             prepared.hospital_summary
             and prepared.hospital_summary

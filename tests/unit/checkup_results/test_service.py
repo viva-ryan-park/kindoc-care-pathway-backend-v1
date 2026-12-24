@@ -46,6 +46,7 @@ from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.enums.checkup_items import SmallCheckupValueType
 from app.enums.checkup_results import CheckupType, SendState, SummaryKind
+from app.health_ages.service import HealthAgeService
 from app.lib.timezones import KST
 
 _ADMIN = CurrentAccount(
@@ -124,7 +125,12 @@ def service(
     # 결과 값 검사는 실제 서비스로 돌려 저장할 값까지 본다. 조회만 mock 이다.
     value_service = CheckupResultValueService(value_repository)
     return CheckupResultService(
-        repository, audit_service, center_service, value_service, ai_summary_service
+        repository,
+        audit_service,
+        center_service,
+        value_service,
+        ai_summary_service,
+        AsyncMock(spec=HealthAgeService),
     )
 
 

@@ -19,6 +19,7 @@ from app.db.models import (
     CheckupResultDetail,
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
+    CheckupResultHealthAge,
     CheckupResultSummary,
 )
 from app.enums.accounts import AccountRole
@@ -34,8 +35,13 @@ from app.enums.checkup_results import (
 )
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
-from tests.factories.checkup_items import create_small_checkup
-from tests.integration.conftest import FakeInnerpink, miss_duplicate_lookup_once
+from tests.factories.checkup_items import create_small_checkup, create_small_checkup_criteria
+from tests.integration.conftest import (
+    FakeHealthAge,
+    FakeInnerpink,
+    health_age,
+    miss_duplicate_lookup_once,
+)
 from tests.logins import post_login
 
 _TEMPLATE_URL = "/api/v1/checkup-results/bulk-template"
@@ -561,3 +567,28 @@ async def test_upload_bulk_no_token_returns_401(client: AsyncClient) -> None:
     response = await client.post(_UPLOAD_URL, files={"file": ("결과.xlsx", _xlsx(), _XLSX)})
 
     assert response.status_code == 401
+
+
+async def test_upload_bulk_fills_health_ages_and_refills_only_changed_result(
+    client: AsyncClient, health_age_server: FakeHealthAge
+) -> None:
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await create_small_checkup_criteria(
+        small_checkup=await create_small_checkup(
+            code="CH131", unit="mg/dL", value_type=SmallCheckupValueType.DECIMAL
+        )
+    )
+    health_age_server.organs = {"hepato": health_age(50.0)}
+    await _upload(client, headers, _xlsx(_row("H00007", "35"), _row("H00007", "36", name="김철수")))
+    first_ages = [row.health_age for row in await CheckupResultHealthAge.all()]
+
+    # 홍길동만 값이 바뀐다
+    health_age_server.organs = {"hepato": health_age(60.0)}
+    await _upload(client, headers, _xlsx(_row("H00007", "99"), _row("H00007", "36", name="김철수")))
+
+    assert first_ages == [50.0, 50.0]
+    saved = await CheckupResultHealthAge.all().values_list(
+        "checkup_result__target_name", "health_age"
+    )
+    assert sorted(saved) == [("김철수", 50.0), ("홍길동", 60.0)]
