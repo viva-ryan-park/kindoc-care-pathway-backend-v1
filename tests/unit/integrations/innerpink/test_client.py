@@ -111,6 +111,7 @@ async def test_enqueue_puts_body_with_authorization_header() -> None:
     assert body["birthday"] == "1980-01-02"
     assert body["checkup_date"] == "2026-12-01"
     assert body["user_key"] is None
+    assert body["criteria_included"] is True
     assert body["checkup_details"][0]["small_checkup_code"] == "CH131"
 
 

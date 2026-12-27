@@ -102,6 +102,7 @@ async def test_queue_request_has_evaluation_ranges_of_saved_criteria(
         ("abnormal", 126.0, None, 127.0, None, []),
     ]
     for index in range(2):
+        assert innerpink.body(index)["criteria_included"] is True
         details = innerpink.body(index)["checkup_details"]
         assert {
             detail["small_checkup_code"]: detail["is_evaluation_use"] for detail in details

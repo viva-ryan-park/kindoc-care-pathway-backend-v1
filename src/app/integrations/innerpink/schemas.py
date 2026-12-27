@@ -54,6 +54,10 @@ class QueueRequest(BaseModel):
 
     examinee_id: str = Field(description="검진 결과 키 (result_key)")
     transaction_id: str = Field(description="요청 번호")
+    criteria_included: Literal[True] = Field(
+        default=True,
+        description="결과 값에 유소견 판정 기준이 들어 있다는 표시. AI 서버는 없으면 거절한다",
+    )
     user_key: str | None = Field(default=None, description="회원 키")
     name: str = Field(description="수검자 이름")
     birthday: date | None = Field(description="수검자 생년월일")
