@@ -1,4 +1,5 @@
 from datetime import UTC, date, datetime
+from typing import Any
 
 from fastapi_pagination import Page
 from tortoise.expressions import Case, Q, RawSQL, Subquery, When
@@ -24,6 +25,15 @@ from app.evaluations.schemas import EvaluationListFilter
 
 # 목록 정렬 순서.
 _STATE_ORDER = tuple(EvaluationState)
+
+# 같은 검사항목에 뒤에 만든 예약 줄이 있는가
+_SUPERSEDED_SQL = (
+    "EXISTS (SELECT 1 FROM `checkup_result_evaluation_send_schedules` AS `later`"
+    " WHERE `later`.`dispatch_id` = `checkup_result_evaluation_send_schedules`.`dispatch_id`"
+    " AND `later`.`small_checkup_id`"
+    " = `checkup_result_evaluation_send_schedules`.`small_checkup_id`"
+    " AND `later`.`id` > `checkup_result_evaluation_send_schedules`.`id`)"
+)
 
 
 class EvaluationRepository:
@@ -183,10 +193,11 @@ class EvaluationRepository:
         )
 
     async def create_send_schedule(
-        self, dispatch_id: int, small_checkup_id: int, send_date: date, account_id: int
+        self, dispatch_id: int, small_checkup_id: int, send_date: date, account_id: int | None
     ) -> CheckupResultEvaluationSendSchedule:
         """새 예약 줄을 만든다. 예약 중인 줄이 있으면 먼저 취소하고 부른다.
 
+        계정이 없으면 시스템이 만든 줄이다.
         한 줄이 예약 한 번이고 쌓인 줄이 곧 발송 이력이라, 날짜를 바꿔도 줄을 고치지 않는다.
         """
         return await CheckupResultEvaluationSendSchedule.create(
@@ -281,12 +292,62 @@ class EvaluationRepository:
         아직 집지 않은 예약과 다시 시도할 실패만 취소한다. 조건을 UPDATE 에 함께 걸어,
         그사이 집은 예약은 건드리지 않는다 (False).
         """
-        updated = await CheckupResultEvaluationSendSchedule.filter(
-            Q(status=EvaluationSendStatus.RESERVED, claimed_at__isnull=True)
-            | Q(status=EvaluationSendStatus.FAIL_RETRY),
-            id=schedule_id,
-        ).update(status=EvaluationSendStatus.CANCEL, updated_at=datetime.now(UTC))
+        updated = await _unsent_schedules(id=schedule_id).update(
+            status=EvaluationSendStatus.CANCEL, updated_at=datetime.now(UTC)
+        )
         return updated > 0
+
+    async def expire_send_schedule(self, schedule_id: int) -> bool:
+        """기한 안에 넣지 못한 줄을 발송실패로 끝낸다. 그사이 집었거나 끝난 줄이면 False."""
+        updated = await _unsent_schedules(id=schedule_id).update(
+            status=EvaluationSendStatus.FAIL, updated_at=datetime.now(UTC)
+        )
+        return updated > 0
+
+    async def restore_send_schedule(self, schedule_id: int, registered_at: datetime) -> bool:
+        """넣지 못한 줄이 메시지허브에 들어가 있으면 넣은 예약으로 되돌린다. 결과는 따로 읽는다."""
+        updated = await _unsent_schedules(id=schedule_id).update(
+            status=EvaluationSendStatus.RESERVED,
+            claimed_at=registered_at,
+            msghub_registered_at=registered_at,
+            updated_at=datetime.now(UTC),
+        )
+        return updated > 0
+
+    async def find_retryable_send_schedules(
+        self, oldest: date, failed_before: datetime
+    ) -> list[CheckupResultEvaluationSendSchedule]:
+        """발송일이 oldest 부터이고 이 시각 전에 넣지 못한 줄. 항목의 지금 상태인 줄만 본다."""
+        return (
+            await _latest_only(CheckupResultEvaluationSendSchedule.all())
+            .filter(
+                status=EvaluationSendStatus.FAIL_RETRY,
+                send_date__gte=oldest,
+                updated_at__lt=failed_before,
+            )
+            .select_related("dispatch")
+            .order_by("id")
+        )
+
+    async def find_expired_send_schedules(
+        self, oldest: date
+    ) -> list[CheckupResultEvaluationSendSchedule]:
+        """발송일이 oldest 보다 앞인데 넣지 못한 줄. 항목의 지금 상태인 줄만 본다."""
+        return (
+            await _latest_only(_unsent_schedules(send_date__lt=oldest))
+            .select_related("dispatch")
+            .order_by("id")
+        )
+
+    async def find_registered_send_schedules(self) -> list[CheckupResultEvaluationSendSchedule]:
+        """메시지허브에 넣고 결과를 기다리는 예약 줄."""
+        return (
+            await CheckupResultEvaluationSendSchedule.filter(
+                status=EvaluationSendStatus.RESERVED, msghub_registered_at__isnull=False
+            )
+            .select_related("dispatch")
+            .order_by("id")
+        )
 
     async def mark_evaluation_edited(self, dispatch_id: int) -> None:
         """발송일을 바꾼 시각을 유소견 수정 시각에 남긴다. 작성자는 바꾸지 않는다."""
@@ -313,6 +374,22 @@ class EvaluationRepository:
         return await CheckupResultEvaluationSendSchedule.filter(
             dispatch_id__in=dispatch_ids
         ).order_by("id")
+
+
+def _unsent_schedules(**conditions: Any) -> QuerySet[CheckupResultEvaluationSendSchedule]:
+    """메시지허브에 넣지 않은 줄. 아직 집지 않은 예약과 다시 시도할 실패다."""
+    return CheckupResultEvaluationSendSchedule.filter(
+        Q(status=EvaluationSendStatus.RESERVED, claimed_at__isnull=True)
+        | Q(status=EvaluationSendStatus.FAIL_RETRY),
+        **conditions,
+    )
+
+
+def _latest_only(
+    queryset: QuerySet[CheckupResultEvaluationSendSchedule],
+) -> QuerySet[CheckupResultEvaluationSendSchedule]:
+    """검사항목마다 가장 나중 줄만 남긴다. 뒤에 새 예약이 생긴 줄은 이력이라 뺀다."""
+    return queryset.annotate(is_superseded=RawSQL(_SUPERSEDED_SQL)).filter(is_superseded=0)
 
 
 def _filtered_dispatches(list_filter: EvaluationListFilter) -> QuerySet[CheckupResultDispatch]:

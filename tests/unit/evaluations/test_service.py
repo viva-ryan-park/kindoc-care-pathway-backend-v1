@@ -45,7 +45,8 @@ from app.evaluations.service import (
     EvaluationService,
     _log_months,
     derive_evaluation_state,
-    is_send_attempt_time,
+    find_send_attempt,
+    oldest_send_date,
     summarize_send_schedules,
     write_evaluation_csv,
 )
@@ -298,12 +299,28 @@ def test_derive_evaluation_state_otherwise_is_sending(
         (17, 0, False),
     ],
 )
-def test_is_send_attempt_time_opens_three_times_a_day(
-    hour: int, minute: int, expected: bool
-) -> None:
+def test_find_send_attempt_opens_three_times_a_day(hour: int, minute: int, expected: bool) -> None:
     now = datetime(2026, 12, 24, hour, minute, tzinfo=KST).astimezone(UTC)
 
-    assert is_send_attempt_time(now, time(14, 0)) is expected
+    attempt = find_send_attempt(now, time(14, 0))
+
+    assert attempt == (datetime(2026, 12, 24, hour, tzinfo=KST) if expected else None)
+
+
+@pytest.mark.parametrize(
+    ("hour", "minute", "expected"),
+    [
+        (0, 0, date(2026, 12, 22)),
+        # 3일째 16시에 넣는 바퀴까지는 기한 안이다
+        (16, 9, date(2026, 12, 22)),
+        (16, 10, date(2026, 12, 23)),
+        (23, 59, date(2026, 12, 23)),
+    ],
+)
+def test_oldest_send_date_closes_after_last_attempt(hour: int, minute: int, expected: date) -> None:
+    now = datetime(2026, 12, 24, hour, minute, tzinfo=KST).astimezone(UTC)
+
+    assert oldest_send_date(now, time(14, 0)) == expected
 
 
 async def test_set_send_schedule_in_prod_rejects_today(

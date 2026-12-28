@@ -1,6 +1,6 @@
 """EvaluationRepository 통합 테스트 — 실제 MySQL 에서 쿼리를 본다."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -238,6 +238,30 @@ async def test_get_latest_send_schedule_reads_last_row_of_item() -> None:
     assert found.id == last.id
     unset = await create_small_checkup()
     assert await _repository.get_latest_send_schedule(dispatch.id, unset.id) is None
+
+
+async def test_find_unsent_send_schedules_skips_superseded_rows() -> None:
+    dispatch = await create_checkup_result_dispatch()
+    small_checkup = await create_small_checkup()
+    # 앞 줄은 새 예약이 생겨 이력이고, 뒤 줄이 항목의 지금 상태다
+    await create_checkup_result_evaluation_send_schedule(
+        dispatch=dispatch, small_checkup=small_checkup, status=EvaluationSendStatus.FAIL_RETRY
+    )
+    latest = await create_checkup_result_evaluation_send_schedule(
+        dispatch=dispatch, small_checkup=small_checkup, status=EvaluationSendStatus.FAIL_RETRY
+    )
+    # 같은 결과의 다른 항목은 따로 본다
+    other = await create_checkup_result_evaluation_send_schedule(
+        dispatch=dispatch, status=EvaluationSendStatus.FAIL_RETRY
+    )
+
+    retryable = await _repository.find_retryable_send_schedules(
+        latest.send_date, datetime.now(UTC) + timedelta(minutes=1)
+    )
+    expired = await _repository.find_expired_send_schedules(latest.send_date + timedelta(days=1))
+
+    assert [row.id for row in retryable] == [latest.id, other.id]
+    assert [row.id for row in expired] == [latest.id, other.id]
 
 
 async def test_find_send_schedules_with_registrant_reads_relations() -> None:

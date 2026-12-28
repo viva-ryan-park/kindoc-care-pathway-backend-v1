@@ -1,7 +1,7 @@
 import csv
 import io
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 
 from loguru import logger
@@ -756,12 +756,30 @@ class EvaluationSendService:
         self.adoc_web_url = adoc_web_url
         self.send_time = send_time
 
+    async def run_cycle(self, now: datetime) -> None:
+        """발송 작업 한 바퀴. 한 단계가 실패해도 다음 단계를 이어서 한다.
+
+        넣지 못한 예약을 가려낸 뒤에 다시 시도할 예약을 만들고, 만든 예약을 같은 바퀴에 넣는다.
+        """
+        steps: tuple[Callable[[datetime], Awaitable[None]], ...] = (
+            self.confirm_claimed_schedules,
+            self.read_send_results,
+            self.expire_schedules,
+            self.retry_failed_schedules,
+            self.register_due_schedules,
+        )
+        for step in steps:
+            try:
+                await step(now)
+            except Exception:
+                logger.opt(exception=True).error("evaluation_send_step_failed", step=step.__name__)
+
     async def register_due_schedules(self, now: datetime) -> None:
         """넣는 시각이면 발송일이 된 예약을 하나씩 메시지허브에 넣는다.
 
         발송일을 포함해 3일 동안, 하루 세 번 넣는다. 한 건의 실패가 다른 건을 막지 않는다.
         """
-        if not self.msghub_client.enabled or not is_send_attempt_time(now, self.send_time):
+        if not self.msghub_client.enabled or find_send_attempt(now, self.send_time) is None:
             return
         today = now.astimezone(KST).date()
         schedules = await self.repository.find_due_send_schedules(
@@ -828,12 +846,9 @@ class EvaluationSendService:
             return
         # 조회와 저장이 시간대를 바꾸지 않아 UTC 로 맞춘다
         now = now.astimezone(UTC)
-        schedules = {
-            alimtalk_client_key(self.environment, schedule.id): schedule
-            for schedule in await self.repository.find_unconfirmed_send_schedules(
-                now - _UNCONFIRMED_AFTER
-            )
-        }
+        schedules = self._by_client_key(
+            await self.repository.find_unconfirmed_send_schedules(now - _UNCONFIRMED_AFTER)
+        )
         if not schedules:
             return
         try:
@@ -855,6 +870,129 @@ class EvaluationSendService:
                 logger.opt(exception=True).error(
                     "evaluation_send_confirm_failed", client_keys=[client_key]
                 )
+
+    async def read_send_results(self, _now: datetime) -> None:
+        """메시지허브에 넣은 예약의 결과를 읽어 발송성공·발송실패로 끝낸다.
+
+        결과 코드 10000 은 성공, 그 밖은 실패다. 실패는 다시 시도하지 않는다. 결과가 아직
+        없으면 발송예약으로 둔다. 메시지허브를 읽지 못하면 다음 바퀴에 다시 읽는다.
+        """
+        if not self.msghub_client.enabled:
+            return
+        schedules = self._by_client_key(await self.repository.find_registered_send_schedules())
+        if not schedules:
+            return
+        try:
+            results = await self.msghub_client.find_results(
+                list(schedules), _log_months(schedule.send_date for schedule in schedules.values())
+            )
+        except MsgHubRequestError:
+            logger.warning("evaluation_send_result_read_failed", client_keys=list(schedules))
+            return
+        for client_key, done_code in results.items():
+            is_success = done_code == SUCCESS_CODE
+            try:
+                await self._finish_schedule(
+                    schedules[client_key],
+                    EvaluationSendStatus.SUCCESS if is_success else EvaluationSendStatus.FAIL,
+                )
+            except Exception:
+                logger.opt(exception=True).error(
+                    "evaluation_send_result_failed", client_keys=[client_key]
+                )
+
+    async def retry_failed_schedules(self, now: datetime) -> None:
+        """넣는 시각이면 발송실패(재시도)마다 새 예약을 만든다. 실패한 줄은 이력으로 남는다.
+
+        같은 시각에 실패한 줄은 다음 시각에 다시 시도한다. 담당자가 그사이 발송일을 다시
+        지정했거나 취소했으면 만들지 않는다.
+        """
+        attempt = find_send_attempt(now, self.send_time)
+        if not self.msghub_client.enabled or attempt is None:
+            return
+        # 조회가 시간대를 바꾸지 않아 UTC 로 맞춘다
+        schedules = await self.repository.find_retryable_send_schedules(
+            oldest_send_date(now, self.send_time), attempt.astimezone(UTC)
+        )
+        await self._settle_unsent(schedules, self._replace_schedule)
+
+    async def expire_schedules(self, now: datetime) -> None:
+        """발송일을 포함해 3일째 마지막 시각까지 넣지 못한 줄을 발송실패로 끝낸다."""
+        if not self.msghub_client.enabled:
+            return
+        schedules = await self.repository.find_expired_send_schedules(
+            oldest_send_date(now, self.send_time)
+        )
+        await self._settle_unsent(schedules, self._expire_schedule)
+
+    async def _settle_unsent(
+        self,
+        schedules: list[CheckupResultEvaluationSendSchedule],
+        settle: Callable[[CheckupResultEvaluationSendSchedule], Awaitable[None]],
+    ) -> None:
+        """넣지 못한 줄을 하나씩 정리한다. 진행 상태를 잠그고 아직 항목의 지금 상태인 줄만 한다.
+
+        넣지 못한 줄로 보였어도 뒤늦게 들어갔을 수 있어 메시지허브를 먼저 본다. 들어가 있으면
+        넣은 예약으로 되돌려 두 번 보내지 않는다. 읽지 못하면 이번에는 하지 않는다.
+        """
+        by_key = self._by_client_key(schedules)
+        if not by_key:
+            return
+        try:
+            registered = await self.msghub_client.find_registered_client_keys(
+                list(by_key), _log_months(schedule.send_date for schedule in schedules)
+            )
+        except MsgHubRequestError:
+            logger.warning("evaluation_send_settle_read_failed", client_keys=list(by_key))
+            return
+        for client_key, schedule in by_key.items():
+            try:
+                async with in_transaction(DEFAULT_CONNECTION):
+                    await self.repository.find_dispatch_for_update(
+                        schedule.dispatch.checkup_result_id
+                    )
+                    latest = await self.repository.get_latest_send_schedule(
+                        schedule.dispatch_id, schedule.small_checkup_id
+                    )
+                    if latest is None or (latest.id, latest.status) != (
+                        schedule.id,
+                        schedule.status,
+                    ):
+                        continue
+                    if client_key in registered:
+                        await self.repository.restore_send_schedule(
+                            schedule.id, schedule.claimed_at or datetime.now(UTC)
+                        )
+                        logger.info("evaluation_send_restored", schedule_id=schedule.id)
+                    else:
+                        await settle(schedule)
+            except Exception:
+                logger.opt(exception=True).error(
+                    "evaluation_send_settle_failed", schedule_id=schedule.id
+                )
+
+    async def _replace_schedule(self, schedule: CheckupResultEvaluationSendSchedule) -> None:
+        """같은 발송일로 새 예약을 만든다. 등록한 계정은 시스템이다."""
+        replacement = await self.repository.create_send_schedule(
+            schedule.dispatch_id, schedule.small_checkup_id, schedule.send_date, None
+        )
+        logger.info(
+            "evaluation_send_retried",
+            schedule_id=replacement.id,
+            previous_schedule_id=schedule.id,
+        )
+
+    async def _expire_schedule(self, schedule: CheckupResultEvaluationSendSchedule) -> None:
+        # 성공이 아닌 상태끼리 바뀌어 유소견 상태는 그대로다
+        if await self.repository.expire_send_schedule(schedule.id):
+            logger.error("evaluation_send_expired", schedule_id=schedule.id)
+
+    def _by_client_key(
+        self, schedules: list[CheckupResultEvaluationSendSchedule]
+    ) -> dict[str, CheckupResultEvaluationSendSchedule]:
+        return {
+            alimtalk_client_key(self.environment, schedule.id): schedule for schedule in schedules
+        }
 
     async def _finish_schedule(
         self, schedule: CheckupResultEvaluationSendSchedule, status: EvaluationSendStatus
@@ -883,17 +1021,33 @@ async def _change_derived_state(
     return True
 
 
-def is_send_attempt_time(now: datetime, send_time: time) -> bool:
-    """지금 도는 바퀴가 메시지허브에 넣는 바퀴인가.
+def find_send_attempt(now: datetime, send_time: time) -> datetime | None:
+    """지금 도는 바퀴가 메시지허브에 넣는 바퀴면 그 넣는 시각, 아니면 None.
 
     넣는 시각(발송 시각부터 한 시간 간격 세 번)마다 도는 간격만큼 열어, 10분마다 돌면 시각마다
     한 바퀴만 넣는다.
     """
+    for attempt in _send_attempts(now, send_time):
+        if timedelta() <= now - attempt < SEND_CYCLE_INTERVAL:
+            return attempt
+    return None
+
+
+def oldest_send_date(now: datetime, send_time: time) -> date:
+    """아직 넣을 수 있는 가장 이른 발송일. 이보다 앞이면 기한이 지났다.
+
+    발송일을 포함해 3일 동안 넣는다. 오늘의 마지막 넣는 시각이 지나면 하루 당겨진다.
+    """
+    today = now.astimezone(KST).date()
+    last_attempt = _send_attempts(now, send_time)[-1]
+    is_today_over = now >= last_attempt + SEND_CYCLE_INTERVAL
+    return today - timedelta(days=SEND_RETRY_DAYS - (2 if is_today_over else 1))
+
+
+def _send_attempts(now: datetime, send_time: time) -> list[datetime]:
+    """오늘(KST) 메시지허브에 넣는 시각들."""
     first = datetime.combine(now.astimezone(KST).date(), send_time, tzinfo=KST)
-    return any(
-        timedelta() <= now - (first + _SEND_ATTEMPT_INTERVAL * attempt) < SEND_CYCLE_INTERVAL
-        for attempt in range(_DAILY_SEND_ATTEMPTS)
-    )
+    return [first + _SEND_ATTEMPT_INTERVAL * index for index in range(_DAILY_SEND_ATTEMPTS)]
 
 
 def alimtalk_client_key(environment: str, schedule_id: int) -> str:
