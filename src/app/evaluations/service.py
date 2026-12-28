@@ -358,10 +358,7 @@ class EvaluationService:
                 )
             await self.repository.confirm_evaluation(dispatch.id, account.id)
             schedules = await self.repository.find_send_schedules([dispatch.id])
-            evaluation_state = derive_evaluation_state(
-                latest_send_schedules(schedules),
-                {evaluation.small_checkup_id for evaluation in evaluations},
-            )
+            evaluation_state = derive_evaluation_state(latest_send_schedules(schedules))
             if evaluation_state != EvaluationState.AI_CONFIRM:
                 await self.repository.change_evaluation_state(
                     dispatch.id, evaluation_state, account.id
@@ -572,12 +569,8 @@ class EvaluationService:
         self, dispatch: CheckupResultDispatch, account_id: int | None
     ) -> bool:
         """예약 줄로 유소견 상태를 다시 정한다. 바뀌면 이력을 남기고 True. 변경자 None 은 시스템."""
-        evaluations = await self.repository.find_judged_evaluations([dispatch.id])
         schedules = await self.repository.find_send_schedules([dispatch.id])
-        evaluation_state = derive_evaluation_state(
-            latest_send_schedules(schedules),
-            {evaluation.small_checkup_id for evaluation in evaluations},
-        )
+        evaluation_state = derive_evaluation_state(latest_send_schedules(schedules))
         if evaluation_state == dispatch.evaluation_state:
             return False
         await self.repository.change_evaluation_state(dispatch.id, evaluation_state, account_id)
@@ -725,21 +718,18 @@ class EvaluationService:
 
 
 def derive_evaluation_state(
-    latest: dict[int, CheckupResultEvaluationSendSchedule], judged_small_checkup_ids: set[int]
+    latest: dict[int, CheckupResultEvaluationSendSchedule],
 ) -> EvaluationState:
     """발송 예약으로 정하는 확정 이후의 유소견 상태.
 
     - 예약한 적이 없으면 검토 확정
-    - 판정한 항목 모두의 가장 나중 예약 줄이 성공이면 모두 발송
-    - 그 밖(미지정 항목이 하나라도 있음, 예약·실패·취소)은 발송 중
+    - 발송일을 지정한 적 있는 항목 모두의 가장 나중 예약 줄이 성공이면 모두 발송.
+      등급은 보지 않고, 지정한 적 없는 항목은 세지 않는다
+    - 그 밖(예약·실패·취소가 하나라도 있음)은 발송 중
     """
     if not latest:
         return EvaluationState.AI_CONFIRM
-    if all(
-        small_checkup_id in latest
-        and latest[small_checkup_id].status == EvaluationSendStatus.SUCCESS
-        for small_checkup_id in judged_small_checkup_ids
-    ):
+    if all(schedule.status == EvaluationSendStatus.SUCCESS for schedule in latest.values()):
         return EvaluationState.ALL_SENT
     return EvaluationState.SENDING
 

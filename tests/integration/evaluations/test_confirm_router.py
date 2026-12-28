@@ -133,8 +133,8 @@ async def test_confirm_evaluation_again_logs_every_confirm(client: AsyncClient) 
 @pytest.mark.parametrize(
     ("statuses", "expected"),
     [
-        # 한 항목이라도 미지정이면 발송 중이다
-        ((EvaluationSendStatus.SUCCESS, None), "SENDING"),
+        # 발송일을 지정한 적 없는 항목은 세지 않는다
+        ((EvaluationSendStatus.SUCCESS, None), "ALL_SENT"),
         ((EvaluationSendStatus.SUCCESS, EvaluationSendStatus.CANCEL), "SENDING"),
         ((EvaluationSendStatus.SUCCESS, EvaluationSendStatus.SUCCESS), "ALL_SENT"),
     ],

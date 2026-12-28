@@ -254,20 +254,18 @@ def _latest(
 
 
 def test_derive_evaluation_state_without_schedules_is_confirm() -> None:
-    assert derive_evaluation_state({}, {1, 2}) == EvaluationState.AI_CONFIRM
+    assert derive_evaluation_state({}) == EvaluationState.AI_CONFIRM
 
 
-def test_derive_evaluation_state_all_judged_success_is_all_sent() -> None:
+def test_derive_evaluation_state_all_scheduled_success_is_all_sent() -> None:
     latest = _latest((1, EvaluationSendStatus.SUCCESS), (2, EvaluationSendStatus.SUCCESS))
 
-    assert derive_evaluation_state(latest, {1, 2}) == EvaluationState.ALL_SENT
+    assert derive_evaluation_state(latest) == EvaluationState.ALL_SENT
 
 
 @pytest.mark.parametrize(
     "latest",
     [
-        # 미지정 항목이 하나라도 있으면 발송 중
-        _latest((1, EvaluationSendStatus.SUCCESS)),
         _latest((1, EvaluationSendStatus.SUCCESS), (2, EvaluationSendStatus.FAIL)),
         _latest((1, EvaluationSendStatus.CANCEL), (2, EvaluationSendStatus.CANCEL)),
         _latest((1, EvaluationSendStatus.RESERVED), (2, EvaluationSendStatus.SUCCESS)),
@@ -276,7 +274,7 @@ def test_derive_evaluation_state_all_judged_success_is_all_sent() -> None:
 def test_derive_evaluation_state_otherwise_is_sending(
     latest: dict[int, CheckupResultEvaluationSendSchedule],
 ) -> None:
-    assert derive_evaluation_state(latest, {1, 2}) == EvaluationState.SENDING
+    assert derive_evaluation_state(latest) == EvaluationState.SENDING
 
 
 async def test_set_send_schedule_in_prod_rejects_today(
