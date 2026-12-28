@@ -35,7 +35,7 @@ async def get_examinee_report_entrance(
 ) -> ApiResponse[ExamineeReportEntranceResponse]:
     """본인인증하기 전에 부른다. 로그인도 본인인증도 필요 없다.
 
-    - 404 EXAMINEE_REPORT_NOT_FOUND: 없는 링크, 발송성공한 적 없음, 등록하고 2년이 지남
+    - 404 EXAMINEE_REPORT_NOT_FOUND: 없는 링크, 등록하고 2년이 지남
     """
     return ok(await service.get_entrance(report_key))
 
@@ -58,7 +58,7 @@ async def verify_examinee_identity(
     같으면 30분 동안 이 보고서만 볼 수 있는 토큰을 Set-Cookie 로 준다. 연장되지 않는다.
 
     - 403 EXAMINEE_IDENTITY_MISMATCH: 수검자와 다르다. 어떤 값이 다른지는 알려 주지 않는다
-    - 404 EXAMINEE_REPORT_NOT_FOUND: 없는 링크, 발송성공한 적 없음, 등록하고 2년이 지남
+    - 404 EXAMINEE_REPORT_NOT_FOUND: 없는 링크, 등록하고 2년이 지남
     - 502 IDENTITY_VERIFICATION_FAILED: 포트원에서 결과를 받지 못했다. 다시 인증한다
     """
     session = await service.verify_identity(report_key, request.verification_id)
@@ -86,13 +86,14 @@ async def get_examinee_report(
     service: Annotated[ExamineeReportService, Depends(get_examinee_report_service)],
     token: Annotated[str | None, Cookie(alias=EXAMINEE_COOKIE_NAME)] = None,
 ) -> ApiResponse[ExamineeReportResponse]:
-    """본인인증을 마친 수검자에게 가장 최근에 발송성공한 보고서를 준다.
+    """본인인증을 마친 수검자에게 지금 검진 결과로 만든 보고서를 준다.
 
-    발송한 뒤 검사값을 고쳤어도 정정 발송이 성공하기 전에는 보냈던 내용이다.
+    발송 상태는 보지 않는다. 검진 결과를 고치면 다음에 열 때 고친 값이 보인다.
+    비어 있는 건강나이는 이때 다시 받는다. 받지 못한 부위는 빠지고 보고서는 열린다.
     열 때마다 수검자 열람 기록(VIEW)을 남긴다. 본인인증 시간은 연장되지 않는다.
 
     - 401 IDENTITY_VERIFICATION_REQUIRED: 본인인증 안 함, 30분이 지남, 다른 보고서에서 본인인증함
-    - 404 EXAMINEE_REPORT_NOT_FOUND: 없는 링크, 발송성공한 적 없음, 등록하고 2년이 지남
+    - 404 EXAMINEE_REPORT_NOT_FOUND: 없는 링크, 등록하고 2년이 지남
     """
     # 여럿이 쓰는 기기에 건강정보가 남지 않게 브라우저가 저장하지 못하게 한다
     response.headers["Cache-Control"] = "no-store"

@@ -153,6 +153,20 @@ class FollowUpReportService:
         health_ages = await self.health_age_service.get_health_ages(checkup_result_id)
         return await self._build_report(dispatch, health_ages)
 
+    async def build_examinee_report(self, checkup_result_id: int) -> FollowUpReportResponse:
+        """본인인증한 수검자에게 보일 보고서 한 벌. 지금 저장된 값으로 만든다.
+
+        계정 권한을 보지 않고 열람 기록도 남기지 않는다. 부르는 쪽이 본인인증을 확인하고
+        수검자 열람 기록을 남긴다. 비어 있는 건강나이는 이때 AI 서버에서 다시 받는다.
+
+        - 없는 결과: CheckupResultNotFoundError (404)
+        """
+        dispatch = await self.repository.find_report_dispatch(checkup_result_id)
+        if dispatch is None:
+            raise CheckupResultNotFoundError()
+        health_ages = await self.health_age_service.get_health_ages(checkup_result_id)
+        return await self._build_report(dispatch, health_ages)
+
     async def save_sent_report(self, checkup_result_id: int, sent_at: datetime) -> None:
         """지금 저장된 값으로 보고서 한 벌을 만들어 발송한 보고서로 남긴다.
 

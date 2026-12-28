@@ -15,7 +15,6 @@ from app.db.models import (
     CheckupResult,
     CheckupResultDispatch,
     ExamineeAccessLog,
-    SentFollowUpReport,
 )
 from app.examinee_reports.router import EXAMINEE_COOKIE_NAME
 from app.integrations.portone.client import PortoneClient
@@ -80,13 +79,10 @@ def local_verification(app: FastAPI) -> Iterator[None]:
 
 @pytest.fixture
 async def checkup_result() -> CheckupResult:
-    """발송성공한 결과."""
+    """발송한 적 없는 결과. 발송 상태와 관계없이 열린다."""
     center = await create_checkup_center(name_kor="강남센터")
     checkup_result = await create_checkup_result(center=center)
     await create_checkup_result_dispatch(checkup_result=checkup_result)
-    await SentFollowUpReport.create(
-        checkup_result=checkup_result, report={}, sent_at=datetime.now(UTC)
-    )
     return checkup_result
 
 
@@ -216,11 +212,6 @@ async def _unknown(_checkup_result: CheckupResult) -> str:
     return "3f2b8c1e-9a4d-4c7b-8e21-5d6f0a9b1c2d"
 
 
-async def _never_sent(checkup_result: CheckupResult) -> str:
-    await SentFollowUpReport.all().delete()
-    return checkup_result.result_key
-
-
 async def _expired(checkup_result: CheckupResult) -> str:
     await CheckupResult.filter(id=checkup_result.id).update(
         created_at=datetime.now(UTC) - timedelta(days=731)
@@ -228,7 +219,7 @@ async def _expired(checkup_result: CheckupResult) -> str:
     return checkup_result.result_key
 
 
-@pytest.mark.parametrize("given", [_unknown, _never_sent, _expired])
+@pytest.mark.parametrize("given", [_unknown, _expired])
 async def test_not_viewable_report_returns_same_404_without_portone(
     client: AsyncClient, checkup_result: CheckupResult, portone: _FakePortone, given: Any
 ) -> None:

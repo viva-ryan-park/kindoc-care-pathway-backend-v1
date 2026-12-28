@@ -18,6 +18,7 @@ from app.examinee_reports.schemas import (
     ExamineeReportResponse,
     ExamineeSession,
 )
+from app.follow_up_reports.service import FollowUpReportService
 from app.integrations.portone.client import PortoneClient
 from app.integrations.portone.exceptions import PortoneRequestError
 from app.integrations.portone.schemas import Certification
@@ -40,6 +41,7 @@ class ExamineeReportService:
     def __init__(
         self,
         repository: ExamineeReportRepository,
+        follow_up_report_service: FollowUpReportService,
         portone_client: PortoneClient,
         *,
         token_secret: str,
@@ -47,6 +49,7 @@ class ExamineeReportService:
         is_local_verification_enabled: bool,
     ) -> None:
         self.repository = repository
+        self.follow_up_report_service = follow_up_report_service
         self.portone_client = portone_client
         self.token_secret = token_secret
         self.session_seconds = session_seconds
@@ -91,7 +94,7 @@ class ExamineeReportService:
         )
 
     async def get_report(self, report_key: str, token: str | None) -> ExamineeReportResponse:
-        """본인인증한 수검자가 보는 보고서. 가장 최근에 발송성공한 내용이다.
+        """본인인증한 수검자가 보는 보고서. 지금 저장된 검진 결과로 만든다.
 
         열 때마다 수검자 열람 기록(VIEW)을 남긴다. 기록하지 못하면 보여 주지 않는다.
 
@@ -100,11 +103,11 @@ class ExamineeReportService:
         """
         expires_at = self._check_token(report_key, token)
         dispatch = await self._get_viewable_dispatch(report_key)
-        sent_report = await self.repository.get_latest_sent_report(dispatch.checkup_result_id)
-        if sent_report is None:
-            raise ExamineeReportNotFoundError()
+        follow_up_report = await self.follow_up_report_service.build_examinee_report(
+            dispatch.checkup_result_id
+        )
         report = ExamineeReportResponse.model_validate(
-            {**sent_report.report, "sent_at": sent_report.sent_at, "expires_at": expires_at}
+            {**follow_up_report.model_dump(by_alias=False), "expires_at": expires_at}
         )
         await self.repository.create_access_log(
             dispatch.checkup_result_id, ExamineeAccessAction.VIEW
@@ -124,13 +127,11 @@ class ExamineeReportService:
         return claims.expires_at
 
     async def _get_viewable_dispatch(self, report_key: str) -> CheckupResultDispatch:
+        """링크의 키가 있고 등록한 지 2년 이내인 결과. 발송 상태는 보지 않는다."""
         dispatch = await self.repository.get_dispatch(report_key)
         if dispatch is None:
             raise ExamineeReportNotFoundError()
-        checkup_result = dispatch.checkup_result
-        if (datetime.now(UTC) - checkup_result.created_at).days > _VIEWABLE_DAYS:
-            raise ExamineeReportNotFoundError()
-        if not await self.repository.exists_sent_report(checkup_result.id):
+        if (datetime.now(UTC) - dispatch.checkup_result.created_at).days > _VIEWABLE_DAYS:
             raise ExamineeReportNotFoundError()
         return dispatch
 

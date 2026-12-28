@@ -1,34 +1,27 @@
-"""수검자 보고서 조회 API 통합 테스트 — 본인인증 쿠키로 저장된 보고서를 연다."""
+"""수검자 보고서 조회 API 통합 테스트 — 본인인증 쿠키로 지금 검진 결과의 보고서를 연다."""
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from httpx import AsyncClient
 
-from app.access_logs.service import AccessLogService
-from app.checkup_centers.service import CheckupCenterService
 from app.db.models import (
     CheckupResult,
     CheckupResultDetail,
+    CheckupResultDispatch,
     CheckupResultHealthAge,
     CheckupResultSummary,
     ExamineeAccessLog,
-    SentFollowUpReport,
     SmallCheckup,
 )
-from app.enums.checkup_results import SummaryKind
+from app.enums.accounts import AccountRole
+from app.enums.checkup_results import SendState, SummaryKind
 from app.enums.health_ages import HealthAgeOrgan
 from app.examinee_reports.repository import ExamineeReportRepository
 from app.examinee_reports.router import EXAMINEE_COOKIE_NAME
-from app.follow_up_reports.repository import FollowUpReportRepository
-from app.follow_up_reports.schemas import FollowUpReportResponse
-from app.follow_up_reports.service import FollowUpReportService
-from app.health_ages.repository import HealthAgeRepository
-from app.health_ages.service import HealthAgeService
-from app.integrations.innerpink.health_ages import HealthAgeClient
 from app.lib.tokens import encode_access_token, encode_examinee_token
 from tests.conftest import TEST_JWT_SECRET
 from tests.factories.accounts import PASSWORD, create_account
@@ -37,26 +30,15 @@ from tests.factories.checkup_results import (
     create_checkup_result_detail,
     create_checkup_result_dispatch,
 )
+from tests.integration.conftest import FakeHealthAge, health_age
 from tests.logins import post_login
 
 _URL = "/api/v1/examinee-reports"
-_SENT_AT = datetime(2026, 12, 24, 1, 0, tzinfo=UTC)
 
 
 @pytest.fixture
-def follow_up_report_service() -> FollowUpReportService:
-    """발송 코드가 부를 저장 함수를 가진 service."""
-    return FollowUpReportService(
-        FollowUpReportRepository(),
-        AsyncMock(spec=CheckupCenterService),
-        AsyncMock(spec=AccessLogService),
-        HealthAgeService(HealthAgeRepository(), Mock(spec=HealthAgeClient)),
-    )
-
-
-@pytest.fixture
-async def checkup_result(follow_up_report_service: FollowUpReportService) -> CheckupResult:
-    """검사값 55, 병원 소견, 간 건강나이를 담아 발송성공한 결과."""
+async def checkup_result() -> CheckupResult:
+    """검사값 55, 병원 소견, 간 건강나이가 있고 발송한 적 없는 결과."""
     checkup_result = await create_checkup_result()
     dispatch = await create_checkup_result_dispatch(checkup_result=checkup_result)
     await create_checkup_result_detail(checkup_result=checkup_result)
@@ -67,7 +49,6 @@ async def checkup_result(follow_up_report_service: FollowUpReportService) -> Che
     await CheckupResultHealthAge.create(
         checkup_result=checkup_result, organ=HealthAgeOrgan.HEPATO, health_age=50.1, peer_rank=37
     )
-    await follow_up_report_service.save_sent_report(checkup_result.id, _SENT_AT)
     return checkup_result
 
 
@@ -90,11 +71,30 @@ def _values(data: dict[str, Any]) -> list[str]:
     return [item["value"] for group in data["resultGroups"] for item in group["items"]]
 
 
+def _health_ages(data: dict[str, Any]) -> dict[str, float]:
+    return {item["organ"]: item["healthAge"] for item in data["healthAges"]}
+
+
+async def _get_follow_up_report(
+    client: AsyncClient, checkup_result: CheckupResult
+) -> dict[str, Any]:
+    account = await create_account(
+        account_role=AccountRole.USER, center_id=checkup_result.center_id
+    )
+    login = await post_login(client, json={"email": account.email, "password": PASSWORD})
+    response = await client.get(
+        f"/api/v1/follow-up-reports/{checkup_result.id}",
+        headers={"Authorization": f"Bearer {login.json()['data']['accessToken']}"},
+    )
+    data: dict[str, Any] = response.json()["data"]
+    return data
+
+
 async def _logs() -> list[tuple[int, str]]:
     return [(log.checkup_result_id, log.action) for log in await ExamineeAccessLog.all()]
 
 
-async def test_get_report_returns_sent_report_and_records_view(
+async def test_get_report_returns_same_content_as_follow_up_report_and_records_view(
     client: AsyncClient, checkup_result: CheckupResult
 ) -> None:
     expires_at = _expires_at(minutes=10)
@@ -105,31 +105,28 @@ async def test_get_report_returns_sent_report_and_records_view(
 
     assert response.status_code == 200, response.text
     data = response.json()["data"]
-    assert datetime.fromisoformat(data.pop("sentAt")) == _SENT_AT
     # 열어도 본인인증 시간이 늘지 않는다
     assert datetime.fromisoformat(data.pop("expiresAt")) == expires_at
     assert "set-cookie" not in response.headers
     assert response.headers["cache-control"] == "no-store"
-    # 발송할 때 저장한 보고서와 칸·값이 모두 같고 검진 결과 번호만 없다
-    saved = FollowUpReportResponse.model_validate((await SentFollowUpReport.get()).report)
-    assert data == saved.model_dump(mode="json", by_alias=True, exclude={"id"})
+    assert await _logs() == [(checkup_result.id, "VIEW")]
+    # 병원 담당자가 보는 추적관찰 보고서와 칸·값이 모두 같고 검진 결과 번호만 없다
+    follow_up_report = await _get_follow_up_report(client, checkup_result)
+    assert follow_up_report.pop("id") == checkup_result.id
+    assert data == follow_up_report
     assert (data["target"]["name"], data["hospitalSummary"]) == ("홍*동", "병원 소견")
     assert (_values(data), len(data["healthAges"])) == (["55"], 1)
     item = data["resultGroups"][0]["items"][0]
     assert (item["precaution"], item["targetGender"]) == ("8시간 금식", 3)
-    assert await _logs() == [(checkup_result.id, "VIEW")]
 
 
-async def test_get_report_shows_sent_values_until_correction_is_sent(
-    client: AsyncClient,
-    checkup_result: CheckupResult,
-    follow_up_report_service: FollowUpReportService,
+async def test_get_report_shows_values_edited_after_first_view(
+    client: AsyncClient, checkup_result: CheckupResult
 ) -> None:
     token = _token(checkup_result.result_key)
-    await CheckupResultDetail.filter(checkup_result_id=checkup_result.id).update(value="95")
 
     before = await _get_report(client, checkup_result.result_key, token)
-    await follow_up_report_service.save_sent_report(checkup_result.id, _SENT_AT + timedelta(days=1))
+    await CheckupResultDetail.filter(checkup_result_id=checkup_result.id).update(value="95")
     after = await _get_report(client, checkup_result.result_key, token)
 
     assert (_values(before.json()["data"]), _values(after.json()["data"])) == (["55"], ["95"])
@@ -137,23 +134,47 @@ async def test_get_report_shows_sent_values_until_correction_is_sent(
     assert await _logs() == [(checkup_result.id, "VIEW")] * 2
 
 
-async def test_get_report_saved_without_precaution_and_target_gender_opens(
-    client: AsyncClient, checkup_result: CheckupResult
+@pytest.mark.parametrize("send_state", [None, *SendState])
+async def test_get_report_opens_in_any_send_state(
+    client: AsyncClient, checkup_result: CheckupResult, send_state: SendState | None
 ) -> None:
-    # 두 칸이 생기기 전에 저장한 보고서
-    sent_report = await SentFollowUpReport.get()
-    for group in sent_report.report["result_groups"]:
-        for item in group["items"]:
-            del item["precaution"], item["target_gender"]
-    await sent_report.save()
+    await CheckupResultDispatch.filter(checkup_result_id=checkup_result.id).update(
+        send_state=send_state
+    )
 
     response = await _get_report(
         client, checkup_result.result_key, _token(checkup_result.result_key)
     )
 
     assert response.status_code == 200, response.text
-    item = response.json()["data"]["resultGroups"][0]["items"][0]
-    assert (item["value"], item["precaution"], item["targetGender"]) == ("55", "", None)
+
+
+async def test_get_report_fills_only_missing_health_ages(
+    client: AsyncClient, checkup_result: CheckupResult, health_age_server: FakeHealthAge
+) -> None:
+    health_age_server.organs = {"hepato": health_age(99.0), "nephro": health_age(45.0)}
+
+    response = await _get_report(
+        client, checkup_result.result_key, _token(checkup_result.result_key)
+    )
+
+    assert response.status_code == 200, response.text
+    # 저장된 간은 그대로 두고 비어 있던 신장만 채운다
+    assert _health_ages(response.json()["data"]) == {"NEPHRO": 45.0, "HEPATO": 50.1}
+
+
+async def test_get_report_opens_when_health_age_server_fails(
+    client: AsyncClient, checkup_result: CheckupResult, health_age_server: FakeHealthAge
+) -> None:
+    health_age_server.status_code = 500
+
+    response = await _get_report(
+        client, checkup_result.result_key, _token(checkup_result.result_key)
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(health_age_server.requests) == 1
+    assert _health_ages(response.json()["data"]) == {"HEPATO": 50.1}
 
 
 def _no_token(_report_key: str) -> None:

@@ -66,11 +66,9 @@ class ExamineeReportItem(Schema):
     detail_graph_type: int | None = Field(description="상세 그래프 종류")
     description: str = Field(description="검사 설명. 없으면 빈 문자열")
     method: str = Field(description="검사 방법. 없으면 빈 문자열")
-    # 두 칸이 없던 때 저장한 보고서도 열리게 기본값을 둔다
-    precaution: str = Field(default="", description="주의사항. 없으면 빈 문자열")
+    precaution: str = Field(description="주의사항. 없으면 빈 문자열")
     target_gender: int | None = Field(
-        default=None,
-        description="검사 대상 성별. 1 남, 2 여, 3 공통. 소분류가 지워졌거나 정하지 않았으면 null",
+        description="검사 대상 성별. 1 남, 2 여, 3 공통. 소분류가 지워졌거나 정하지 않았으면 null"
     )
     sources: list[str] = Field(description="참고 출처. 없으면 빈 목록")
 
@@ -97,13 +95,11 @@ class ExamineeReportHealthAge(Schema):
 
 
 class ExamineeReportResponse(Schema):
-    """수검자가 보는 추적관찰 보고서 한 벌. 가장 최근에 발송성공한 시점의 내용이다.
+    """수검자가 보는 추적관찰 보고서 한 벌. 지금 저장된 값이다.
 
-    sent_follow_up_reports 에 저장한 보고서를 그대로 읽는다. 추적관찰 보고서 조회 응답과
-    같은 칸이고 검진 결과 번호만 뺀다.
+    추적관찰 보고서 조회 응답과 같은 칸이고 검진 결과 번호만 뺀다.
     """
 
-    sent_at: KstDatetime = Field(description="이 보고서를 발송한 시각 (KST)")
     expires_at: KstDatetime = Field(
         description="이 시각까지 볼 수 있다 (KST). 지나면 다시 본인인증한다"
     )
