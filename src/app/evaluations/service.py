@@ -309,11 +309,7 @@ class EvaluationService:
         dispatch = await self._find_accessible_dispatch(checkup_result_id, account)
         if await self._sync_send_results([dispatch]):
             dispatch = await self._find_accessible_dispatch(checkup_result_id, account)
-        response = await self._detail_response(
-            dispatch.id,
-            dispatch.evaluation_state,
-            is_changed_after_confirm=dispatch.is_changed_after_confirm,
-        )
+        response = await self._detail_response(dispatch.id, dispatch.evaluation_state)
         await self.access_log_service.record(
             AccessEntry(
                 action=AccessAction.VIEW,
@@ -331,7 +327,6 @@ class EvaluationService:
         """판정 등급을 고치고 검토 확정한다. 한 트랜잭션이다.
 
         보낸 항목의 등급만 고친다. 확정한 계정이 작성자가 되고 유소견 수정 시각을 채운다.
-        확정 후 결과 변경이 켜져 있으면 끈다.
         확정할 때마다 검토 확정 이력을 남긴다. 그 뒤 발송 예약을 보고 상태를 다시 정해,
         바뀌면 이력을 한 줄 더 남긴다. 응답은 판정 조회와 같은 모양이다.
 
@@ -377,9 +372,7 @@ class EvaluationService:
             account_id=account.id,
             evaluation_state=evaluation_state,
         )
-        return await self._detail_response(
-            dispatch.id, evaluation_state, is_changed_after_confirm=False
-        )
+        return await self._detail_response(dispatch.id, evaluation_state)
 
     async def set_send_schedule(
         self,
@@ -645,7 +638,7 @@ class EvaluationService:
         return bool(finished)
 
     async def _detail_response(
-        self, dispatch_id: int, evaluation_state: EvaluationState, *, is_changed_after_confirm: bool
+        self, dispatch_id: int, evaluation_state: EvaluationState
     ) -> EvaluationDetailResponse:
         evaluations = await self.repository.find_judged_evaluations([dispatch_id])
         latest = latest_send_schedules(await self.repository.find_send_schedules([dispatch_id]))
@@ -660,7 +653,6 @@ class EvaluationService:
                 for evaluation in evaluations
             ],
             evaluation_state=evaluation_state,
-            is_changed_after_confirm=is_changed_after_confirm,
             state_last_edited_at=None if last_log is None else last_log.created_at,
         )
 
@@ -809,7 +801,6 @@ def _to_list_item(
         checkup_date=to_kst(checkup_result.checkup_date).date(),
         is_third_party=dispatch.is_third_party,
         evaluation_state=dispatch.evaluation_state,
-        is_changed_after_confirm=dispatch.is_changed_after_confirm,
         # 저장소가 거르고 정렬한 값과 같다 (유소견 수정 시각, 없으면 처음 만든 시각)
         edited_at=dispatch.evaluation_edited_at or dispatch.created_at,
         account_name=None if dispatch.account is None else dispatch.account.name,

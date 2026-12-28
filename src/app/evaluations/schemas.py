@@ -137,9 +137,6 @@ class EvaluationListItem(Schema):
     checkup_date: date = Field(description="검진일 (KST)")
     is_third_party: bool = Field(description="정보제공동의")
     evaluation_state: EvaluationState = Field(description="유소견 상태")
-    is_changed_after_confirm: bool = Field(
-        description="확정 후 결과 변경. 유소견을 확정한 뒤 검사값이 바뀌었다. 다시 확정하면 꺼진다"
-    )
     edited_at: KstDatetime = Field(
         description="등록(수정)일시. 유소견 수정 시각, 없으면 처음 만든 시각"
     )
@@ -180,9 +177,6 @@ class EvaluationDetailResponse(Schema):
 
     items: list[EvaluationDetailItem] = Field(description="판정 결과")
     evaluation_state: EvaluationState = Field(description="유소견 상태")
-    is_changed_after_confirm: bool = Field(
-        description="확정 후 결과 변경. 유소견을 확정한 뒤 검사값이 바뀌었다. 다시 확정하면 꺼진다"
-    )
     state_last_edited_at: KstDatetime | None = Field(
         description="유소견 상태가 마지막으로 바뀐 시각 (상태 이력의 가장 나중 줄). 없으면 null"
     )

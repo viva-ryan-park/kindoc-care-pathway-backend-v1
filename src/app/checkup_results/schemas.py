@@ -138,5 +138,3 @@ class CheckupResultSaveResult:
 
     id: int
     is_created: bool
-    # 유소견을 확정하기 전에 검사값이 바뀌었는지
-    is_changed_before_confirm: bool = False

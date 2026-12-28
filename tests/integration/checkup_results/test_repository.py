@@ -344,17 +344,6 @@ async def test_overwrite_walk_in_dispatch_changes_writer_consent_and_edited_at_o
     assert saved.send_state is None
 
 
-async def test_mark_changed_after_confirm_updates_own_dispatch_only() -> None:
-    dispatch = await create_checkup_result_dispatch()
-    other = await create_checkup_result_dispatch()
-
-    await CheckupResultRepository().mark_changed_after_confirm(dispatch.id)
-
-    await dispatch.refresh_from_db()
-    await other.refresh_from_db()
-    assert (dispatch.is_changed_after_confirm, other.is_changed_after_confirm) == (True, False)
-
-
 async def test_create_send_available_log_saves_send_type_state_and_account() -> None:
     dispatch = await create_checkup_result_dispatch()
     account = await create_account()

@@ -43,7 +43,6 @@ from app.db.models import (
     SmallCheckupEvaluationRange,
 )
 from app.enums.checkup_results import (
-    CHANGE_MARKED_EVALUATION_STATES,
     CONFIRMED_EVALUATION_STATES,
     CheckupType,
     EvaluationLevel,
@@ -184,7 +183,6 @@ class AiSummaryService:
 
         - 등록: 큐 등록. 수정·덮어쓰기: 큐 재등록, AI 서버에 없으면(404) 큐 등록
         - 받으면 분류중, 못 보내면 분류실패. 등록·수정 자체는 실패로 돌리지 않는다.
-        - 검사값을 고친 뒤 보내는 사이에 유소견을 확정했으면 확정 후 결과 변경을 켠다.
         """
         dispatch = await self.repository.find_dispatch(request.checkup_result_id)
         if dispatch is None:
@@ -199,12 +197,6 @@ class AiSummaryService:
         is_sent = await self._send(queue_request, request.is_update)
         async with in_transaction(DEFAULT_CONNECTION):
             locked = await self.repository.get_dispatch_for_update(dispatch.id)
-            if (
-                request.is_changed_before_confirm
-                and locked.evaluation_state in CHANGE_MARKED_EVALUATION_STATES
-            ):
-                # 고친 뒤 보내는 사이에 고치기 전 판정을 확정했다
-                await self.repository.mark_changed_after_confirm(locked.id)
             await self._mark_evaluation_requested(
                 locked, request.checkup_result_id, is_sent, queue_request.transaction_id
             )

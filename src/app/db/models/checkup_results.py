@@ -146,10 +146,6 @@ class CheckupResultDispatch(Model, BaseMixin):
         db_index=True,
         description="유소견 상태",
     )
-    # 소견확정·발송 중에 검사값이 바뀌면 켜고, 다시 검토 확정하면 끈다.
-    is_changed_after_confirm = fields.BooleanField(
-        default=False, description="확정 후 결과 변경. 유소견을 확정한 뒤 검사값이 바뀜"
-    )
     evaluation_edited_at = fields.DatetimeField(
         null=True, description="관리자가 유소견을 마지막으로 바꾼 시각"
     )

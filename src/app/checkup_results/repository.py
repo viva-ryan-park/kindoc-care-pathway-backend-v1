@@ -189,10 +189,6 @@ class CheckupResultRepository:
             last_edited_at=data.last_edited_at,
         )
 
-    async def mark_changed_after_confirm(self, dispatch_id: int) -> None:
-        """확정 후 결과 변경을 켠다. 끄는 일은 유소견 검토 확정이 한다."""
-        await CheckupResultDispatch.filter(id=dispatch_id).update(is_changed_after_confirm=True)
-
     async def create_send_available_log(self, dispatch_id: int, account_id: int) -> None:
         """추적관찰 보고서 발송가능 이력 한 줄. 등록하는 트랜잭션 안에서 부른다.
 

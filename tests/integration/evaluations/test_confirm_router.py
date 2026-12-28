@@ -130,22 +130,6 @@ async def test_confirm_evaluation_again_logs_every_confirm(client: AsyncClient) 
     assert await _states(dispatch) == [("AI_CONFIRM", admin.id), ("AI_CONFIRM", admin.id)]
 
 
-async def test_confirm_evaluation_turns_off_changed_after_confirm(client: AsyncClient) -> None:
-    # 사람이 다시 확인한 결과만 끈다. 다른 결과의 표시는 그대로다
-    admin = await create_account(account_role=AccountRole.ADMIN)
-    dispatch = await _given_dispatch(EvaluationState.AI_CONFIRM)
-    other = await _given_dispatch(EvaluationState.AI_CONFIRM)
-    await CheckupResultDispatch.all().update(is_changed_after_confirm=True)
-    await _given_evaluation(dispatch, await create_small_checkup())
-
-    response = await _confirm(client, admin, dispatch)
-
-    assert response.json()["data"]["isChangedAfterConfirm"] is False
-    await dispatch.refresh_from_db()
-    await other.refresh_from_db()
-    assert (dispatch.is_changed_after_confirm, other.is_changed_after_confirm) == (False, True)
-
-
 @pytest.mark.parametrize(
     ("statuses", "expected"),
     [

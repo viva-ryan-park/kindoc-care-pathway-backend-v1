@@ -170,7 +170,6 @@ async def test_list_evaluations_returns_items_page_and_counts(client: AsyncClien
                 "checkupDate": "2026-12-01",
                 "isThirdParty": True,
                 "evaluationState": "SENDING",
-                "isChangedAfterConfirm": False,
                 "editedAt": "2026-12-01T00:00:00+09:00",
                 "accountName": writer.name,
                 "evaluations": [
@@ -207,22 +206,6 @@ async def test_list_evaluations_returns_items_page_and_counts(client: AsyncClien
         ],
         "pageData": {"page": 1, "pages": 1, "size": 50, "total": 1},
         "evaluationStateCounts": {**_ZERO_COUNTS, "SENDING": 1},
-    }
-
-
-async def test_list_evaluations_shows_changed_after_confirm(client: AsyncClient) -> None:
-    center = await create_checkup_center()
-    changed = await _given_result(center, evaluation_state=EvaluationState.AI_CONFIRM)
-    other = await _given_result(center, evaluation_state=EvaluationState.AI_CONFIRM)
-    await CheckupResultDispatch.filter(checkup_result_id=changed.id).update(
-        is_changed_after_confirm=True
-    )
-
-    data = await _list(client, await _admin_headers(client))
-
-    assert {item["id"]: item["isChangedAfterConfirm"] for item in data["items"]} == {
-        changed.id: True,
-        other.id: False,
     }
 
 

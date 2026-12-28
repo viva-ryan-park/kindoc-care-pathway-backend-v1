@@ -78,10 +78,6 @@ class AiSummaryRepository:
             evaluation_state=evaluation_state, evaluation_transaction_id=transaction_id
         )
 
-    async def mark_changed_after_confirm(self, dispatch_id: int) -> None:
-        """확정 후 결과 변경을 켠다. 끄는 일은 유소견 검토 확정이 한다."""
-        await CheckupResultDispatch.filter(id=dispatch_id).update(is_changed_after_confirm=True)
-
     async def update_evaluation_regenerated(
         self, dispatch_id: int, *, transaction_id: str, edited_at: datetime
     ) -> None:
