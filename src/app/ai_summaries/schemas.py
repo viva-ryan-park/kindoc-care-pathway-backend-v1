@@ -13,6 +13,8 @@ class AiSummaryRequestData:
 
     checkup_result_id: int
     is_update: bool
+    # 유소견을 확정하기 전에 검사값이 바뀌었는지. 보내는 사이에 확정되면 확정 후 결과 변경을 켠다
+    is_changed_before_confirm: bool = False
 
 
 class AiEvaluationRegenerateResponse(Schema):

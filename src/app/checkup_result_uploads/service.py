@@ -1,5 +1,5 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
 from io import BytesIO
@@ -170,7 +170,11 @@ class CheckupResultUploadService:
             row, saved = await self._upload_row(sheet_row, account, client)
             rows.append(row)
             if saved is not None:
-                saved_results.setdefault(saved.checkup_result_id, saved)
+                first = saved_results.setdefault(saved.checkup_result_id, saved)
+                if saved.is_changed_before_confirm:
+                    saved_results[saved.checkup_result_id] = replace(
+                        first, is_changed_before_confirm=True
+                    )
         failed_count = sum(1 for row in rows if row.status == "FAILED")
         response = CheckupResultBulkUploadResponse(
             success_count=len(rows) - failed_count, failed_count=failed_count, rows=rows
@@ -183,7 +187,9 @@ class CheckupResultUploadService:
         await self.ai_summary_service.request_summaries(
             [
                 AiSummaryRequestData(
-                    checkup_result_id=saved.checkup_result_id, is_update=not saved.is_created
+                    checkup_result_id=saved.checkup_result_id,
+                    is_update=not saved.is_created,
+                    is_changed_before_confirm=saved.is_changed_before_confirm,
                 )
                 for saved in saved_results
             ]
@@ -212,7 +218,11 @@ class CheckupResultUploadService:
         row = CheckupResultBulkUploadRow(
             row=sheet_row.row, status="CREATED" if result.is_created else "UPDATED"
         )
-        return row, BulkSavedResult(checkup_result_id=result.id, is_created=result.is_created)
+        return row, BulkSavedResult(
+            checkup_result_id=result.id,
+            is_created=result.is_created,
+            is_changed_before_confirm=result.is_changed_before_confirm,
+        )
 
 
 def _template_order(code: str) -> tuple[int, int, str]:

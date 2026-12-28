@@ -38,7 +38,13 @@ from app.checkup_results.schemas import (
 from app.db.config import DEFAULT_CONNECTION
 from app.db.models import CheckupResult, CheckupResultDispatch
 from app.enums.audit_logs import AuditAction, AuditTargetType
-from app.enums.checkup_results import ReservationType, SendState, SummaryKind
+from app.enums.checkup_results import (
+    CHANGE_MARKED_EVALUATION_STATES,
+    CONFIRMED_EVALUATION_STATES,
+    ReservationType,
+    SendState,
+    SummaryKind,
+)
 from app.health_ages.service import HealthAgeService
 from app.lib.timezones import KST
 
@@ -117,7 +123,8 @@ class CheckupResultService:
 
         검사는 개별 등록과 같고, 같은 결과가 있을 때만 다르다.
         결과 값을 모두 바꾼다. 발송 상태와 관계없이 덮어쓰고, 발송 상태와 발송일은 그대로 둔다.
-        검사값이 바뀌면 예약 후 결과 변경, 정정 발송 필요를 켜고 저장된 건강나이를 지운다.
+        검사값이 바뀌면 예약 후 결과 변경, 정정 발송 필요, 확정 후 결과 변경을 켜고
+        저장된 건강나이를 지운다.
         병원 소견은 지금과 다를 때만 한 줄 더하고, 비어 있으면 그대로 둔다.
         """
         prepared = await self._prepare(data, account)
@@ -133,15 +140,20 @@ class CheckupResultService:
     ) -> CheckupResultSaveResult:
         async with in_transaction(DEFAULT_CONNECTION):
             duplicate_id = await self._find_duplicate_id(prepared)
+            is_changed_before_confirm = False
             if duplicate_id is None:
                 checkup_result_id, _ = await self._create(prepared, account)
                 action = AuditAction.CHECKUP_RESULT_CREATED
             else:
                 checkup_result_id = duplicate_id
-                await self._overwrite(duplicate_id, prepared, account)
+                is_changed_before_confirm = await self._overwrite(duplicate_id, prepared, account)
                 action = AuditAction.CHECKUP_RESULT_UPDATED
             await self._record(action, checkup_result_id, prepared, _SOURCE_BULK, account, client)
-        return CheckupResultSaveResult(id=checkup_result_id, is_created=duplicate_id is None)
+        return CheckupResultSaveResult(
+            id=checkup_result_id,
+            is_created=duplicate_id is None,
+            is_changed_before_confirm=is_changed_before_confirm,
+        )
 
     async def update_checkup_result(
         self,
@@ -154,7 +166,7 @@ class CheckupResultService:
 
         결과 값은 모두 바꾼다.
         발송 상태와 관계없이 고치고, 발송 상태와 발송일은 그대로 둔다.
-        검사값이 바뀌면 예약 후 결과 변경, 정정 발송 필요를 켠다.
+        검사값이 바뀌면 예약 후 결과 변경, 정정 발송 필요, 확정 후 결과 변경을 켠다.
         검사값·성별·생년월일·검진일이 바뀌면 저장된 건강나이를 지운다.
         저장한 뒤 AI 서버에 큐 재등록을 보낸다 (못 보내도 수정은 성공).
         병원 소견이 지금과 다르면 한 줄 더한다(지우면 빈 글).
@@ -166,6 +178,7 @@ class CheckupResultService:
         - 고친 결과가 다른 결과와 겹침: CheckupResultDuplicatedError (409)
         """
         prepared: _PreparedResult | None = None
+        is_changed_before_confirm = False
         try:
             async with in_transaction(DEFAULT_CONNECTION):
                 dispatch = await self.repository.find_dispatch_for_update(checkup_result_id)
@@ -205,6 +218,7 @@ class CheckupResultService:
                 )
                 if is_value_changed:
                     await self._mark_value_changed(dispatch)
+                    is_changed_before_confirm = _is_before_confirm(dispatch)
                 if _HEALTH_AGE_FIELDS & set(changed_fields):
                     await self.health_age_service.clear_health_ages(checkup_result_id)
                 if prepared.hospital_summary != hospital_summary:
@@ -234,7 +248,11 @@ class CheckupResultService:
                 raise
             raise duplicated from error
         await self.ai_summary_service.request_summary(
-            AiSummaryRequestData(checkup_result_id=checkup_result_id, is_update=True)
+            AiSummaryRequestData(
+                checkup_result_id=checkup_result_id,
+                is_update=True,
+                is_changed_before_confirm=is_changed_before_confirm,
+            )
         )
         return CheckupResultCreateResponse(id=checkup_result_id)
 
@@ -252,16 +270,19 @@ class CheckupResultService:
         return sorted(saved_values, key=str) != sorted(new_values, key=str)
 
     async def _mark_value_changed(self, dispatch: CheckupResultDispatch) -> None:
-        """검사값이 바뀐 것을 발송 담당자가 알게 표시한다 (위험통제).
+        """검사값이 바뀐 것을 담당자가 알게 표시한다 (위험통제).
 
         예약할 때 확인한 결과와 다른 결과가 나가거나, 수검자가 고치기 전 결과를 받은 채로
-        남는 것을 막는다. 두 표시는 따로 켜지고 함께 켜질 수 있다.
+        남거나, 확정한 유소견이 고치기 전 판정으로 남는 것을 막는다.
+        표시는 따로 켜지고 함께 켜질 수 있다.
         진행 상태를 잠근 트랜잭션 안에서 부른다.
         """
         if dispatch.send_state == SendState.WAIT:
             await self.repository.mark_changed_after_reservation(dispatch.id)
         if await self.repository.has_been_sent(dispatch.id):
             await self.repository.mark_correction_send_required(dispatch.id)
+        if dispatch.evaluation_state in CHANGE_MARKED_EVALUATION_STATES:
+            await self.repository.mark_changed_after_confirm(dispatch.id)
 
     async def _prepare(
         self, data: WalkInCheckupResultData, account: CurrentAccount
@@ -329,7 +350,8 @@ class CheckupResultService:
 
     async def _overwrite(
         self, checkup_result_id: int, prepared: _PreparedResult, account: CurrentAccount
-    ) -> None:
+    ) -> bool:
+        """덮어쓴다. 유소견을 확정하기 전에 검사값이 바뀌었으면 True."""
         dispatch = await self.repository.get_dispatch_for_update(checkup_result_id)
         is_value_changed = await self._is_value_changed(checkup_result_id, prepared)
         await self.repository.update_checkup_type(checkup_result_id, prepared.data.checkup_type)
@@ -347,6 +369,7 @@ class CheckupResultService:
             != await self.repository.find_latest_hospital_summary(dispatch.id)
         ):
             await self._create_hospital_summary(dispatch.id, prepared.hospital_summary, account)
+        return is_value_changed and _is_before_confirm(dispatch)
 
     async def _create_hospital_summary(
         self, dispatch_id: int, summary: str, account: CurrentAccount
@@ -484,6 +507,10 @@ def _dispatch_data(
         is_third_party=prepared.data.is_third_party,
         last_edited_at=datetime.now(UTC),
     )
+
+
+def _is_before_confirm(dispatch: CheckupResultDispatch) -> bool:
+    return dispatch.evaluation_state not in CONFIRMED_EVALUATION_STATES
 
 
 def _changed_fields(

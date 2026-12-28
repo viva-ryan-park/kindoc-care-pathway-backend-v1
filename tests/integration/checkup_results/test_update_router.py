@@ -30,6 +30,7 @@ from app.enums.checkup_results import (
     SendState,
     SummaryKind,
 )
+from app.integrations.innerpink.client import InnerpinkClient
 from tests.access_reasons import register_access_reason
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
@@ -491,6 +492,95 @@ async def test_update_checkup_result_same_values_keeps_marks_off(client: AsyncCl
 
     assert response.status_code == 200, response.text
     assert await _marks(checkup_result_id) == _NO_MARKS
+
+
+_CHANGED_DETAILS = [{"smallCheckupCode": "CH131", "value": "70"}]
+
+
+@pytest.mark.parametrize(
+    ("evaluation_state", "fields", "expected"),
+    [
+        (EvaluationState.AI_CONFIRM, {"details": _CHANGED_DETAILS}, True),
+        (EvaluationState.SENDING, {"details": _CHANGED_DETAILS}, True),
+        # 모두 발송은 다시 보내야 하는 일이라 이 표시를 켜지 않는다
+        (EvaluationState.ALL_SENT, {"details": _CHANGED_DETAILS}, False),
+        # 확정 전이면 새 값으로 다시 판정한다
+        (EvaluationState.AI_SUCCESS, {"details": _CHANGED_DETAILS}, False),
+        # 검사값이 그대로면 켜지 않는다
+        (EvaluationState.AI_CONFIRM, {"targetGender": 2, "hospitalSummary": "재검"}, False),
+    ],
+)
+async def test_update_checkup_result_marks_changed_after_confirm(
+    client: AsyncClient, evaluation_state: EvaluationState, fields: dict[str, Any], expected: bool
+) -> None:
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    checkup_result_id = await _registered(client, headers)
+    dispatches = CheckupResultDispatch.filter(checkup_result_id=checkup_result_id)
+    await dispatches.update(evaluation_state=evaluation_state)
+
+    response = await client.put(
+        f"{_URL}/{checkup_result_id}", json=_body(**fields), headers=headers
+    )
+
+    assert response.status_code == 200, response.text
+    dispatch = await dispatches.get()
+    assert dispatch.is_changed_after_confirm is expected
+
+
+@pytest.mark.parametrize(("value", "expected"), [("70", True), ("35", False)])
+async def test_update_checkup_result_confirmed_while_sending_marks_changed_after_confirm(
+    client: AsyncClient, mocker: MockerFixture, value: str, expected: bool
+) -> None:
+    # 고친 뒤 AI 서버에 보내는 사이에 고치기 전 판정을 확정했다
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    checkup_result_id = await _registered(client, headers)
+    dispatches = CheckupResultDispatch.filter(checkup_result_id=checkup_result_id)
+    await dispatches.update(evaluation_state=EvaluationState.AI_SUCCESS)
+
+    async def confirm(*_: Any) -> None:
+        await dispatches.update(evaluation_state=EvaluationState.AI_CONFIRM)
+
+    mocker.patch.object(InnerpinkClient, "re_enqueue", side_effect=confirm)
+
+    response = await client.put(
+        f"{_URL}/{checkup_result_id}",
+        json=_body(details=[{"smallCheckupCode": "CH131", "value": value}]),
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    dispatch = await dispatches.get()
+    assert dispatch.evaluation_state == EvaluationState.AI_CONFIRM
+    assert dispatch.is_changed_after_confirm is expected
+
+
+async def test_update_checkup_result_reconfirmed_while_sending_keeps_mark_off(
+    client: AsyncClient, mocker: MockerFixture
+) -> None:
+    # 확정 뒤에 고친 것은 고칠 때 켰다. 보내는 사이에 다시 확정해 끈 표시를 다시 켜지 않는다
+    headers = await _admin_headers(client)
+    await create_checkup_center(code="H00007")
+    await _given_items()
+    checkup_result_id = await _registered(client, headers)
+    dispatches = CheckupResultDispatch.filter(checkup_result_id=checkup_result_id)
+    await dispatches.update(evaluation_state=EvaluationState.AI_CONFIRM)
+
+    async def confirm(*_: Any) -> None:
+        await dispatches.update(is_changed_after_confirm=False)
+
+    mocker.patch.object(InnerpinkClient, "re_enqueue", side_effect=confirm)
+
+    response = await client.put(
+        f"{_URL}/{checkup_result_id}", json=_body(details=_CHANGED_DETAILS), headers=headers
+    )
+
+    assert response.status_code == 200, response.text
+    dispatch = await dispatches.get()
+    assert dispatch.is_changed_after_confirm is False
 
 
 async def test_update_checkup_result_same_values_keeps_marks_on(client: AsyncClient) -> None:

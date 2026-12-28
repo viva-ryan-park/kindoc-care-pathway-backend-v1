@@ -97,10 +97,12 @@ class EvaluationRepository:
     async def confirm_evaluation(self, dispatch_id: int, account_id: int) -> None:
         """검토 확정. 확정한 계정이 작성자가 되고 유소견 수정 시각을 채운다.
 
+        사람이 판정을 다시 확인한 것이라 확정 후 결과 변경을 끈다.
         트랜잭션 안에서 부른다. 이력은 change_evaluation_state 처럼 함께 남긴다.
         """
         await CheckupResultDispatch.filter(id=dispatch_id).update(
             evaluation_state=EvaluationState.AI_CONFIRM,
+            is_changed_after_confirm=False,
             account_id=account_id,
             evaluation_edited_at=datetime.now(UTC),
         )

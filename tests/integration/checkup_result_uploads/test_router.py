@@ -33,6 +33,7 @@ from app.enums.checkup_results import (
     SendState,
     SummaryKind,
 )
+from app.integrations.innerpink.client import InnerpinkClient
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_center_group, create_checkup_center
 from tests.factories.checkup_items import create_small_checkup, create_small_checkup_criteria
@@ -398,6 +399,46 @@ async def test_upload_bulk_overwrite_changed_value_turns_on_marks(
         dispatch.is_changed_after_reservation,
         dispatch.is_correction_send_required,
     ) == expected
+
+
+@pytest.mark.parametrize(("value", "expected"), [(70, True), (35, False)])
+async def test_upload_bulk_overwrite_marks_changed_after_confirm(
+    client: AsyncClient, value: int, expected: bool
+) -> None:
+    headers = await _admin_headers(client)
+    center = await create_checkup_center(code="H00007")
+    await _given_hdl()
+    checkup_result_id = await _single_create(client, headers, center)
+    dispatches = CheckupResultDispatch.filter(checkup_result_id=checkup_result_id)
+    await dispatches.update(evaluation_state=EvaluationState.AI_CONFIRM)
+
+    data = await _upload(client, headers, _xlsx(_row("H00007", value)))
+
+    assert data["rows"][0]["status"] == "UPDATED"
+    dispatch = await dispatches.get()
+    assert dispatch.is_changed_after_confirm is expected
+
+
+async def test_upload_bulk_overwrite_confirmed_while_sending_marks_changed_after_confirm(
+    client: AsyncClient, mocker: MockerFixture
+) -> None:
+    # 같은 결과가 두 줄이면 뒤 줄에서 바뀐 것도 본다
+    headers = await _admin_headers(client)
+    center = await create_checkup_center(code="H00007")
+    await _given_hdl()
+    checkup_result_id = await _single_create(client, headers, center)
+    dispatches = CheckupResultDispatch.filter(checkup_result_id=checkup_result_id)
+    await dispatches.update(evaluation_state=EvaluationState.AI_SUCCESS)
+
+    async def confirm(*_: Any) -> None:
+        await dispatches.update(evaluation_state=EvaluationState.AI_CONFIRM)
+
+    mocker.patch.object(InnerpinkClient, "re_enqueue", side_effect=confirm)
+
+    await _upload(client, headers, _xlsx(_row("H00007", 35), _row("H00007", 70)))
+
+    dispatch = await dispatches.get()
+    assert dispatch.is_changed_after_confirm is True
 
 
 async def test_upload_bulk_same_person_twice_in_file_later_row_overwrites(

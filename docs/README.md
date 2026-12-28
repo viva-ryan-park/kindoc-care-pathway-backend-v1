@@ -27,6 +27,7 @@
 | [새 도메인 만들기](guide/new-domain.md) | 예시 도메인을 복사해 만드는 순서와 체크리스트 |
 | [테스트 작성](guide/testing.md) | 테스트 세 종류를 언제 쓰는지, factory 쓰는 법 |
 | [추적관찰 보고서 발송 뒤 결과 변경 표시](guide/follow-up-report-send.md) | 예약 후 결과 변경·정정 발송 필요를 켜고 끄는 때, 발송 코드를 만들 때 할 일 |
+| [유소견 확정 뒤 결과 변경 표시](guide/evaluation-changed-after-confirm.md) | 확정 후 결과 변경을 켜고 끄는 때 |
 | [보안](guide/security.md) | 식약처 의료기기 사이버보안 기준(요구사항 35개)과 템플릿 적용 현황 (초안) |
 | [보안 준수 기준](guide/security-baseline.md) | 이 서비스가 지킬 보안 기준. 로그인·계정·인증부터 적용. 설계 문서의 바탕 (초안) |
 

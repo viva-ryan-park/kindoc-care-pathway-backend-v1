@@ -148,6 +148,7 @@ async def test_get_evaluations_returns_items_state_and_last_change(client: Async
             },
         ],
         "evaluationState": "SENDING",
+        "isChangedAfterConfirm": False,
         "stateLastEditedAt": to_kst(last_log.created_at).isoformat(timespec="seconds"),
     }
 
@@ -157,7 +158,21 @@ async def test_get_evaluations_without_evaluations_returns_empty(client: AsyncCl
 
     data = await _get(client, await _admin_headers(client), dispatch.checkup_result_id)
 
-    assert data == {"items": [], "evaluationState": "REGISTERED", "stateLastEditedAt": None}
+    assert data == {
+        "items": [],
+        "evaluationState": "REGISTERED",
+        "isChangedAfterConfirm": False,
+        "stateLastEditedAt": None,
+    }
+
+
+async def test_get_evaluations_shows_changed_after_confirm(client: AsyncClient) -> None:
+    dispatch = await create_checkup_result_dispatch()
+    await CheckupResultDispatch.filter(id=dispatch.id).update(is_changed_after_confirm=True)
+
+    data = await _get(client, await _admin_headers(client), dispatch.checkup_result_id)
+
+    assert data["isChangedAfterConfirm"] is True
 
 
 async def test_get_evaluations_records_view_access_log(client: AsyncClient) -> None:

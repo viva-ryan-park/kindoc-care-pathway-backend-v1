@@ -66,6 +66,9 @@ CONFIRMED_EVALUATION_STATES = frozenset(
     {EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT}
 )
 
+# 검사값이 바뀌면 확정 후 결과 변경을 켜는 상태. 모두 발송은 다시 보내야 하는 일이라 넣지 않는다.
+CHANGE_MARKED_EVALUATION_STATES = frozenset({EvaluationState.AI_CONFIRM, EvaluationState.SENDING})
+
 
 class SummaryKind(StrEnum):
     """소견 한 줄이 어떤 소견인지. 지금은 병원 소견만 있다."""
