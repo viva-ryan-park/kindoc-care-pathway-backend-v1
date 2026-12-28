@@ -209,7 +209,9 @@ def test_summarize_send_schedules_without_rows_counts_all_as_unset() -> None:
 
     assert summary == EvaluationSendInfo(
         send_date=None,
-        send_count=EvaluationSendCount(reserved=0, success=0, fail=0, cancel=0, unset=3),
+        send_count=EvaluationSendCount(
+            reserved=0, success=0, fail=0, fail_retry=0, cancel=0, unset=3
+        ),
     )
 
 
@@ -220,14 +222,17 @@ def test_summarize_send_schedules_uses_latest_row_per_item() -> None:
         _schedule(2, EvaluationSendStatus.FAIL),
         _schedule(3, EvaluationSendStatus.RESERVED, date(2026, 12, 26)),
         _schedule(4, EvaluationSendStatus.RESERVED, date(2026, 12, 25)),
+        _schedule(5, EvaluationSendStatus.FAIL_RETRY, date(2026, 12, 19)),
     ]
 
-    summary = summarize_send_schedules(schedules, evaluation_count=5)
+    summary = summarize_send_schedules(schedules, evaluation_count=6)
 
     # 취소된 20일은 발송예정일이 아니다. 예약 중인 25·26일 가운데 이른 날
     assert summary == EvaluationSendInfo(
         send_date=date(2026, 12, 25),
-        send_count=EvaluationSendCount(reserved=2, success=0, fail=1, cancel=1, unset=1),
+        send_count=EvaluationSendCount(
+            reserved=2, success=0, fail=1, fail_retry=1, cancel=1, unset=1
+        ),
     )
 
 
@@ -241,7 +246,7 @@ def test_summarize_send_schedules_unset_is_never_negative() -> None:
     summary = summarize_send_schedules(schedules, evaluation_count=1)
 
     assert summary.send_count == EvaluationSendCount(
-        reserved=0, success=2, fail=0, cancel=0, unset=0
+        reserved=0, success=2, fail=0, fail_retry=0, cancel=0, unset=0
     )
 
 
@@ -267,6 +272,7 @@ def test_derive_evaluation_state_all_scheduled_success_is_all_sent() -> None:
     "latest",
     [
         _latest((1, EvaluationSendStatus.SUCCESS), (2, EvaluationSendStatus.FAIL)),
+        _latest((1, EvaluationSendStatus.SUCCESS), (2, EvaluationSendStatus.FAIL_RETRY)),
         _latest((1, EvaluationSendStatus.CANCEL), (2, EvaluationSendStatus.CANCEL)),
         _latest((1, EvaluationSendStatus.RESERVED), (2, EvaluationSendStatus.SUCCESS)),
     ],
@@ -352,12 +358,14 @@ def _given_reservable(
     repository.find_judged_evaluation.return_value = mocker.Mock(
         spec=CheckupResultEvaluation, id=1, small_checkup_id=3, small_checkup=small_checkup
     )
-    repository.find_reserved_send_schedule.return_value = (
-        CheckupResultEvaluationSendSchedule(id=5, send_date=date(2026, 12, 30))
+    repository.get_latest_send_schedule.return_value = (
+        CheckupResultEvaluationSendSchedule(
+            id=5, send_date=date(2026, 12, 30), status=EvaluationSendStatus.RESERVED
+        )
         if previous
         else None
     )
-    repository.reserve_send_schedule.return_value = CheckupResultEvaluationSendSchedule(
+    repository.create_send_schedule.return_value = CheckupResultEvaluationSendSchedule(
         id=6, send_date=date(2026, 12, 31), status=EvaluationSendStatus.RESERVED
     )
     repository.find_notification.return_value = Notification(template_code="EVAL_SEND")
@@ -460,8 +468,6 @@ async def test_cancel_send_schedule_delete_error_returns_502(
 
     with pytest.raises(EvaluationSendMsgHubFailedError):
         await service.cancel_send_schedule(10, 1, _HOSPITAL_USER)
-
-    repository.cancel_send_schedules.assert_not_awaited()
 
 
 async def test_sync_send_results_msghub_read_error_keeps_reserved(

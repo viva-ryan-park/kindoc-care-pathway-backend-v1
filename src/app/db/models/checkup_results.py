@@ -230,9 +230,9 @@ class CheckupResultEvaluation(Model, BaseMixin):
 class CheckupResultEvaluationSendSchedule(Model, BaseMixin):
     """유소견 안내 발송 예약.
 
-    한 줄이 발송 시도 한 번이다. 줄은 RESERVED 에서 한 번만 바뀌고 덮어쓰지 않는다. 날짜를 바꾸면
-    옛 줄을 CANCEL 로 닫고 새 줄을 만든다. 그래서 쌓인 줄이 곧 이력이고, 검사항목마다 가장 나중
-    줄이 지금 상태다.
+    한 줄이 발송 시도 한 번이다. 날짜를 바꾸면 예약 중인 줄을 CANCEL 로 닫고 새 줄을 만들고, 넣지
+    못한 줄(FAIL_RETRY)을 다시 시도할 때도 새 줄을 만든다. 그래서 쌓인 줄이 곧 이력이고,
+    검사항목마다 가장 나중 줄이 지금 상태다.
     """
 
     dispatch: fields.ForeignKeyRelation[CheckupResultDispatch] = fields.ForeignKeyField(
@@ -264,6 +264,13 @@ class CheckupResultEvaluationSendSchedule(Model, BaseMixin):
         max_length=10,
         default=EvaluationSendStatus.RESERVED,
         description="예약 상태",
+    )
+    claimed_at = fields.DatetimeField(
+        null=True,
+        description="메시지허브에 넣으려고 집은 시각. 있으면 예약을 바꾸거나 취소할 수 없다",
+    )
+    msghub_registered_at = fields.DatetimeField(
+        null=True, description="메시지허브에 넣은 시각. 집었는데 비어 있으면 들어갔는지 모른다"
     )
 
     class Meta:

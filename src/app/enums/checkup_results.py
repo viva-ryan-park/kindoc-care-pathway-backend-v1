@@ -97,8 +97,9 @@ class EvaluationLevel(StrEnum):
 class EvaluationSendStatus(StrEnum):
     """유소견 안내 발송 예약 한 줄의 상태. 기존은 숫자(1~4)였다.
 
-    예약 한 줄은 RESERVED 에서 나머지 하나로 한 번만 바뀐다. 날짜를 바꾸면 줄을 CANCEL 로 닫고
-    새 줄을 만든다.
+    예약 한 줄은 RESERVED 에서 나머지 하나로 한 번 바뀐다. FAIL_RETRY 만 취소하거나 재시도 기한이
+    지나면 CANCEL·FAIL 로 한 번 더 바뀐다. 날짜를 바꾸면 예약 중인 줄을 CANCEL 로 닫고 새 줄을
+    만든다.
     """
 
     # 예약 (기존 1)
@@ -107,6 +108,8 @@ class EvaluationSendStatus(StrEnum):
     SUCCESS = "SUCCESS"
     # 발송 실패 (기존 3)
     FAIL = "FAIL"
+    # 메시지허브에 넣지 못해 다시 시도할 발송 실패
+    FAIL_RETRY = "FAIL_RETRY"
     # 취소 (기존 4)
     CANCEL = "CANCEL"
 
@@ -138,6 +141,8 @@ class EvaluationSendAction(StrEnum):
     SENT = "SENT"
     # 발송 실패
     FAILED = "FAILED"
+    # 메시지허브에 넣지 못함. 기한 안이면 다시 시도한다
+    FAILED_RETRY = "FAILED_RETRY"
     # 취소 (날짜를 바꿔도 옛 예약은 취소로 남는다)
     CANCELLED = "CANCELLED"
 

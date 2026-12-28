@@ -43,7 +43,7 @@ _DAY_START = datetime(2026, 11, 30, 15, tzinfo=UTC)
 _ZERO_COUNTS = {state.value: 0 for state in EvaluationState}
 _EMPTY_SEND_INFO = {
     "sendDate": None,
-    "sendCount": {"reserved": 0, "success": 0, "fail": 0, "cancel": 0, "unset": 0},
+    "sendCount": {"reserved": 0, "success": 0, "fail": 0, "failRetry": 0, "cancel": 0, "unset": 0},
 }
 
 
@@ -200,7 +200,14 @@ async def test_list_evaluations_returns_items_page_and_counts(client: AsyncClien
                 ],
                 "sendInfo": {
                     "sendDate": "2026-12-24",
-                    "sendCount": {"reserved": 1, "success": 0, "fail": 0, "cancel": 0, "unset": 1},
+                    "sendCount": {
+                        "reserved": 1,
+                        "success": 0,
+                        "fail": 0,
+                        "failRetry": 0,
+                        "cancel": 0,
+                        "unset": 1,
+                    },
                 },
             }
         ],
@@ -227,7 +234,14 @@ async def test_list_evaluations_send_info_counts_latest_row_per_item(client: Asy
 
     assert data["items"][0]["sendInfo"] == {
         "sendDate": "2026-12-25",
-        "sendCount": {"reserved": 2, "success": 1, "fail": 0, "cancel": 0, "unset": 1},
+        "sendCount": {
+            "reserved": 2,
+            "success": 1,
+            "fail": 0,
+            "failRetry": 0,
+            "cancel": 0,
+            "unset": 1,
+        },
     }
 
 

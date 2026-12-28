@@ -148,6 +148,7 @@ async def set_evaluation_send_schedule(
     - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
     - 404 EVALUATION_NOT_FOUND: 이 결과에 없는 판정 (재분류로 바뀐 옛 번호 포함)
     - 409 EVALUATION_NOT_SCHEDULABLE: 검토 확정 전
+    - 409 EVALUATION_SEND_ALREADY_PROCESSING: 지금 예약이 이미 발송 처리 중
     """
     return ok(
         await service.set_send_schedule(checkup_result_id, evaluation_id, request, current_account)
@@ -166,7 +167,9 @@ async def cancel_evaluation_send_schedule(
     current_account: Annotated[CurrentAccount, Depends(get_current_account)],
     service: Annotated[EvaluationService, Depends(get_evaluation_service)],
 ) -> ApiResponse[EvaluationSendScheduleResponse]:
-    """판정 하나의 예약 중인 발송을 취소한다. 성공·실패로 끝난 발송은 취소하지 않는다.
+    """판정 하나의 예약 중이거나 다시 시도할 발송을 취소한다.
+
+    성공·실패로 끝난 발송은 취소하지 않는다.
 
     취소한 뒤 유소견 상태를 다시 정한다.
 
@@ -174,7 +177,8 @@ async def cancel_evaluation_send_schedule(
     - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
     - 404 EVALUATION_NOT_FOUND: 이 결과에 없는 판정
     - 409 EVALUATION_NOT_SCHEDULABLE: 검토 확정 전
-    - 409 EVALUATION_SEND_NOT_RESERVED: 예약 중인 발송이 없음
+    - 409 EVALUATION_SEND_NOT_RESERVED: 취소할 발송이 없음
+    - 409 EVALUATION_SEND_ALREADY_PROCESSING: 이미 발송 처리 중
     """
     return ok(await service.cancel_send_schedule(checkup_result_id, evaluation_id, current_account))
 
@@ -190,7 +194,9 @@ async def list_evaluation_send_schedule_logs(
     current_account: Annotated[CurrentAccount, Depends(get_current_account)],
     service: Annotated[EvaluationService, Depends(get_evaluation_service)],
 ) -> ApiResponse[list[EvaluationSendScheduleLogItem]]:
-    """예약 한 번을 등록 사건과 끝난 사건(발송 성공·실패·취소)으로 펼친 이력. 최신순이다.
+    """예약 한 번을 등록 사건과 끝난 사건으로 펼친 이력. 최신순이다.
+
+    끝난 사건은 발송 성공·실패·재시도할 실패·취소다.
 
     날짜를 바꾸면 옛 예약의 취소와 새 예약의 등록 두 줄로 남는다.
     등록한 사람은 등록 사건에만 넣는다. 병원 담당자가 보면 다룰 수 있는 센터의

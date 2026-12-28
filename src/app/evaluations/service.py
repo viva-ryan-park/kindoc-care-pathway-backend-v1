@@ -86,6 +86,11 @@ SCHEDULABLE_EVALUATION_STATES = frozenset(
     {EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT}
 )
 
+# 취소할 수 있는 발송 상태
+CANCELLABLE_SEND_STATUSES = frozenset(
+    {EvaluationSendStatus.RESERVED, EvaluationSendStatus.FAIL_RETRY}
+)
+
 # 유소견 안내 알림톡 템플릿 행
 ALIMTALK_MSG_TYPE = "EVALUATION_SEND_SCHEDULE"
 ALIMTALK_SEND_TYPE = "KAKAO"
@@ -380,7 +385,8 @@ class EvaluationService:
     ) -> EvaluationSendScheduleResponse:
         """판정 하나의 발송일을 지정하거나 바꾼다.
 
-        예약 중인 줄이 있으면 취소하고 새 줄을 만든다. 성공한 뒤에도 다시 지정할 수 있다.
+        예약 중인 줄이 있으면 취소하고 새 줄을 만든다. 성공·실패·취소로 끝난 뒤에도 다시 지정할 수
+        있다. 다시 시도할 실패 줄은 이력으로 두고, 새 줄이 생기면 더는 시도하지 않는다.
         그 뒤 유소견 상태를 다시 정해 바뀌면 이력을 남기고, 유소견 수정 시각을 채운다.
         진행 상태를 잠가 한 항목에 예약 중인 줄이 둘 생기지 않게 한다.
 
@@ -393,7 +399,7 @@ class EvaluationService:
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
         - 검토 확정 전: EvaluationNotSchedulableError (409)
         - 이 결과에 없는 판정: EvaluationNotFoundError (404)
-        - 옛 알림톡을 메시지허브가 이미 가져감: EvaluationSendAlreadyProcessingError (409)
+        - 옛 예약을 이미 집었거나 메시지허브가 가져감: EvaluationSendAlreadyProcessingError (409)
         - 알림톡 템플릿이 없거나 메시지허브에 넣지 못함: EvaluationSendMsgHubFailedError (502)
         """
         earliest = self._earliest_send_date()
@@ -405,10 +411,17 @@ class EvaluationService:
                 dispatch, evaluation = await self._find_schedulable_evaluation(
                     checkup_result_id, evaluation_id, account
                 )
-                previous = await self.repository.find_reserved_send_schedule(
+                latest = await self.repository.get_latest_send_schedule(
                     dispatch.id, evaluation.small_checkup_id
                 )
-                schedule = await self.repository.reserve_send_schedule(
+                previous = (
+                    latest
+                    if latest is not None and latest.status == EvaluationSendStatus.RESERVED
+                    else None
+                )
+                if previous is not None:
+                    await self._cancel_schedule(previous, evaluation_id)
+                schedule = await self.repository.create_send_schedule(
                     dispatch.id, evaluation.small_checkup_id, request.send_date, account.id
                 )
                 await self._sync_send_state(dispatch, account)
@@ -436,7 +449,7 @@ class EvaluationService:
     async def cancel_send_schedule(
         self, checkup_result_id: int, evaluation_id: int, account: CurrentAccount
     ) -> EvaluationSendScheduleResponse:
-        """판정 하나의 예약 중인 발송을 취소한다.
+        """판정 하나의 예약 중이거나 다시 시도할 발송을 취소한다.
 
         줄은 남아 이력이 된다. 그 뒤 유소견 상태를 다시 정하고 유소견 수정 시각을 채운다.
         메시지허브의 알림톡이 아직 ready 일 때만 지우고 취소한다.
@@ -445,22 +458,23 @@ class EvaluationService:
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
         - 검토 확정 전: EvaluationNotSchedulableError (409)
         - 이 결과에 없는 판정: EvaluationNotFoundError (404)
-        - 예약 중인 줄이 없음: EvaluationSendNotReservedError (409)
-        - 메시지허브가 이미 가져감: EvaluationSendAlreadyProcessingError (409)
+        - 취소할 줄이 없음: EvaluationSendNotReservedError (409)
+        - 이미 집었거나 메시지허브가 가져감: EvaluationSendAlreadyProcessingError (409)
         - 메시지허브에서 지우지 못함: EvaluationSendMsgHubFailedError (502)
         """
         async with in_transaction(DEFAULT_CONNECTION):
             dispatch, evaluation = await self._find_schedulable_evaluation(
                 checkup_result_id, evaluation_id, account
             )
-            reserved = await self.repository.find_reserved_send_schedule(
+            latest = await self.repository.get_latest_send_schedule(
                 dispatch.id, evaluation.small_checkup_id
             )
-            if reserved is None:
+            if latest is None or latest.status not in CANCELLABLE_SEND_STATUSES:
                 raise EvaluationSendNotReservedError(details=[{"evaluationId": evaluation_id}])
-            if self._sends_alimtalk(dispatch):
-                await self._delete_alimtalk(reserved, evaluation_id)
-            await self.repository.cancel_send_schedules(dispatch.id, evaluation.small_checkup_id)
+            await self._cancel_schedule(latest, evaluation_id)
+            # 다시 시도할 실패는 메시지허브에 줄이 없다
+            if latest.status == EvaluationSendStatus.RESERVED and self._sends_alimtalk(dispatch):
+                await self._delete_alimtalk(latest, evaluation_id)
             await self._sync_send_state(dispatch, account)
         logger.info(
             "evaluation_send_cancelled",
@@ -470,9 +484,16 @@ class EvaluationService:
         )
         return EvaluationSendScheduleResponse(
             evaluation_id=evaluation.id,
-            send_date=reserved.send_date,
+            send_date=latest.send_date,
             send_state=EvaluationSendStatus.CANCEL,
         )
+
+    async def _cancel_schedule(
+        self, schedule: CheckupResultEvaluationSendSchedule, evaluation_id: int
+    ) -> None:
+        """예약 줄을 취소로 끝낸다. 메시지허브에 넣으려고 이미 집은 예약이면 409."""
+        if not await self.repository.cancel_send_schedule(schedule.id):
+            raise EvaluationSendAlreadyProcessingError(details=[{"evaluationId": evaluation_id}])
 
     def _sends_alimtalk(self, dispatch: CheckupResultDispatch) -> bool:
         """메시지허브에 넣는 예약인가. 정보제공동의한 결과만 보낸다."""
@@ -765,6 +786,7 @@ def summarize_send_schedules(
             reserved=counter[EvaluationSendStatus.RESERVED],
             success=counter[EvaluationSendStatus.SUCCESS],
             fail=counter[EvaluationSendStatus.FAIL],
+            fail_retry=counter[EvaluationSendStatus.FAIL_RETRY],
             cancel=counter[EvaluationSendStatus.CANCEL],
             unset=max(evaluation_count - len(latest), 0),
         ),
@@ -856,6 +878,7 @@ def _visible_changer(
 _CLOSING_ACTIONS = {
     EvaluationSendStatus.SUCCESS: EvaluationSendAction.SENT,
     EvaluationSendStatus.FAIL: EvaluationSendAction.FAILED,
+    EvaluationSendStatus.FAIL_RETRY: EvaluationSendAction.FAILED_RETRY,
     EvaluationSendStatus.CANCEL: EvaluationSendAction.CANCELLED,
 }
 

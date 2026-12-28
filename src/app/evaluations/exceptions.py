@@ -59,7 +59,7 @@ class EvaluationNotSchedulableError(ConflictError):
 
 
 class EvaluationSendNotReservedError(ConflictError):
-    """예약 중인 발송만 취소한다. 성공·실패로 끝난 줄은 취소하지 않는다."""
+    """예약 중이거나 다시 시도할 발송만 취소한다. 성공·실패로 끝난 줄은 취소하지 않는다."""
 
     code = "EVALUATION_SEND_NOT_RESERVED"
     message = "취소할 발송 예약이 없습니다."
@@ -73,7 +73,7 @@ class EvaluationSendDateError(BadRequestError):
 
 
 class EvaluationSendAlreadyProcessingError(ConflictError):
-    """메시지허브가 이미 가져간 발송이라 바꾸거나 취소할 수 없다.
+    """메시지허브에 넣으려고 집었거나 메시지허브가 가져간 발송이라 바꾸거나 취소할 수 없다.
 
     details 에 판정 번호를 담는다.
     """

@@ -170,28 +170,25 @@ class EvaluationRepository:
             id=evaluation_id, dispatch_id=dispatch_id, level__isnull=False
         ).select_related("small_checkup")
 
-    async def find_reserved_send_schedule(
+    async def get_latest_send_schedule(
         self, dispatch_id: int, small_checkup_id: int
     ) -> CheckupResultEvaluationSendSchedule | None:
-        """검사항목의 예약 중인 줄. 없으면 None."""
+        """검사항목의 가장 나중 예약 줄. 그 줄이 항목의 지금 발송 상태다. 없으면 None."""
         return (
             await CheckupResultEvaluationSendSchedule.filter(
-                dispatch_id=dispatch_id,
-                small_checkup_id=small_checkup_id,
-                status=EvaluationSendStatus.RESERVED,
+                dispatch_id=dispatch_id, small_checkup_id=small_checkup_id
             )
             .order_by("-id")
             .first()
         )
 
-    async def reserve_send_schedule(
+    async def create_send_schedule(
         self, dispatch_id: int, small_checkup_id: int, send_date: date, account_id: int
     ) -> CheckupResultEvaluationSendSchedule:
-        """예약 중인 줄을 취소하고 새 예약 줄을 만든다. 트랜잭션 안에서 부른다.
+        """새 예약 줄을 만든다. 예약 중인 줄이 있으면 먼저 취소하고 부른다.
 
         한 줄이 예약 한 번이고 쌓인 줄이 곧 발송 이력이라, 날짜를 바꿔도 줄을 고치지 않는다.
         """
-        await self.cancel_send_schedules(dispatch_id, small_checkup_id)
         return await CheckupResultEvaluationSendSchedule.create(
             dispatch_id=dispatch_id,
             small_checkup_id=small_checkup_id,
@@ -228,13 +225,18 @@ class EvaluationRepository:
         ).update(status=status, updated_at=datetime.now(UTC))
         return updated > 0
 
-    async def cancel_send_schedules(self, dispatch_id: int, small_checkup_id: int) -> None:
-        """검사항목의 예약 중인 줄을 취소로 끝낸다. updated_at 이 곧 취소 시각이다."""
-        await CheckupResultEvaluationSendSchedule.filter(
-            dispatch_id=dispatch_id,
-            small_checkup_id=small_checkup_id,
-            status=EvaluationSendStatus.RESERVED,
+    async def cancel_send_schedule(self, schedule_id: int) -> bool:
+        """예약 줄을 취소로 끝낸다. updated_at 이 곧 취소 시각이다.
+
+        아직 집지 않은 예약과 다시 시도할 실패만 취소한다. 조건을 UPDATE 에 함께 걸어,
+        그사이 집은 예약은 건드리지 않는다 (False).
+        """
+        updated = await CheckupResultEvaluationSendSchedule.filter(
+            Q(status=EvaluationSendStatus.RESERVED, claimed_at__isnull=True)
+            | Q(status=EvaluationSendStatus.FAIL_RETRY),
+            id=schedule_id,
         ).update(status=EvaluationSendStatus.CANCEL, updated_at=datetime.now(UTC))
+        return updated > 0
 
     async def mark_evaluation_edited(self, dispatch_id: int) -> None:
         """발송일을 바꾼 시각을 유소견 수정 시각에 남긴다. 작성자는 바꾸지 않는다."""

@@ -2,6 +2,8 @@
 
 from datetime import UTC, datetime
 
+import pytest
+
 from app.db.models import (
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
@@ -178,51 +180,64 @@ async def test_update_evaluation_level_changes_level_only() -> None:
     assert saved.updated_at > evaluation.updated_at
 
 
-async def test_cancel_send_schedules_closes_reserved_only_with_cancel_time() -> None:
+async def test_cancel_send_schedule_closes_row_with_cancel_time() -> None:
     dispatch = await create_checkup_result_dispatch()
-    small_checkup = await create_small_checkup()
-    sent = await create_checkup_result_evaluation_send_schedule(
-        dispatch=dispatch, small_checkup=small_checkup, status=EvaluationSendStatus.SUCCESS
-    )
-    reserved = await create_checkup_result_evaluation_send_schedule(
-        dispatch=dispatch, small_checkup=small_checkup
-    )
+    reserved = await create_checkup_result_evaluation_send_schedule(dispatch=dispatch)
     other_item = await create_checkup_result_evaluation_send_schedule(dispatch=dispatch)
 
-    await _repository.cancel_send_schedules(dispatch.id, small_checkup.id)
+    assert await _repository.cancel_send_schedule(reserved.id) is True
 
-    rows = {
-        row.id: row
-        for row in await CheckupResultEvaluationSendSchedule.filter(dispatch_id=dispatch.id)
-    }
-    assert [rows[row.id].status for row in (sent, reserved, other_item)] == [
-        EvaluationSendStatus.SUCCESS,
-        EvaluationSendStatus.CANCEL,
-        EvaluationSendStatus.RESERVED,
-    ]
+    saved = await CheckupResultEvaluationSendSchedule.get(id=reserved.id)
+    assert saved.status == EvaluationSendStatus.CANCEL
     # 취소 시각이 상세의 "상태가 바뀐 시각"이다
-    assert rows[reserved.id].updated_at > reserved.updated_at
+    assert saved.updated_at > reserved.updated_at
+    other = await CheckupResultEvaluationSendSchedule.get(id=other_item.id)
+    assert other.status == EvaluationSendStatus.RESERVED
 
 
-async def test_find_reserved_send_schedule_reads_reserved_row() -> None:
+@pytest.mark.parametrize(
+    ("status", "is_claimed", "expected"),
+    [
+        # 집은 예약은 메시지허브에 들어갔을 수 있어 취소하지 않는다
+        (EvaluationSendStatus.RESERVED, True, False),
+        # 집었다가 넣지 못한 것으로 확인된 실패는 취소한다
+        (EvaluationSendStatus.FAIL_RETRY, True, True),
+        (EvaluationSendStatus.SUCCESS, False, False),
+        (EvaluationSendStatus.FAIL, False, False),
+    ],
+)
+async def test_cancel_send_schedule_checks_status_and_claim(
+    status: EvaluationSendStatus, is_claimed: bool, expected: bool
+) -> None:
+    schedule = await create_checkup_result_evaluation_send_schedule(status=status)
+    if is_claimed:
+        await CheckupResultEvaluationSendSchedule.filter(id=schedule.id).update(
+            claimed_at=datetime.now(UTC)
+        )
+
+    assert await _repository.cancel_send_schedule(schedule.id) is expected
+
+    saved = await CheckupResultEvaluationSendSchedule.get(id=schedule.id)
+    assert saved.status == (EvaluationSendStatus.CANCEL if expected else status)
+
+
+async def test_get_latest_send_schedule_reads_last_row_of_item() -> None:
     dispatch = await create_checkup_result_dispatch()
     small_checkup = await create_small_checkup()
     await create_checkup_result_evaluation_send_schedule(
-        dispatch=dispatch, small_checkup=small_checkup, status=EvaluationSendStatus.CANCEL
+        dispatch=dispatch, small_checkup=small_checkup, status=EvaluationSendStatus.FAIL_RETRY
     )
-    reserved = await create_checkup_result_evaluation_send_schedule(
+    last = await create_checkup_result_evaluation_send_schedule(
         dispatch=dispatch, small_checkup=small_checkup
     )
-    done = await create_small_checkup()
-    await create_checkup_result_evaluation_send_schedule(
-        dispatch=dispatch, small_checkup=done, status=EvaluationSendStatus.SUCCESS
-    )
+    await create_checkup_result_evaluation_send_schedule(dispatch=dispatch)
 
-    found = await _repository.find_reserved_send_schedule(dispatch.id, small_checkup.id)
+    found = await _repository.get_latest_send_schedule(dispatch.id, small_checkup.id)
 
     assert found is not None
-    assert found.id == reserved.id
-    assert await _repository.find_reserved_send_schedule(dispatch.id, done.id) is None
+    assert found.id == last.id
+    unset = await create_small_checkup()
+    assert await _repository.get_latest_send_schedule(dispatch.id, unset.id) is None
 
 
 async def test_find_send_schedules_with_registrant_reads_relations() -> None:

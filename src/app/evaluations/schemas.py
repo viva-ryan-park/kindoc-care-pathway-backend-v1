@@ -108,6 +108,7 @@ class EvaluationSendCount(Schema):
     reserved: int = Field(description="예약")
     success: int = Field(description="발송 성공")
     fail: int = Field(description="발송 실패")
+    fail_retry: int = Field(description="발송 실패(재시도). 메시지허브에 넣지 못해 다시 시도한다")
     cancel: int = Field(description="취소")
     unset: int = Field(description="미지정. 판정 항목 가운데 예약 줄이 없는 것")
 

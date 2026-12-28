@@ -434,6 +434,51 @@ async def test_set_send_schedule_when_old_row_taken_returns_409(client: AsyncCli
     assert await _ums_rows() == [(_client_key(old.id), "request")]
 
 
+async def test_send_schedule_claimed_row_returns_409(client: AsyncClient) -> None:
+    # 메시지허브에 넣으려고 집은 예약은 바꾸거나 취소하지 않는다
+    _admin, headers = await _admin_headers(client)
+    dispatch, (evaluation,) = await _given(EvaluationState.SENDING)
+    old = await _given_schedule(dispatch, evaluation, EvaluationSendStatus.RESERVED)
+    await CheckupResultEvaluationSendSchedule.filter(id=old.id).update(claimed_at=datetime.now(UTC))
+
+    changed = await _set(client, headers, dispatch, evaluation.id, _TODAY)
+    cancelled = await client.post(_url(dispatch, evaluation.id, cancel=True), headers=headers)
+
+    for response in (changed, cancelled):
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "EVALUATION_SEND_ALREADY_PROCESSING"
+        assert response.json()["error"]["details"] == [{"evaluationId": evaluation.id}]
+    assert [row[2] for row in await _schedules(dispatch)] == [EvaluationSendStatus.RESERVED]
+    assert await _ums_rows() == [(_client_key(old.id), "ready")]
+
+
+async def test_set_send_schedule_after_fail_retry_keeps_failed_row(client: AsyncClient) -> None:
+    _admin, headers = await _admin_headers(client)
+    dispatch, (evaluation,) = await _given(EvaluationState.SENDING)
+    await _given_schedule(dispatch, evaluation, EvaluationSendStatus.FAIL_RETRY)
+
+    response = await _set(client, headers, dispatch, evaluation.id, _TODAY)
+
+    assert response.status_code == 200, response.text
+    # 넣지 못한 줄은 이력으로 남는다
+    assert [row[2] for row in await _schedules(dispatch)] == [
+        EvaluationSendStatus.FAIL_RETRY,
+        EvaluationSendStatus.RESERVED,
+    ]
+
+
+async def test_cancel_send_schedule_cancels_fail_retry(client: AsyncClient) -> None:
+    _admin, headers = await _admin_headers(client)
+    dispatch, (evaluation,) = await _given(EvaluationState.SENDING)
+    await _given_schedule(dispatch, evaluation, EvaluationSendStatus.FAIL_RETRY)
+
+    response = await client.post(_url(dispatch, evaluation.id, cancel=True), headers=headers)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["sendState"] == "CANCEL"
+    assert [row[2] for row in await _schedules(dispatch)] == [EvaluationSendStatus.CANCEL]
+
+
 async def test_set_send_schedule_without_template_returns_502(client: AsyncClient) -> None:
     _admin, headers = await _admin_headers(client)
     dispatch, (evaluation,) = await _given()

@@ -107,6 +107,24 @@ async def test_list_send_schedule_logs_expands_rows_into_events(client: AsyncCli
     assert await AccessLog.all().count() == 0
 
 
+async def test_list_send_schedule_logs_shows_fail_retry(client: AsyncClient) -> None:
+    admin = await create_account(account_role=AccountRole.ADMIN)
+    dispatch = await create_checkup_result_dispatch()
+    await _given_schedule(
+        dispatch,
+        await create_small_checkup(),
+        EvaluationSendStatus.FAIL_RETRY,
+        created_hour=1,
+        closed_hour=2,
+    )
+
+    response = await client.get(
+        _url(dispatch.checkup_result_id), headers=await _headers(client, admin)
+    )
+
+    assert [log["action"] for log in response.json()["data"]] == ["FAILED_RETRY", "REGISTERED"]
+
+
 async def test_list_send_schedule_logs_without_rows_returns_empty(client: AsyncClient) -> None:
     dispatch = await create_checkup_result_dispatch()
     headers = await _headers(client, await create_account(account_role=AccountRole.ADMIN))
