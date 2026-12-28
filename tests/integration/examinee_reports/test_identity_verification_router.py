@@ -26,7 +26,7 @@ from tests.factories.checkup_centers import create_checkup_center
 from tests.factories.checkup_results import create_checkup_result, create_checkup_result_dispatch
 from tests.logins import post_login
 
-_URL = "/api/v1/examinee-reports"
+_URL = "/api/v1/examinee-reports/follow-up"
 _VERIFICATION_ID = "imp_123456789012"
 
 
@@ -107,6 +107,20 @@ async def test_get_entrance_returns_only_center_name(
     assert response.json()["data"] == {"centerName": "강남센터"}
 
 
+@pytest.mark.parametrize(
+    ("method", "suffix"),
+    [("GET", ""), ("POST", "/identity-verifications"), ("GET", "/report")],
+)
+async def test_path_without_report_type_returns_404(
+    client: AsyncClient, checkup_result: CheckupResult, method: str, suffix: str
+) -> None:
+    response = await client.request(
+        method, f"/api/v1/examinee-reports/{checkup_result.result_key}{suffix}"
+    )
+
+    assert response.status_code == 404
+
+
 async def test_verify_identity_sets_cookie_for_thirty_minutes(
     client: AsyncClient, checkup_result: CheckupResult, portone: _FakePortone
 ) -> None:
@@ -126,7 +140,7 @@ async def test_verify_identity_sets_cookie_for_thirty_minutes(
         "secure",
         "samesite=strict",
         "max-age=1800",
-        f"path=/api/v1/examinee-reports/{checkup_result.result_key}",
+        f"path=/api/v1/examinee-reports/follow-up/{checkup_result.result_key}",
     }
     claims = decode_examinee_token(token, TEST_JWT_SECRET)
     assert (claims.report_key, claims.expires_at) == (checkup_result.result_key, expires_at)

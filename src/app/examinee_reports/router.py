@@ -14,11 +14,12 @@ from app.examinee_reports.schemas import (
 from app.examinee_reports.service import ExamineeReportService
 
 # 계정 로그인 없이 부르는 수검자 전용 API. 관리자·병원 담당자의 토큰은 보지 않는다.
-router = APIRouter(prefix="/examinee-reports", tags=["수검자 보고서"])
+# 보고서 종류마다 경로를 나눈다. 여기는 추적관찰 보고서다.
+router = APIRouter(prefix="/examinee-reports/follow-up", tags=["수검자 보고서"])
 
 # 본인인증을 마친 상태. 화면 스크립트가 읽을 수 없고(HttpOnly), 인증한 보고서 경로에만 실린다.
 EXAMINEE_COOKIE_NAME = "pathway_examinee_token"
-_COOKIE_PATH = "/api/v1/examinee-reports"
+_COOKIE_PATH = "/api/v1/examinee-reports/follow-up"
 
 _ReportKey = Path(alias="reportKey", max_length=36, description="알림톡 링크에 든 보고서 키")
 

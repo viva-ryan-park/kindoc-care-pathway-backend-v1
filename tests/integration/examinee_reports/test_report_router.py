@@ -33,7 +33,7 @@ from tests.factories.checkup_results import (
 from tests.integration.conftest import FakeHealthAge, health_age
 from tests.logins import post_login
 
-_URL = "/api/v1/examinee-reports"
+_URL = "/api/v1/examinee-reports/follow-up"
 
 
 @pytest.fixture
