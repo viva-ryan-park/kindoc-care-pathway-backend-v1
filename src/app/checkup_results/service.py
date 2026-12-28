@@ -42,7 +42,6 @@ from app.enums.checkup_results import (
     CHANGE_MARKED_EVALUATION_STATES,
     CONFIRMED_EVALUATION_STATES,
     ReservationType,
-    SendState,
     SummaryKind,
 )
 from app.health_ages.service import HealthAgeService
@@ -123,8 +122,7 @@ class CheckupResultService:
 
         검사는 개별 등록과 같고, 같은 결과가 있을 때만 다르다.
         결과 값을 모두 바꾼다. 발송 상태와 관계없이 덮어쓰고, 발송 상태와 발송일은 그대로 둔다.
-        검사값이 바뀌면 예약 후 결과 변경, 정정 발송 필요, 확정 후 결과 변경을 켜고
-        저장된 건강나이를 지운다.
+        검사값이 바뀌면 확정 후 결과 변경을 켜고 저장된 건강나이를 지운다.
         병원 소견은 지금과 다를 때만 한 줄 더하고, 비어 있으면 그대로 둔다.
         """
         prepared = await self._prepare(data, account)
@@ -166,7 +164,7 @@ class CheckupResultService:
 
         결과 값은 모두 바꾼다.
         발송 상태와 관계없이 고치고, 발송 상태와 발송일은 그대로 둔다.
-        검사값이 바뀌면 예약 후 결과 변경, 정정 발송 필요, 확정 후 결과 변경을 켠다.
+        검사값이 바뀌면 확정 후 결과 변경을 켠다.
         검사값·성별·생년월일·검진일이 바뀌면 저장된 건강나이를 지운다.
         저장한 뒤 AI 서버에 큐 재등록을 보낸다 (못 보내도 수정은 성공).
         병원 소견이 지금과 다르면 한 줄 더한다(지우면 빈 글).
@@ -272,15 +270,9 @@ class CheckupResultService:
     async def _mark_value_changed(self, dispatch: CheckupResultDispatch) -> None:
         """검사값이 바뀐 것을 담당자가 알게 표시한다 (위험통제).
 
-        예약할 때 확인한 결과와 다른 결과가 나가거나, 수검자가 고치기 전 결과를 받은 채로
-        남거나, 확정한 유소견이 고치기 전 판정으로 남는 것을 막는다.
-        표시는 따로 켜지고 함께 켜질 수 있다.
+        확정한 유소견이 고치기 전 판정으로 남는 것을 막는다.
         진행 상태를 잠근 트랜잭션 안에서 부른다.
         """
-        if dispatch.send_state == SendState.WAIT:
-            await self.repository.mark_changed_after_reservation(dispatch.id)
-        if await self.repository.has_been_sent(dispatch.id):
-            await self.repository.mark_correction_send_required(dispatch.id)
         if dispatch.evaluation_state in CHANGE_MARKED_EVALUATION_STATES:
             await self.repository.mark_changed_after_confirm(dispatch.id)
 

@@ -98,7 +98,6 @@ class FollowUpReportService:
             checkup_type=query.checkup_type,
             resv_type=query.resv_type,
             center_codes=query.center_codes,
-            is_correction_send_required=query.is_correction_send_required,
             center_ids=await self.center_service.find_accessible_center_ids(account),
         )
         page = await self.repository.find_dispatches_paged(list_filter, query.send_state, query)
@@ -283,8 +282,6 @@ def _to_list_item(
         send_state=follow_up_send_state(dispatch),
         edited_at=dispatch.last_edited_at,
         send_date=dispatch.send_date,
-        is_changed_after_reservation=dispatch.is_changed_after_reservation,
-        is_correction_send_required=dispatch.is_correction_send_required,
         account_name=None if dispatch.account is None else dispatch.account.name,
     )
 
