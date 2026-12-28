@@ -20,6 +20,4 @@
 1. 발송성공으로 바꿀 때 발송 상태 이력에 `SEND` / `SUCCESS` 줄을 남긴다. 정정 발송 필요를 켜는 조건이 이 줄을 본다.
 2. 발송성공으로 바꿀 때 `is_correction_send_required` 를 끈다.
 3. 발송하기 전에 `HealthAgeService.fill_health_ages` 로 빈 건강나이를 채운다. AI 서버를 부르므로 트랜잭션 밖에서 한다.
-4. 발송성공으로 바꾸는 트랜잭션 안에서 `FollowUpReportService.save_sent_report` 를 부른다.
-   그 시점의 보고서 한 벌이 `sent_follow_up_reports` 에 한 행으로 쌓인다. 수검자 보고서는 이 행을 쓰지 않고 지금 검진 결과로 만든다.
-5. 예약 후 결과 변경이 켜진 채 발송일이 된 건을 어떻게 할지 정한다. **확인 필요**
+4. 예약 후 결과 변경이 켜진 채 발송일이 된 건을 어떻게 할지 정한다. **확인 필요**

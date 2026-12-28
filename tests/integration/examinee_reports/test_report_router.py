@@ -110,6 +110,8 @@ async def test_get_report_returns_same_content_as_follow_up_report_and_records_v
     assert "set-cookie" not in response.headers
     assert response.headers["cache-control"] == "no-store"
     assert await _logs() == [(checkup_result.id, "VIEW")]
+    for identity in ("홍길동", "1980-01-02", "01012345678", checkup_result.result_key):
+        assert identity not in response.text
     # 병원 담당자가 보는 추적관찰 보고서와 칸·값이 모두 같고 검진 결과 번호만 없다
     follow_up_report = await _get_follow_up_report(client, checkup_result)
     assert follow_up_report.pop("id") == checkup_result.id

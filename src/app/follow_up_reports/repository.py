@@ -1,5 +1,4 @@
 from datetime import UTC, date, datetime
-from typing import Any
 
 from fastapi_pagination import Page
 from tortoise.expressions import Case, Q, When
@@ -11,7 +10,6 @@ from app.db.models import (
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
     CheckupResultSummary,
-    SentFollowUpReport,
 )
 from app.enums.checkup_results import (
     DispatchStateType,
@@ -110,13 +108,6 @@ class FollowUpReportRepository:
             )
             .order_by("-id")
             .first()
-        )
-
-    async def create_sent_report(
-        self, checkup_result_id: int, report: dict[str, Any], sent_at: datetime
-    ) -> SentFollowUpReport:
-        return await SentFollowUpReport.create(
-            checkup_result_id=checkup_result_id, report=report, sent_at=sent_at
         )
 
     async def find_state_logs(self, dispatch_id: int) -> list[CheckupResultDispatchStateLog]:
