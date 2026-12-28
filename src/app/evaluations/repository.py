@@ -218,6 +218,56 @@ class EvaluationRepository:
             dispatch_id__in=dispatch_ids, status=EvaluationSendStatus.RESERVED
         ).order_by("id")
 
+    async def find_due_send_schedules(
+        self, oldest: date, latest: date
+    ) -> list[CheckupResultEvaluationSendSchedule]:
+        """발송일이 이 기간(양끝 포함)이고 아직 집지 않은 예약 줄. 먼저 만든 줄부터."""
+        return await CheckupResultEvaluationSendSchedule.filter(
+            status=EvaluationSendStatus.RESERVED,
+            claimed_at__isnull=True,
+            send_date__gte=oldest,
+            send_date__lte=latest,
+        ).order_by("id")
+
+    async def claim_send_schedule(self, schedule_id: int, claimed_at: datetime) -> bool:
+        """예약 줄을 집는다. 다른 서버가 먼저 집었거나 그사이 취소됐으면 False.
+
+        조건을 UPDATE 에 함께 걸어 여러 서버가 함께 돌아도 하나만 집는다. updated_at 은 상세의
+        "상태가 바뀐 시각"이라 건드리지 않는다.
+        """
+        updated = await CheckupResultEvaluationSendSchedule.filter(
+            id=schedule_id, status=EvaluationSendStatus.RESERVED, claimed_at__isnull=True
+        ).update(claimed_at=claimed_at)
+        return updated > 0
+
+    async def get_send_schedule(self, schedule_id: int) -> CheckupResultEvaluationSendSchedule:
+        """예약 줄 하나. 알림톡 값에 쓰는 진행 상태·검진 결과·센터·소분류를 함께 읽는다."""
+        return await CheckupResultEvaluationSendSchedule.get(id=schedule_id).select_related(
+            "dispatch__checkup_result__center", "small_checkup"
+        )
+
+    async def mark_send_schedule_registered(
+        self, schedule_id: int, registered_at: datetime
+    ) -> None:
+        """메시지허브에 넣은 시각을 남긴다. 상태는 발송예약 그대로다."""
+        await CheckupResultEvaluationSendSchedule.filter(id=schedule_id).update(
+            msghub_registered_at=registered_at
+        )
+
+    async def find_unconfirmed_send_schedules(
+        self, claimed_before: datetime
+    ) -> list[CheckupResultEvaluationSendSchedule]:
+        """이 시각 전에 집었는데 메시지허브에 들어갔는지 모르는 예약 줄."""
+        return (
+            await CheckupResultEvaluationSendSchedule.filter(
+                status=EvaluationSendStatus.RESERVED,
+                claimed_at__lt=claimed_before,
+                msghub_registered_at__isnull=True,
+            )
+            .select_related("dispatch")
+            .order_by("id")
+        )
+
     async def finish_send_schedule(self, schedule_id: int, status: EvaluationSendStatus) -> bool:
         """예약 중인 줄을 발송 결과로 끝낸다. 그사이 취소·변경된 줄은 건드리지 않는다 (False)."""
         updated = await CheckupResultEvaluationSendSchedule.filter(

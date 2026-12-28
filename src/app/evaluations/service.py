@@ -2,7 +2,7 @@ import csv
 import io
 from collections import Counter
 from collections.abc import Iterable, Sequence
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 from loguru import logger
 from tortoise.transactions import in_transaction
@@ -19,6 +19,7 @@ from app.db.models import (
     CheckupResultDispatchStateLog,
     CheckupResultEvaluation,
     CheckupResultEvaluationSendSchedule,
+    SmallCheckup,
 )
 from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
@@ -94,6 +95,16 @@ CANCELLABLE_SEND_STATUSES = frozenset(
 # 유소견 안내 알림톡 템플릿 행
 ALIMTALK_MSG_TYPE = "EVALUATION_SEND_SCHEDULE"
 ALIMTALK_SEND_TYPE = "KAKAO"
+# 하루에 메시지허브에 넣는 횟수와 간격. 발송 시각이 14시면 14·15·16시다
+_DAILY_SEND_ATTEMPTS = 3
+_SEND_ATTEMPT_INTERVAL = timedelta(hours=1)
+# 발송일을 포함해 이 날수 동안 넣는다
+SEND_RETRY_DAYS = 3
+# 발송 작업이 도는 간격
+SEND_CYCLE_INTERVAL = timedelta(minutes=10)
+# 집은 뒤 이만큼 지나도 넣은 시각이 없으면 들어갔는지 확인한다. 지금 넣는 중인 줄을 건드리지
+# 않으면서 다음 바퀴에는 반드시 걸리도록 도는 간격보다 짧게 둔다
+_UNCONFIRMED_AFTER = timedelta(minutes=5)
 # 상태를 고르지 않고 내려받을 때 넣는 상태
 DOWNLOAD_EVALUATION_STATES = (
     EvaluationState.AI_SUCCESS,
@@ -501,7 +512,7 @@ class EvaluationService:
 
     def _client_key(self, schedule_id: int) -> str:
         """알림톡 키. 예약 줄 하나에 하나다."""
-        return f"evs-{self.environment}-{schedule_id}"
+        return alimtalk_client_key(self.environment, schedule_id)
 
     async def _find_template_code(self, evaluation_id: int) -> str:
         notification = await self.repository.find_notification(
@@ -525,7 +536,7 @@ class EvaluationService:
             client_key=client_key,
             template_code=template_code,
             phone=dispatch.target_phone,
-            kv=build_alimtalk_kv(dispatch, evaluation, self.adoc_web_url),
+            kv=build_alimtalk_kv(dispatch, evaluation.small_checkup, self.adoc_web_url),
             req_date=datetime.combine(schedule.send_date, self.send_time, tzinfo=KST),
         )
         try:
@@ -583,19 +594,8 @@ class EvaluationService:
         self, dispatch: CheckupResultDispatch, account: CurrentAccount
     ) -> None:
         """예약을 바꾼 뒤 유소견 상태를 다시 정하고 유소견 수정 시각을 채운다."""
-        await self._derive_evaluation_state(dispatch, account.id)
+        await _change_derived_state(self.repository, dispatch, account.id)
         await self.repository.mark_evaluation_edited(dispatch.id)
-
-    async def _derive_evaluation_state(
-        self, dispatch: CheckupResultDispatch, account_id: int | None
-    ) -> bool:
-        """예약 줄로 유소견 상태를 다시 정한다. 바뀌면 이력을 남기고 True. 변경자 None 은 시스템."""
-        schedules = await self.repository.find_send_schedules([dispatch.id])
-        evaluation_state = derive_evaluation_state(latest_send_schedules(schedules))
-        if evaluation_state == dispatch.evaluation_state:
-            return False
-        await self.repository.change_evaluation_state(dispatch.id, evaluation_state, account_id)
-        return True
 
     async def _sync_send_results(self, dispatches: Sequence[CheckupResultDispatch]) -> bool:
         """발송 시각이 지난 예약 줄의 메시지허브 결과를 읽어 성공·실패로 끝낸다.
@@ -643,7 +643,7 @@ class EvaluationService:
                     targets[dispatch_id].checkup_result_id
                 )
                 if locked is not None and locked.evaluation_state in SCHEDULABLE_EVALUATION_STATES:
-                    await self._derive_evaluation_state(locked, None)
+                    await _change_derived_state(self.repository, locked, None)
         logger.info(
             "evaluation_send_results_synced",
             client_keys=list(results),
@@ -736,6 +736,169 @@ class EvaluationService:
         ):
             raise CheckupResultAccessDeniedError()
         return dispatch, accessible_center_ids
+
+
+class EvaluationSendService:
+    """유소견 안내 알림톡 발송 작업. 사용자 요청이 아니라 서버가 정해진 간격으로 부른다."""
+
+    def __init__(
+        self,
+        repository: EvaluationRepository,
+        msghub_client: MsgHubClient,
+        *,
+        environment: str,
+        adoc_web_url: str | None,
+        send_time: time,
+    ) -> None:
+        self.repository = repository
+        self.msghub_client = msghub_client
+        self.environment = environment
+        self.adoc_web_url = adoc_web_url
+        self.send_time = send_time
+
+    async def register_due_schedules(self, now: datetime) -> None:
+        """넣는 시각이면 발송일이 된 예약을 하나씩 메시지허브에 넣는다.
+
+        발송일을 포함해 3일 동안, 하루 세 번 넣는다. 한 건의 실패가 다른 건을 막지 않는다.
+        """
+        if not self.msghub_client.enabled or not is_send_attempt_time(now, self.send_time):
+            return
+        today = now.astimezone(KST).date()
+        schedules = await self.repository.find_due_send_schedules(
+            today - timedelta(days=SEND_RETRY_DAYS - 1), today
+        )
+        if not schedules:
+            return
+        notification = await self.repository.find_notification(
+            ALIMTALK_MSG_TYPE, ALIMTALK_SEND_TYPE
+        )
+        template_code = notification.template_code if notification else None
+        if not template_code:
+            logger.error("evaluation_alimtalk_template_missing", msg_type=ALIMTALK_MSG_TYPE)
+        for schedule in schedules:
+            try:
+                await self._register_schedule(schedule.id, template_code)
+            except Exception:
+                logger.opt(exception=True).error(
+                    "evaluation_send_register_failed", schedule_id=schedule.id
+                )
+
+    async def _register_schedule(self, schedule_id: int, template_code: str | None) -> None:
+        """예약 하나를 집어 메시지허브에 넣는다. 이름·전화번호는 지금 값을 쓴다.
+
+        - 다른 서버가 먼저 집었거나 그사이 취소됨: 아무것도 하지 않는다
+        - 정보제공동의가 아님: 넣지 않고 발송취소
+        - 템플릿이 없음: 발송실패(재시도)
+        - 넣다가 오류: 들어갔는지 알 수 없어 집은 채로 둔다. 다음 바퀴에 확인한다
+        """
+        if not await self.repository.claim_send_schedule(schedule_id, datetime.now(UTC)):
+            return
+        schedule = await self.repository.get_send_schedule(schedule_id)
+        dispatch = schedule.dispatch
+        if not dispatch.is_third_party:
+            await self._finish_schedule(schedule, EvaluationSendStatus.CANCEL)
+            return
+        if not template_code:
+            await self._finish_schedule(schedule, EvaluationSendStatus.FAIL_RETRY)
+            return
+        client_key = alimtalk_client_key(self.environment, schedule_id)
+        registered_at = datetime.now(UTC)
+        try:
+            await self.msghub_client.register(
+                MsgHubMessage(
+                    client_key=client_key,
+                    template_code=template_code,
+                    phone=dispatch.target_phone,
+                    kv=build_alimtalk_kv(dispatch, schedule.small_checkup, self.adoc_web_url),
+                    req_date=registered_at,
+                )
+            )
+        except MsgHubRequestError:
+            logger.warning("evaluation_alimtalk_register_unconfirmed", client_key=client_key)
+            return
+        await self.repository.mark_send_schedule_registered(schedule_id, registered_at)
+
+    async def confirm_claimed_schedules(self, now: datetime) -> None:
+        """집었는데 들어갔는지 모르는 예약을 메시지허브에서 찾아본다.
+
+        있으면 넣은 것으로 남기고 결과를 기다린다. 없으면 발송실패(재시도)다.
+        메시지허브를 읽지 못하면 그대로 두고 다음 바퀴에 다시 본다.
+        """
+        if not self.msghub_client.enabled:
+            return
+        # 조회와 저장이 시간대를 바꾸지 않아 UTC 로 맞춘다
+        now = now.astimezone(UTC)
+        schedules = {
+            alimtalk_client_key(self.environment, schedule.id): schedule
+            for schedule in await self.repository.find_unconfirmed_send_schedules(
+                now - _UNCONFIRMED_AFTER
+            )
+        }
+        if not schedules:
+            return
+        try:
+            registered = await self.msghub_client.find_registered_client_keys(
+                list(schedules), _log_months(schedule.send_date for schedule in schedules.values())
+            )
+        except MsgHubRequestError:
+            logger.warning("evaluation_send_confirm_failed", client_keys=list(schedules))
+            return
+        for client_key, schedule in schedules.items():
+            try:
+                if client_key in registered:
+                    await self.repository.mark_send_schedule_registered(
+                        schedule.id, schedule.claimed_at or now
+                    )
+                else:
+                    await self._finish_schedule(schedule, EvaluationSendStatus.FAIL_RETRY)
+            except Exception:
+                logger.opt(exception=True).error(
+                    "evaluation_send_confirm_failed", client_keys=[client_key]
+                )
+
+    async def _finish_schedule(
+        self, schedule: CheckupResultEvaluationSendSchedule, status: EvaluationSendStatus
+    ) -> None:
+        """예약 줄을 끝내고 유소견 상태를 시스템으로 다시 정한다. 유소견 수정 시각은 그대로다."""
+        async with in_transaction(DEFAULT_CONNECTION):
+            dispatch = await self.repository.find_dispatch_for_update(
+                schedule.dispatch.checkup_result_id
+            )
+            if not await self.repository.finish_send_schedule(schedule.id, status):
+                return
+            if dispatch is not None and dispatch.evaluation_state in SCHEDULABLE_EVALUATION_STATES:
+                await _change_derived_state(self.repository, dispatch, None)
+        logger.info("evaluation_send_finished", schedule_id=schedule.id, status=status)
+
+
+async def _change_derived_state(
+    repository: EvaluationRepository, dispatch: CheckupResultDispatch, account_id: int | None
+) -> bool:
+    """예약 줄로 유소견 상태를 다시 정한다. 바뀌면 이력을 남기고 True. 변경자 None 은 시스템."""
+    schedules = await repository.find_send_schedules([dispatch.id])
+    evaluation_state = derive_evaluation_state(latest_send_schedules(schedules))
+    if evaluation_state == dispatch.evaluation_state:
+        return False
+    await repository.change_evaluation_state(dispatch.id, evaluation_state, account_id)
+    return True
+
+
+def is_send_attempt_time(now: datetime, send_time: time) -> bool:
+    """지금 도는 바퀴가 메시지허브에 넣는 바퀴인가.
+
+    넣는 시각(발송 시각부터 한 시간 간격 세 번)마다 도는 간격만큼 열어, 10분마다 돌면 시각마다
+    한 바퀴만 넣는다.
+    """
+    first = datetime.combine(now.astimezone(KST).date(), send_time, tzinfo=KST)
+    return any(
+        timedelta() <= now - (first + _SEND_ATTEMPT_INTERVAL * attempt) < SEND_CYCLE_INTERVAL
+        for attempt in range(_DAILY_SEND_ATTEMPTS)
+    )
+
+
+def alimtalk_client_key(environment: str, schedule_id: int) -> str:
+    """알림톡 키. 예약 줄 하나에 하나다. 메시지허브의 PK 라 같은 예약이 두 번 들어가지 않는다."""
+    return f"evs-{environment}-{schedule_id}"
 
 
 def derive_evaluation_state(
@@ -936,7 +1099,7 @@ def _log_months(send_dates: Iterable[date]) -> list[date]:
 
 def build_alimtalk_kv(
     dispatch: CheckupResultDispatch,
-    evaluation: CheckupResultEvaluation,
+    small_checkup: SmallCheckup,
     adoc_web_url: str | None,
 ) -> dict[str, str]:
     """알림톡 치환 값. 키는 템플릿의 #{...} 와 같다.
@@ -953,7 +1116,7 @@ def build_alimtalk_kv(
         "confirm_date": to_kst(checkup_result.checkup_date).date().isoformat(),
         "center_name": center.name_kor,
         "center_tel": center.tel,
-        "evaluation_checkup": evaluation.small_checkup.name,
+        "evaluation_checkup": small_checkup.name,
         "hospital_additional_list": f"{host}/hospital/list/{center.code}?",
     }
 

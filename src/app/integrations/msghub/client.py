@@ -104,22 +104,46 @@ class MsgHubClient:
         """
         if not self.enabled or not client_keys:
             return {}
-        db = UmsMsg._meta.db
         try:
             rows = await UmsMsg.filter(
                 client_key__in=client_keys, msg_status=COMPLETE_STATUS
             ).values_list("client_key", "done_code")
             results = {str(key): str(code or "") for key, code in rows}
-            names = sorted({f"UMS_LOG_{month:%Y%m}" for month in months})
-            existing = await db.execute_query_dict(_existing_tables_sql(len(names)), names)
-            for name in sorted(row["name"] for row in existing):
-                found = await db.execute_query_dict(
-                    _log_results_sql(name, len(client_keys)), client_keys
-                )
-                results.update({row["client_key"]: row["done_code"] or "" for row in found})
+            results.update(await _find_log_results(client_keys, months))
         except BaseORMException as error:
             raise MsgHubRequestError("find_results") from error
         return results
+
+    async def find_registered_client_keys(
+        self, client_keys: list[str], months: list[date]
+    ) -> set[str]:
+        """넘긴 키 가운데 메시지허브에 들어간 키. 발송 단계와 상관없이 본다.
+
+        에이전트가 읽는 사이에 줄을 로그 테이블로 옮겨도 놓치지 않게 UMS_MSG 를 먼저 읽는다.
+        접속 정보가 없으면 빈 집합.
+        """
+        if not self.enabled or not client_keys:
+            return set()
+        try:
+            keys = await UmsMsg.filter(client_key__in=client_keys).values_list(
+                "client_key", flat=True
+            )
+            logged = await _find_log_results(client_keys, months)
+        except BaseORMException as error:
+            raise MsgHubRequestError("find_registered") from error
+        return {str(key) for key in keys} | set(logged)
+
+
+async def _find_log_results(client_keys: list[str], months: list[date]) -> dict[str, str]:
+    """넘긴 달들의 로그 테이블에 있는 키와 결과 코드. 없는 로그 테이블은 건너뛴다."""
+    db = UmsMsg._meta.db
+    names = sorted({f"UMS_LOG_{month:%Y%m}" for month in months})
+    existing = await db.execute_query_dict(_existing_tables_sql(len(names)), names)
+    results: dict[str, str] = {}
+    for name in sorted(row["name"] for row in existing):
+        found = await db.execute_query_dict(_log_results_sql(name, len(client_keys)), client_keys)
+        results.update({row["client_key"]: row["done_code"] or "" for row in found})
+    return results
 
 
 def _existing_tables_sql(count: int) -> str:

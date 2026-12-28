@@ -45,6 +45,7 @@ from app.evaluations.service import (
     EvaluationService,
     _log_months,
     derive_evaluation_state,
+    is_send_attempt_time,
     summarize_send_schedules,
     write_evaluation_csv,
 )
@@ -281,6 +282,28 @@ def test_derive_evaluation_state_otherwise_is_sending(
     latest: dict[int, CheckupResultEvaluationSendSchedule],
 ) -> None:
     assert derive_evaluation_state(latest) == EvaluationState.SENDING
+
+
+@pytest.mark.parametrize(
+    ("hour", "minute", "expected"),
+    [
+        (13, 59, False),
+        (14, 0, True),
+        (14, 9, True),
+        # 같은 시각에 두 바퀴 넣지 않는다
+        (14, 10, False),
+        (15, 0, True),
+        (16, 9, True),
+        (16, 10, False),
+        (17, 0, False),
+    ],
+)
+def test_is_send_attempt_time_opens_three_times_a_day(
+    hour: int, minute: int, expected: bool
+) -> None:
+    now = datetime(2026, 12, 24, hour, minute, tzinfo=KST).astimezone(UTC)
+
+    assert is_send_attempt_time(now, time(14, 0)) is expected
 
 
 async def test_set_send_schedule_in_prod_rejects_today(

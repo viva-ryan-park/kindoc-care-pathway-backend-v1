@@ -72,3 +72,17 @@ async def test_find_results_db_error_raises_request_error() -> None:
         await MsgHubClient(enabled=True).find_results(["evs-test-1"], [])
 
     assert error.value.action == "find_results"
+
+
+async def test_find_registered_db_error_raises_request_error() -> None:
+    with pytest.raises(MsgHubRequestError) as error:
+        await MsgHubClient(enabled=True).find_registered_client_keys(["evs-test-1"], [])
+
+    assert error.value.action == "find_registered"
+
+
+async def test_find_registered_disabled_or_empty_returns_empty() -> None:
+    disabled = MsgHubClient(enabled=False)
+
+    assert await disabled.find_registered_client_keys(["evs-test-1"], []) == set()
+    assert await MsgHubClient(enabled=True).find_registered_client_keys([], []) == set()
