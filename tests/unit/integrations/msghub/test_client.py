@@ -29,9 +29,6 @@ class _BrokenUmsMsg:
     async def values_list(self, *_: Any, **__: Any) -> None:
         raise OperationalError("연결 끊김")
 
-    async def delete(self) -> None:
-        raise OperationalError("연결 끊김")
-
 
 @pytest.fixture(autouse=True)
 def _broken_table(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -51,20 +48,6 @@ async def test_register_db_error_raises_request_error() -> None:
         await MsgHubClient(enabled=True).register(message)
 
     assert error.value.action == "register"
-
-
-async def test_find_pending_db_error_raises_request_error() -> None:
-    with pytest.raises(MsgHubRequestError) as error:
-        await MsgHubClient(enabled=True).find_pending_client_keys(["evs-test-1"])
-
-    assert error.value.action == "find_pending"
-
-
-async def test_delete_pending_db_error_raises_request_error() -> None:
-    with pytest.raises(MsgHubRequestError) as error:
-        await MsgHubClient(enabled=True).delete_pending(["evs-test-1"])
-
-    assert error.value.action == "delete_pending"
 
 
 async def test_find_results_db_error_raises_request_error() -> None:

@@ -1,4 +1,4 @@
-"""메시지허브(LG U+) 클라이언트. msg_hub DB 의 UMS_MSG 에 줄을 넣고 지우며, 발송 결과를 읽는다.
+"""메시지허브(LG U+) 클라이언트. msg_hub DB 의 UMS_MSG 에 줄을 넣고, 발송 결과를 읽는다.
 
 DB 에 직접 쓴다. 에이전트가 ready 줄을 REQ_DATE 에
 가져가 보낸다. 접속 정보가 없으면(로컬·테스트) 쓰지 않고 건너뛴다.
@@ -69,31 +69,6 @@ class MsgHubClient:
         # 연락처·치환 값은 남기지 않는다
         logger.info("msghub_registered", client_key=message.client_key, req_date=message.req_date)
         return True
-
-    async def find_pending_client_keys(self, client_keys: list[str]) -> set[str]:
-        """넘긴 키 가운데 아직 ready 인 줄의 키. 접속 정보가 없으면 빈 집합."""
-        if not self.enabled or not client_keys:
-            return set()
-        try:
-            keys = await UmsMsg.filter(
-                client_key__in=client_keys, msg_status=PENDING_STATUS
-            ).values_list("client_key", flat=True)
-        except BaseORMException as error:
-            raise MsgHubRequestError("find_pending") from error
-        return {str(key) for key in keys}
-
-    async def delete_pending(self, client_keys: list[str]) -> int:
-        """ready 인 줄만 지운다. 지운 줄 수. 에이전트가 가져간 줄은 남는다."""
-        if not self.enabled or not client_keys:
-            return 0
-        try:
-            deleted = await UmsMsg.filter(
-                client_key__in=client_keys, msg_status=PENDING_STATUS
-            ).delete()
-        except BaseORMException as error:
-            raise MsgHubRequestError("delete_pending") from error
-        logger.info("msghub_pending_deleted", client_keys=client_keys, deleted=deleted)
-        return deleted
 
     async def find_results(self, client_keys: list[str], months: list[date]) -> dict[str, str]:
         """결과까지 받은 줄의 결과 코드(DONE_CODE). 키 → 코드, 결과가 아직 없으면 빠진다.

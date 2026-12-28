@@ -97,12 +97,12 @@ class Settings(BaseSettings):
     examinee_session_seconds: int = Field(default=1800, ge=1)
 
     # 메시지허브(LG U+) msg_hub DB 접속 주소. 개발·QA·운영은 필수, 로컬·테스트는 없으면
-    # 알림톡을 메시지허브에 넣지 않고 건너뛴다. 비밀번호가 들어 있다.
+    # 알림톡 발송 작업이 돌지 않아 예약만 남는다. 비밀번호가 들어 있다.
     msghub_database_url: SecretStr | None = None
     # 알림톡 링크에 쓰는 착한의사 웹 주소. 개발·QA·운영은 필수.
     adoc_web_url: str | None = None
-    # 유소견 안내 알림톡을 보내는 시각 (KST). 모든 환경에서 고른 날 + 이 시각이다
-    # (운영 14:00).
+    # 유소견 안내 알림톡을 처음 넣는 시각 (KST). 고른 날 이 시각부터 한 시간 간격으로 세 번 넣는다
+    # (ADR 0023).
     evaluation_alimtalk_send_time: time = time(14, 0)
 
     @field_validator("totp_encryption_key")

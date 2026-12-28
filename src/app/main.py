@@ -16,6 +16,7 @@ from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
 from app.db.config import build_tortoise_config
 from app.health.router import router as health_router
+from app.worker import run_background_workers
 
 
 def create_app() -> FastAPI:
@@ -58,13 +59,13 @@ def create_app() -> FastAPI:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """앱이 뜰 때 DB 연결 풀을 열고, 내려갈 때 닫는다.
+    """앱이 뜰 때 DB 연결 풀을 열고 작업을 돌린다. 내려갈 때 작업을 멈추고 풀을 닫는다.
 
     테이블은 만들지 않는다 (generate_schemas 금지). 스키마 변경은 마이그레이션으로만 한다.
     """
     settings = get_settings()
     config = build_tortoise_config(settings.database_url, settings.msghub_url)
-    async with RegisterTortoise(app, config=config):
+    async with RegisterTortoise(app, config=config), run_background_workers(settings):
         yield
 
 

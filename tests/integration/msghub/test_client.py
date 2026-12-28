@@ -1,4 +1,4 @@
-"""메시지허브 클라이언트 통합 테스트 — 테스트 DB 의 UMS_MSG 에 쓰고 지운다 (실제 msg_hub 아님)."""
+"""메시지허브 클라이언트 통합 테스트 — 테스트 DB 의 UMS_MSG 에 쓰고 읽는다 (실제 msg_hub 아님)."""
 
 import json
 from datetime import UTC, date, datetime
@@ -55,36 +55,13 @@ async def test_register_same_key_raises_request_error(app: FastAPI) -> None:
         await _CLIENT.register(_message())
 
 
-async def test_find_pending_and_delete_pending_skip_taken_rows(app: FastAPI) -> None:
-    await _CLIENT.register(_message("evs-test-1"))
-    await _CLIENT.register(_message("evs-test-2"))
-    # 에이전트가 가져간 줄
-    taken = "evs-test-2"  # pragma: allowlist secret
-    await UmsMsg.filter(client_key=taken).update(msg_status="request")
-
-    pending = await _CLIENT.find_pending_client_keys(["evs-test-1", "evs-test-2", "evs-test-3"])
-    deleted = await _CLIENT.delete_pending(["evs-test-1", "evs-test-2"])
-
-    assert (pending, deleted) == ({"evs-test-1"}, 1)
-    assert [row.client_key for row in await UmsMsg.all()] == ["evs-test-2"]
-
-
 async def test_disabled_client_skips_without_touching_table(app: FastAPI) -> None:
     client = MsgHubClient(enabled=False)
 
     registered = await client.register(_message())
-    pending = await client.find_pending_client_keys(["evs-test-1"])
-    deleted = await client.delete_pending(["evs-test-1"])
 
-    assert (registered, pending, deleted) == (False, set(), 0)
+    assert registered is False
     assert await UmsMsg.all().count() == 0
-
-
-async def test_empty_keys_return_without_query(app: FastAPI) -> None:
-    assert (await _CLIENT.find_pending_client_keys([]), await _CLIENT.delete_pending([])) == (
-        set(),
-        0,
-    )
 
 
 async def test_find_results_reads_complete_rows_and_existing_log_tables(app: FastAPI) -> None:

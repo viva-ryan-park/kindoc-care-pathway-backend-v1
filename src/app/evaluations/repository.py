@@ -219,16 +219,6 @@ class EvaluationRepository:
             .first()
         )
 
-    async def find_reserved_send_schedules(
-        self, dispatch_ids: list[int]
-    ) -> list[CheckupResultEvaluationSendSchedule]:
-        """진행 상태들의 예약 중인 줄."""
-        if not dispatch_ids:
-            return []
-        return await CheckupResultEvaluationSendSchedule.filter(
-            dispatch_id__in=dispatch_ids, status=EvaluationSendStatus.RESERVED
-        ).order_by("id")
-
     async def find_due_send_schedules(
         self, oldest: date, latest: date
     ) -> list[CheckupResultEvaluationSendSchedule]:

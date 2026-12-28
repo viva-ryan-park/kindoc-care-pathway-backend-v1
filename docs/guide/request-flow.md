@@ -46,6 +46,7 @@ def create_app() -> FastAPI:
 
 - 설정은 `get_settings()` 한 곳에서만 읽는다 (환경 변수와 `.env`). 다른 곳에서 `os.environ` 을 읽지 않는다.
 - `lifespan` 이 서버가 뜰 때 DB 연결 풀을 열고, 내려갈 때 닫는다. 연결마다 DB 세션 시간대를 UTC 로 맞춘다.
+- `lifespan` 은 `worker.py` 의 유소견 알림톡 발송 작업도 함께 켜고 끈다. 요청과 상관없이 10분마다 돈다 ([ADR 0023](../decisions/0023-알림톡-발송은-API-서버-안의-작업.md)).
 - `api_router`(`api.py`)가 `/api/v1` 아래에 도메인 라우터를 모은다. 새 도메인은 여기에 한 줄 추가한다.
 
 ## 1. 미들웨어 — `core/middleware.py`

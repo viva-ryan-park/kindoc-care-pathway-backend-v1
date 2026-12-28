@@ -76,6 +76,7 @@
 src/app/
   main.py              # create_app(): 라우터·미들웨어·예외 핸들러 등록만
   api.py               # /api/v1 라우터 집계
+  worker.py            # API 서버 안에서 정해진 간격으로 도는 작업. 언제 부를지만 정하고 규칙은 도메인 service 에 둔다 (ADR 0023)
   core/                # 도메인을 모르는 공통 코드
     config.py          # Settings
     logging.py         # loguru 설정 (출력 형식, 요청 ID, 표준 logging 통합)

@@ -1,7 +1,7 @@
 import csv
 import io
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, date, datetime, time, timedelta
 
 from loguru import logger
@@ -40,7 +40,6 @@ from app.evaluations.exceptions import (
     EvaluationNotSchedulableError,
     EvaluationSendAlreadyProcessingError,
     EvaluationSendDateError,
-    EvaluationSendMsgHubFailedError,
     EvaluationSendNotReservedError,
 )
 from app.evaluations.repository import EvaluationRepository
@@ -169,24 +168,14 @@ class EvaluationService:
         repository: EvaluationRepository,
         center_service: CheckupCenterService,
         access_log_service: AccessLogService,
-        msghub_client: MsgHubClient,
         *,
-        environment: str,
         allows_same_day_send: bool = False,
-        adoc_web_url: str | None = None,
-        send_time: time = time(14, 0),
     ) -> None:
         self.repository = repository
         self.center_service = center_service
         self.access_log_service = access_log_service
-        self.msghub_client = msghub_client
-        # 알림톡 키에 넣는다. 개발과 운영이 같은 msg_hub 를 써서 번호만으로는 겹친다
-        self.environment = environment
         # 운영은 내일부터 발송일을 고른다. 다른 환경은 오늘도 고른다
         self.allows_same_day_send = allows_same_day_send
-        self.adoc_web_url = adoc_web_url
-        # 고른 날 이 시각(KST)에 보낸다
-        self.send_time = send_time
 
     async def list_evaluations(
         self, query: EvaluationListQuery, account: CurrentAccount, client: ClientInfo
@@ -200,11 +189,6 @@ class EvaluationService:
         page = await self.repository.find_dispatches_paged(
             list_filter, query.evaluation_state, query
         )
-        if await self._sync_send_results(page.items):
-            # 유소견 상태가 바뀌면 순서·건수도 바뀐다
-            page = await self.repository.find_dispatches_paged(
-                list_filter, query.evaluation_state, query
-            )
         counts = await self.repository.count_evaluation_states(list_filter)
         dispatch_ids = [dispatch.id for dispatch in page.items]
         evaluations = await self.repository.find_judged_evaluations(dispatch_ids)
@@ -323,8 +307,6 @@ class EvaluationService:
         - 다룰 수 없는 센터: CheckupResultAccessDeniedError (403)
         """
         dispatch = await self._find_accessible_dispatch(checkup_result_id, account)
-        if await self._sync_send_results([dispatch]):
-            dispatch = await self._find_accessible_dispatch(checkup_result_id, account)
         response = await self._detail_response(dispatch.id, dispatch.evaluation_state)
         await self.access_log_service.record(
             AccessEntry(
@@ -401,52 +383,31 @@ class EvaluationService:
         그 뒤 유소견 상태를 다시 정해 바뀌면 이력을 남기고, 유소견 수정 시각을 채운다.
         진행 상태를 잠가 한 항목에 예약 중인 줄이 둘 생기지 않게 한다.
 
-        메시지허브에 "고른 날 + 발송 시각"으로 알림톡을 넣는다. 새 줄을 먼저 넣고
-        옛 줄을 지운다. 메시지허브는 다른 DB 라 함께 되돌릴 수 없어, 실패하면 넣은 새 줄을 지운다.
-        정보제공동의하지 않은 결과와 접속 정보가 없는 환경은 넣지 않는다.
+        예약만 남긴다. 알림톡은 발송일에 EvaluationSendService 가 메시지허브에 넣는다.
 
         - 가장 이른 날보다 앞선 날: EvaluationSendDateError (400)
         - 없는 결과: CheckupResultNotFoundError (404)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
         - 검토 확정 전: EvaluationNotSchedulableError (409)
         - 이 결과에 없는 판정: EvaluationNotFoundError (404)
-        - 옛 예약을 이미 집었거나 메시지허브가 가져감: EvaluationSendAlreadyProcessingError (409)
-        - 알림톡 템플릿이 없거나 메시지허브에 넣지 못함: EvaluationSendMsgHubFailedError (502)
+        - 옛 예약을 메시지허브에 넣으려고 이미 집음: EvaluationSendAlreadyProcessingError (409)
         """
         earliest = self._earliest_send_date()
         if request.send_date < earliest:
             raise EvaluationSendDateError(details=[{"earliestSendDate": earliest.isoformat()}])
-        registered_key: str | None = None
-        try:
-            async with in_transaction(DEFAULT_CONNECTION):
-                dispatch, evaluation = await self._find_schedulable_evaluation(
-                    checkup_result_id, evaluation_id, account
-                )
-                latest = await self.repository.get_latest_send_schedule(
-                    dispatch.id, evaluation.small_checkup_id
-                )
-                previous = (
-                    latest
-                    if latest is not None and latest.status == EvaluationSendStatus.RESERVED
-                    else None
-                )
-                if previous is not None:
-                    await self._cancel_schedule(previous, evaluation_id)
-                schedule = await self.repository.create_send_schedule(
-                    dispatch.id, evaluation.small_checkup_id, request.send_date, account.id
-                )
-                await self._sync_send_state(dispatch, account)
-                if self._sends_alimtalk(dispatch):
-                    template_code = await self._find_template_code(evaluation_id)
-                    registered_key = await self._register_alimtalk(
-                        dispatch, evaluation, schedule, template_code
-                    )
-                    if previous is not None:
-                        await self._delete_alimtalk(previous, evaluation_id)
-        except Exception:
-            if registered_key is not None:
-                await self._undo_alimtalk(registered_key)
-            raise
+        async with in_transaction(DEFAULT_CONNECTION):
+            dispatch, evaluation = await self._find_schedulable_evaluation(
+                checkup_result_id, evaluation_id, account
+            )
+            latest = await self.repository.get_latest_send_schedule(
+                dispatch.id, evaluation.small_checkup_id
+            )
+            if latest is not None and latest.status == EvaluationSendStatus.RESERVED:
+                await self._cancel_schedule(latest, evaluation_id)
+            schedule = await self.repository.create_send_schedule(
+                dispatch.id, evaluation.small_checkup_id, request.send_date, account.id
+            )
+            await self._sync_send_state(dispatch, account)
         logger.info(
             "evaluation_send_scheduled",
             checkup_result_id=checkup_result_id,
@@ -463,15 +424,13 @@ class EvaluationService:
         """판정 하나의 예약 중이거나 다시 시도할 발송을 취소한다.
 
         줄은 남아 이력이 된다. 그 뒤 유소견 상태를 다시 정하고 유소견 수정 시각을 채운다.
-        메시지허브의 알림톡이 아직 ready 일 때만 지우고 취소한다.
 
         - 없는 결과: CheckupResultNotFoundError (404)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
         - 검토 확정 전: EvaluationNotSchedulableError (409)
         - 이 결과에 없는 판정: EvaluationNotFoundError (404)
         - 취소할 줄이 없음: EvaluationSendNotReservedError (409)
-        - 이미 집었거나 메시지허브가 가져감: EvaluationSendAlreadyProcessingError (409)
-        - 메시지허브에서 지우지 못함: EvaluationSendMsgHubFailedError (502)
+        - 메시지허브에 넣으려고 이미 집음: EvaluationSendAlreadyProcessingError (409)
         """
         async with in_transaction(DEFAULT_CONNECTION):
             dispatch, evaluation = await self._find_schedulable_evaluation(
@@ -483,9 +442,6 @@ class EvaluationService:
             if latest is None or latest.status not in CANCELLABLE_SEND_STATUSES:
                 raise EvaluationSendNotReservedError(details=[{"evaluationId": evaluation_id}])
             await self._cancel_schedule(latest, evaluation_id)
-            # 다시 시도할 실패는 메시지허브에 줄이 없다
-            if latest.status == EvaluationSendStatus.RESERVED and self._sends_alimtalk(dispatch):
-                await self._delete_alimtalk(latest, evaluation_id)
             await self._sync_send_state(dispatch, account)
         logger.info(
             "evaluation_send_cancelled",
@@ -505,70 +461,6 @@ class EvaluationService:
         """예약 줄을 취소로 끝낸다. 메시지허브에 넣으려고 이미 집은 예약이면 409."""
         if not await self.repository.cancel_send_schedule(schedule.id):
             raise EvaluationSendAlreadyProcessingError(details=[{"evaluationId": evaluation_id}])
-
-    def _sends_alimtalk(self, dispatch: CheckupResultDispatch) -> bool:
-        """메시지허브에 넣는 예약인가. 정보제공동의한 결과만 보낸다."""
-        return self.msghub_client.enabled and dispatch.is_third_party
-
-    def _client_key(self, schedule_id: int) -> str:
-        """알림톡 키. 예약 줄 하나에 하나다."""
-        return alimtalk_client_key(self.environment, schedule_id)
-
-    async def _find_template_code(self, evaluation_id: int) -> str:
-        notification = await self.repository.find_notification(
-            ALIMTALK_MSG_TYPE, ALIMTALK_SEND_TYPE
-        )
-        if notification is None or not notification.template_code:
-            logger.error("evaluation_alimtalk_template_missing", msg_type=ALIMTALK_MSG_TYPE)
-            raise EvaluationSendMsgHubFailedError(details=[{"evaluationId": evaluation_id}])
-        return notification.template_code
-
-    async def _register_alimtalk(
-        self,
-        dispatch: CheckupResultDispatch,
-        evaluation: CheckupResultEvaluation,
-        schedule: CheckupResultEvaluationSendSchedule,
-        template_code: str,
-    ) -> str:
-        """메시지허브에 알림톡을 넣고 키를 돌려준다."""
-        client_key = self._client_key(schedule.id)
-        message = MsgHubMessage(
-            client_key=client_key,
-            template_code=template_code,
-            phone=dispatch.target_phone,
-            kv=build_alimtalk_kv(dispatch, evaluation.small_checkup, self.adoc_web_url),
-            req_date=datetime.combine(schedule.send_date, self.send_time, tzinfo=KST),
-        )
-        try:
-            await self.msghub_client.register(message)
-        except MsgHubRequestError as error:
-            logger.error("evaluation_alimtalk_register_failed", client_key=client_key)
-            raise EvaluationSendMsgHubFailedError(
-                details=[{"evaluationId": evaluation.id}]
-            ) from error
-        return client_key
-
-    async def _delete_alimtalk(
-        self, schedule: CheckupResultEvaluationSendSchedule, evaluation_id: int
-    ) -> None:
-        """예약 줄의 알림톡을 ready 일 때만 지운다. 이미 가져갔으면 409."""
-        client_key = self._client_key(schedule.id)
-        try:
-            deleted = await self.msghub_client.delete_pending([client_key])
-        except MsgHubRequestError as error:
-            logger.error("evaluation_alimtalk_delete_failed", client_key=client_key)
-            raise EvaluationSendMsgHubFailedError(
-                details=[{"evaluationId": evaluation_id}]
-            ) from error
-        if deleted == 0:
-            raise EvaluationSendAlreadyProcessingError(details=[{"evaluationId": evaluation_id}])
-
-    async def _undo_alimtalk(self, client_key: str) -> None:
-        """예약이 저장되지 않았을 때 방금 넣은 알림톡을 지운다. 실패하면 남겨 알린다."""
-        try:
-            await self.msghub_client.delete_pending([client_key])
-        except MsgHubRequestError:
-            logger.error("evaluation_alimtalk_undo_failed", client_key=client_key)
 
     def _earliest_send_date(self) -> date:
         today = datetime.now(KST).date()
@@ -596,60 +488,6 @@ class EvaluationService:
         """예약을 바꾼 뒤 유소견 상태를 다시 정하고 유소견 수정 시각을 채운다."""
         await _change_derived_state(self.repository, dispatch, account.id)
         await self.repository.mark_evaluation_edited(dispatch.id)
-
-    async def _sync_send_results(self, dispatches: Sequence[CheckupResultDispatch]) -> bool:
-        """발송 시각이 지난 예약 줄의 메시지허브 결과를 읽어 성공·실패로 끝낸다.
-
-        결과 코드 10000 은 성공, 그 밖은 실패다. 결과가 아직 없으면 예약으로 둔다. 바뀐 결과는
-        유소견 상태를 시스템으로 다시 정하고, 유소견 수정 시각은 채우지 않는다.
-        메시지허브를 읽지 못하면 남기고 건너뛴다. 무엇이든 바꿨으면 True.
-        """
-        if not self.msghub_client.enabled:
-            return False
-        targets = {
-            dispatch.id: dispatch
-            for dispatch in dispatches
-            if dispatch.is_third_party
-            and dispatch.evaluation_state in SCHEDULABLE_EVALUATION_STATES
-        }
-        now = datetime.now(KST)
-        due = {
-            self._client_key(schedule.id): schedule
-            for schedule in await self.repository.find_reserved_send_schedules(list(targets))
-            if datetime.combine(schedule.send_date, self.send_time, tzinfo=KST) <= now
-        }
-        if not due:
-            return False
-        try:
-            results = await self.msghub_client.find_results(
-                list(due), _log_months(schedule.send_date for schedule in due.values())
-            )
-        except MsgHubRequestError:
-            logger.warning("evaluation_send_result_read_failed", client_keys=list(due))
-            return False
-        finished: set[int] = set()
-        async with in_transaction(DEFAULT_CONNECTION):
-            for client_key, done_code in results.items():
-                schedule = due[client_key]
-                status = (
-                    EvaluationSendStatus.SUCCESS
-                    if done_code == SUCCESS_CODE
-                    else EvaluationSendStatus.FAIL
-                )
-                if await self.repository.finish_send_schedule(schedule.id, status):
-                    finished.add(schedule.dispatch_id)
-            for dispatch_id in finished:
-                locked = await self.repository.find_dispatch_for_update(
-                    targets[dispatch_id].checkup_result_id
-                )
-                if locked is not None and locked.evaluation_state in SCHEDULABLE_EVALUATION_STATES:
-                    await _change_derived_state(self.repository, locked, None)
-        logger.info(
-            "evaluation_send_results_synced",
-            client_keys=list(results),
-            dispatch_ids=sorted(finished),
-        )
-        return bool(finished)
 
     async def _detail_response(
         self, dispatch_id: int, evaluation_state: EvaluationState
@@ -752,8 +590,10 @@ class EvaluationSendService:
     ) -> None:
         self.repository = repository
         self.msghub_client = msghub_client
+        # 알림톡 키에 넣는다. 개발과 운영이 같은 msg_hub 를 써서 번호만으로는 겹친다
         self.environment = environment
         self.adoc_web_url = adoc_web_url
+        # 발송일에 처음 넣는 시각 (KST)
         self.send_time = send_time
 
     async def run_cycle(self, now: datetime) -> None:

@@ -1,6 +1,5 @@
 """유소견 발송일 지정·변경·취소 API 통합 테스트 — HTTP 요청부터 DB 까지."""
 
-import json
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -13,7 +12,6 @@ from app.db.models import (
     CheckupResultDispatchStateLog,
     CheckupResultEvaluation,
     CheckupResultEvaluationSendSchedule,
-    Notification,
 )
 from app.enums.accounts import AccountRole
 from app.enums.checkup_results import (
@@ -24,6 +22,7 @@ from app.enums.checkup_results import (
 )
 from app.integrations.msghub.models import UmsMsg
 from app.lib.timezones import KST
+from tests.access_reasons import register_access_reason
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
 from tests.factories.checkup_items import create_small_checkup
@@ -31,27 +30,6 @@ from tests.factories.checkup_results import create_checkup_result, create_checku
 from tests.logins import post_login
 
 _TODAY = datetime.now(KST).date()
-_TEMPLATE_CODE = "EVAL_SEND"
-
-
-@pytest.fixture(autouse=True)
-async def _notification() -> Notification:
-    """유소견 알림톡 템플릿 행. 사용자가 넣는 행과 같은 종류·채널이다."""
-    return await Notification.create(
-        template_code=_TEMPLATE_CODE,
-        body="",
-        msg_type="EVALUATION_SEND_SCHEDULE",
-        send_type="KAKAO",
-        data={},
-    )
-
-
-def _client_key(schedule_id: int) -> str:
-    return f"evs-test-{schedule_id}"
-
-
-async def _ums_rows() -> list[tuple[str, str]]:
-    return [(row.client_key, row.msg_status) for row in await UmsMsg.all().order_by("client_key")]
 
 
 def _url(dispatch: CheckupResultDispatch, evaluation_id: int, *, cancel: bool = False) -> str:
@@ -95,23 +73,12 @@ async def _given_schedule(
     status: EvaluationSendStatus,
     send_date: date = date(2026, 12, 24),
 ) -> CheckupResultEvaluationSendSchedule:
-    schedule = await CheckupResultEvaluationSendSchedule.create(
+    return await CheckupResultEvaluationSendSchedule.create(
         dispatch=dispatch,
         small_checkup_id=evaluation.small_checkup_id,
         send_date=send_date,
         status=status,
     )
-    if status == EvaluationSendStatus.RESERVED:
-        # 예약 중인 줄은 메시지허브에 ready 줄이 있다
-        await UmsMsg.create(
-            client_key=_client_key(schedule.id),
-            traffic_type="normal",
-            msg_status="ready",
-            req_date=datetime(2026, 12, 24, 5, 0, tzinfo=UTC),
-            template_code=_TEMPLATE_CODE,
-            phone=dispatch.target_phone,
-        )
-    return schedule
 
 
 async def _set(
@@ -372,68 +339,6 @@ async def test_send_schedule_no_token_returns_401(client: AsyncClient) -> None:
     assert (set_response.status_code, cancel_response.status_code) == (401, 401)
 
 
-async def test_set_send_schedule_registers_alimtalk_in_msghub(client: AsyncClient) -> None:
-    _admin, headers = await _admin_headers(client)
-    dispatch, (evaluation,) = await _given()
-    send_date = _TODAY + timedelta(days=3)
-
-    response = await _set(client, headers, dispatch, evaluation.id, send_date)
-
-    assert response.status_code == 200, response.text
-    schedule = await CheckupResultEvaluationSendSchedule.get(dispatch_id=dispatch.id)
-    row = await UmsMsg.get(client_key=_client_key(schedule.id))
-    checkup_result = await dispatch.checkup_result
-    center = await checkup_result.center
-    small_checkup = await evaluation.small_checkup
-    # 고른 날 14:00(KST) = 같은 날 05:00(UTC)
-    assert (row.msg_status, row.template_code, row.phone, row.req_date) == (
-        "ready",
-        _TEMPLATE_CODE,
-        "01012345678",
-        datetime.combine(send_date, datetime.min.time(), tzinfo=UTC) + timedelta(hours=5),
-    )
-    assert json.loads(row.kv_json or "") == {
-        "name": "홍길동",
-        "confirm_date": "2026-12-01",
-        "center_name": center.name_kor,
-        "center_tel": center.tel,
-        "evaluation_checkup": small_checkup.name,
-        "hospital_additional_list": f"adoc.test/hospital/list/{center.code}?",
-    }
-
-
-async def test_set_send_schedule_again_replaces_msghub_row(client: AsyncClient) -> None:
-    _admin, headers = await _admin_headers(client)
-    dispatch, (evaluation,) = await _given()
-    old = await _given_schedule(dispatch, evaluation, EvaluationSendStatus.RESERVED)
-
-    response = await _set(client, headers, dispatch, evaluation.id, _TODAY)
-
-    assert response.status_code == 200, response.text
-    new = await CheckupResultEvaluationSendSchedule.get(
-        dispatch_id=dispatch.id, status=EvaluationSendStatus.RESERVED
-    )
-    assert new.id != old.id
-    assert await _ums_rows() == [(_client_key(new.id), "ready")]
-
-
-async def test_set_send_schedule_when_old_row_taken_returns_409(client: AsyncClient) -> None:
-    # 메시지허브가 이미 가져간 알림톡은 바꾸지 않는다
-    _admin, headers = await _admin_headers(client)
-    dispatch, (evaluation,) = await _given()
-    old = await _given_schedule(dispatch, evaluation, EvaluationSendStatus.RESERVED)
-    await UmsMsg.filter(client_key=_client_key(old.id)).update(msg_status="request")
-
-    response = await _set(client, headers, dispatch, evaluation.id, _TODAY)
-
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "EVALUATION_SEND_ALREADY_PROCESSING"
-    assert await _schedules(dispatch) == [
-        (evaluation.small_checkup_id, date(2026, 12, 24), EvaluationSendStatus.RESERVED, None)
-    ]
-    assert await _ums_rows() == [(_client_key(old.id), "request")]
-
-
 async def test_send_schedule_claimed_row_returns_409(client: AsyncClient) -> None:
     # 메시지허브에 넣으려고 집은 예약은 바꾸거나 취소하지 않는다
     _admin, headers = await _admin_headers(client)
@@ -449,7 +354,6 @@ async def test_send_schedule_claimed_row_returns_409(client: AsyncClient) -> Non
         assert response.json()["error"]["code"] == "EVALUATION_SEND_ALREADY_PROCESSING"
         assert response.json()["error"]["details"] == [{"evaluationId": evaluation.id}]
     assert [row[2] for row in await _schedules(dispatch)] == [EvaluationSendStatus.RESERVED]
-    assert await _ums_rows() == [(_client_key(old.id), "ready")]
 
 
 async def test_set_send_schedule_after_fail_retry_keeps_failed_row(client: AsyncClient) -> None:
@@ -479,71 +383,41 @@ async def test_cancel_send_schedule_cancels_fail_retry(client: AsyncClient) -> N
     assert [row[2] for row in await _schedules(dispatch)] == [EvaluationSendStatus.CANCEL]
 
 
-async def test_set_send_schedule_without_template_returns_502(client: AsyncClient) -> None:
+async def test_send_schedule_does_not_touch_msghub(client: AsyncClient) -> None:
+    # 알림톡은 발송일에 발송 작업이 넣는다. 템플릿이 없어도 예약을 받는다
     _admin, headers = await _admin_headers(client)
     dispatch, (evaluation,) = await _given()
-    await Notification.all().delete()
 
-    response = await _set(client, headers, dispatch, evaluation.id, _TODAY)
+    first = await _set(client, headers, dispatch, evaluation.id, _TODAY)
+    again = await _set(client, headers, dispatch, evaluation.id, _TODAY + timedelta(days=1))
+    cancelled = await client.post(_url(dispatch, evaluation.id, cancel=True), headers=headers)
 
-    assert response.status_code == 502
-    assert response.json()["error"]["code"] == "EVALUATION_SEND_MSGHUB_FAILED"
-    assert await _schedules(dispatch) == []
-    assert await _states(dispatch) == []
-    assert await _ums_rows() == []
+    assert [response.status_code for response in (first, again, cancelled)] == [200, 200, 200]
+    assert await UmsMsg.all().count() == 0
 
 
-async def test_set_send_schedule_without_consent_skips_msghub(client: AsyncClient) -> None:
-    # 정보제공동의하지 않은 결과는 알림톡을 보내지 않는다
+async def test_read_evaluations_does_not_read_send_results(client: AsyncClient) -> None:
+    # 발송 결과는 발송 작업이 읽는다. 조회는 저장된 상태만 보여 준다
     _admin, headers = await _admin_headers(client)
-    dispatch, (evaluation,) = await _given()
-    await CheckupResultDispatch.filter(id=dispatch.id).update(is_third_party=False)
+    dispatch, (evaluation,) = await _given(EvaluationState.SENDING)
+    schedule = await _given_schedule(
+        dispatch, evaluation, EvaluationSendStatus.RESERVED, _TODAY - timedelta(days=1)
+    )
+    await UmsMsg.create(
+        client_key=f"evs-test-{schedule.id}",
+        traffic_type="normal",
+        msg_status="complete",
+        req_date=datetime.now(UTC),
+        template_code="EVAL_SEND",
+        done_code="10000",
+    )
+    await register_access_reason(client, headers, dispatch.checkup_result_id)
 
-    response = await _set(client, headers, dispatch, evaluation.id, _TODAY)
-
-    assert response.status_code == 200, response.text
-    assert len(await _schedules(dispatch)) == 1
-    assert await _ums_rows() == []
-
-
-async def test_cancel_send_schedule_deletes_msghub_row(client: AsyncClient) -> None:
-    _admin, headers = await _admin_headers(client)
-    dispatch, (evaluation,) = await _given()
-    await _given_schedule(dispatch, evaluation, EvaluationSendStatus.RESERVED)
-
-    response = await client.post(_url(dispatch, evaluation.id, cancel=True), headers=headers)
-
-    assert response.status_code == 200, response.text
-    assert await _ums_rows() == []
-
-
-async def test_cancel_send_schedule_when_row_taken_returns_409(client: AsyncClient) -> None:
-    _admin, headers = await _admin_headers(client)
-    dispatch, (evaluation,) = await _given()
-    reserved = await _given_schedule(dispatch, evaluation, EvaluationSendStatus.RESERVED)
-    await UmsMsg.filter(client_key=_client_key(reserved.id)).update(msg_status="request")
-
-    response = await client.post(_url(dispatch, evaluation.id, cancel=True), headers=headers)
-
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "EVALUATION_SEND_ALREADY_PROCESSING"
-    assert [row[2] for row in await _schedules(dispatch)] == [EvaluationSendStatus.RESERVED]
-    assert await _ums_rows() == [(_client_key(reserved.id), "request")]
-
-
-async def test_set_send_schedule_uses_latest_template(client: AsyncClient) -> None:
-    # 템플릿 행이 여럿이면 마지막에 넣은 행을 쓴다
-    _admin, headers = await _admin_headers(client)
-    dispatch, (evaluation,) = await _given()
-    await Notification.create(
-        template_code="EVAL_SEND_V2",
-        body="",
-        msg_type="EVALUATION_SEND_SCHEDULE",
-        send_type="KAKAO",
-        data={},
+    listed = await client.get("/api/v1/evaluations", headers=headers)
+    detail = await client.get(
+        f"/api/v1/checkup-results/{dispatch.checkup_result_id}/evaluations", headers=headers
     )
 
-    response = await _set(client, headers, dispatch, evaluation.id, _TODAY)
-
-    assert response.status_code == 200, response.text
-    assert [row.template_code for row in await UmsMsg.all()] == ["EVAL_SEND_V2"]
+    assert (listed.status_code, detail.status_code) == (200, 200)
+    assert detail.json()["data"]["items"][0]["sendInfo"]["state"] == "RESERVED"
+    assert [row[2] for row in await _schedules(dispatch)] == [EvaluationSendStatus.RESERVED]

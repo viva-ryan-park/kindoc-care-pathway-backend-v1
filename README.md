@@ -67,6 +67,7 @@ uv run pytest tests/unit/<domain>
 ```
 src/app/
   main.py, api.py      앱 조립, /api/v1 라우터 모음
+  worker.py            API 서버 안에서 정해진 간격으로 도는 작업 (유소견 알림톡 발송)
   core/                도메인을 모르는 공통 코드 (설정, 로깅, 응답, 예외, 페이지네이션)
   db/                  Tortoise 설정, 모든 모델(db/models/)
   enums/  lib/         여러 레이어가 쓰는 enum, 앱을 모르는 순수 함수

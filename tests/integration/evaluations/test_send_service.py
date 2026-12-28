@@ -18,6 +18,7 @@ from app.db.models import (
     CheckupResultDispatchStateLog,
     CheckupResultEvaluationSendSchedule,
     Notification,
+    SmallCheckup,
 )
 from app.enums.checkup_results import EvaluationSendStatus, EvaluationState
 from app.evaluations.repository import EvaluationRepository
@@ -104,7 +105,16 @@ async def test_register_due_schedules_sends_now_with_current_values() -> None:
         _TEMPLATE_CODE,
         "01099998888",
     )
-    assert json.loads(row.kv_json or "")["name"] == "김바뀜"
+    result = await CheckupResult.get(id=dispatch.checkup_result_id).select_related("center")
+    small_checkup = await SmallCheckup.get(id=schedule.small_checkup_id)
+    assert json.loads(row.kv_json or "") == {
+        "name": "김바뀜",
+        "confirm_date": "2026-12-01",
+        "center_name": result.center.name_kor,
+        "center_tel": result.center.tel,
+        "evaluation_checkup": small_checkup.name,
+        "hospital_additional_list": f"adoc.test/hospital/list/{result.center.code}?",
+    }
     saved = await _saved(schedule)
     assert saved.status == EvaluationSendStatus.RESERVED
     assert saved.claimed_at is not None
@@ -181,9 +191,30 @@ async def test_register_due_schedules_without_consent_cancels() -> None:
     assert saved.updated_at > schedule.updated_at
 
 
-async def test_register_due_schedules_without_template_marks_fail_retry() -> None:
+async def test_register_due_schedules_uses_latest_template() -> None:
+    # 템플릿 행이 여럿이면 마지막에 넣은 행을 쓴다
+    await _given()
+    await Notification.create(
+        template_code="EVAL_SEND_V2",
+        body="",
+        msg_type="EVALUATION_SEND_SCHEDULE",
+        send_type="KAKAO",
+        data={},
+    )
+
+    await _service().register_due_schedules(_SEND_AT)
+
+    assert [row.template_code for row in await UmsMsg.all()] == ["EVAL_SEND_V2"]
+
+
+@pytest.mark.parametrize("has_row", [False, True])
+async def test_register_due_schedules_without_template_marks_fail_retry(has_row: bool) -> None:
     schedule = await _given()
-    await Notification.all().delete()
+    if has_row:
+        # 행은 있는데 템플릿 코드가 비어 있다
+        await Notification.all().update(template_code="")
+    else:
+        await Notification.all().delete()
 
     await _service().register_due_schedules(_SEND_AT)
 
@@ -387,6 +418,9 @@ async def test_read_send_results_finishes_and_derives_state_as_system() -> None:
         for row in (success, fail, waiting)
     ]
     assert states == [EvaluationState.ALL_SENT, EvaluationState.SENDING, EvaluationState.SENDING]
+    # 결과 반영은 유소견 수정 시각을 채우지 않는다
+    sent = await CheckupResultDispatch.get(id=success.dispatch_id)
+    assert sent.evaluation_edited_at is None
     log = await CheckupResultDispatchStateLog.get()
     assert (log.dispatch_id, log.state, log.account_id) == (
         success.dispatch_id,
