@@ -118,6 +118,15 @@ class SmallCheckup(Model, BaseMixin):
         max_length=50, null=True, description="유소견 판정용 이름. 판정 항목이 아니면 비어 있다"
     )
     evaluation_group = fields.CharField(max_length=255, null=True, description="유소견 묶음 이름")
+    # 같은 묶음의 항목은 아래 두 값이 모두 같다. 마이그레이션으로만 넣는다.
+    evaluation_group_display_name = fields.CharField(
+        max_length=30,
+        null=True,
+        description="유소견 묶음의 화면 이름. 판정 항목이 아니면 비어 있다",
+    )
+    evaluation_group_sort_order = fields.IntField(
+        null=True, description="유소견 묶음이 화면에 보이는 순서. 판정 항목이 아니면 비어 있다"
+    )
     evaluation_sub_group = fields.CharField(
         max_length=50, null=True, description="유소견 판정 중분류. 판정 항목이 아니면 비어 있다"
     )
