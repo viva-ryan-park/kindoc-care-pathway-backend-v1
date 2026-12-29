@@ -221,6 +221,76 @@ class EvaluationSendDateSource(StrEnum):
     CUSTOM = "CUSTOM"
 
 
+class EvaluationSendDatePreset(StrEnum):
+    """오늘부터 세는 발송일 선택지."""
+
+    # 내일
+    TOMORROW = "TOMORROW"
+    # 2주 뒤
+    TWO_WEEKS = "TWO_WEEKS"
+    # 1개월 뒤
+    ONE_MONTH = "ONE_MONTH"
+
+
+class EvaluationScheduleBlockReason(StrEnum):
+    """유소견 검사 하나의 발송을 예약하거나 바꿀 수 없는 까닭."""
+
+    # 검토 전
+    NOT_REVIEWED = "NOT_REVIEWED"
+    # 같은 판정으로 이미 발송함
+    ALREADY_SENT = "ALREADY_SENT"
+    # 메시지허브에 넣으려고 집은 예약의 발송 결과를 기다림
+    SEND_RESULT_PENDING = "SEND_RESULT_PENDING"
+    # 직접 지정한 발송일이 지나 다시 골라야 함
+    DATE_RESELECT_REQUIRED = "DATE_RESELECT_REQUIRED"
+
+
+class EvaluationPatientState(StrEnum):
+    """유소견 현황에 보이는 수검자 한 명의 상태. 저장하지 않고 계산한다."""
+
+    # 결과등록
+    REGISTERED = "REGISTERED"
+    # 분류중
+    CLASSIFYING = "CLASSIFYING"
+    # 분류실패
+    CLASSIFY_FAILED = "CLASSIFY_FAILED"
+    # 판정할 검사나 판정이 없음. 목록에서 뺀다
+    NO_FINDINGS = "NO_FINDINGS"
+    # 검토 필요
+    REVIEW_REQUIRED = "REVIEW_REQUIRED"
+    # 미예약: 모두 검토했고 예약한 검사가 없음
+    UNSCHEDULED = "UNSCHEDULED"
+    # 발송관리중
+    SENDING = "SENDING"
+    # 발송완료: 취소한 검사를 뺀 모두를 보냄
+    ALL_SENT = "ALL_SENT"
+
+
+class EvaluationListChip(StrEnum):
+    """유소견 현황 목록의 필터 칩. 한 수검자가 여러 칩에 들 수 있다."""
+
+    # 결과등록
+    REGISTERED = "REGISTERED"
+    # 분류중
+    CLASSIFYING = "CLASSIFYING"
+    # 분류실패
+    CLASSIFY_FAILED = "CLASSIFY_FAILED"
+    # 검토 필요: 검토할 검사가 하나라도 있음
+    REVIEW_REQUIRED = "REVIEW_REQUIRED"
+    # 검토 완료: 검토할 검사가 하나도 없음
+    REVIEWED = "REVIEWED"
+    # 미예약
+    UNSCHEDULED = "UNSCHEDULED"
+    # 발송예약
+    SCHEDULED = "SCHEDULED"
+    # 발송완료
+    SENT = "SENT"
+    # 발송실패
+    FAILED = "FAILED"
+    # 발송취소
+    CANCELED = "CANCELED"
+
+
 class FollowUpSendState(StrEnum):
     """추적관찰 목록의 발송 상태. 발송 상태가 없는 건은 발송가능이다."""
 
