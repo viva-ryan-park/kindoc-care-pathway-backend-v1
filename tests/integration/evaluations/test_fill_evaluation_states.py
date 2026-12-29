@@ -126,7 +126,6 @@ async def test_reviewer_comes_from_last_confirm_log() -> None:
         (EvaluationSendStatus.RESERVED, EvaluationItemSendStatus.SCHEDULED),
         (EvaluationSendStatus.SUCCESS, EvaluationItemSendStatus.SENT),
         (EvaluationSendStatus.FAIL, EvaluationItemSendStatus.FAILED),
-        (EvaluationSendStatus.FAIL_RETRY, EvaluationItemSendStatus.FAILED),
         (EvaluationSendStatus.CANCEL, EvaluationItemSendStatus.CANCELED),
     ],
 )

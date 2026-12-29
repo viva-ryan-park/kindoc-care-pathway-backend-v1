@@ -7,7 +7,10 @@ from app.checkup_centers.service import CheckupCenterService
 from app.core.config import Settings, get_settings
 from app.evaluation_followups.dependencies import get_evaluation_followup_service
 from app.evaluation_followups.service import EvaluationFollowupService
-from app.evaluation_states.dependencies import get_evaluation_state_service
+from app.evaluation_states.dependencies import (
+    get_evaluation_state_repository,
+    get_evaluation_state_service,
+)
 from app.evaluation_states.service import EvaluationStateService
 from app.evaluations.repository import EvaluationRepository
 from app.evaluations.service import (
@@ -77,6 +80,7 @@ def build_evaluation_send_service(settings: Settings) -> EvaluationSendService:
     """발송 작업(app/worker.py)이 쓰는 service. 요청 밖이라 Depends 를 쓰지 않는다."""
     return EvaluationSendService(
         get_evaluation_repository(),
+        get_evaluation_state_service(get_evaluation_state_repository()),
         get_msghub_client(settings),
         environment=settings.environment,
         adoc_web_url=settings.adoc_web_url,

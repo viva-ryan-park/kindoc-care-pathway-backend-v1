@@ -473,9 +473,9 @@ class CheckupResultEvaluationDoctorNote(Model, BaseMixin):
 class CheckupResultEvaluationSendSchedule(Model, BaseMixin):
     """유소견 안내 발송 예약.
 
-    한 줄이 발송 시도 한 번이다. 날짜를 바꾸면 예약 중인 줄을 CANCEL 로 닫고 새 줄을 만들고, 넣지
-    못한 줄(FAIL_RETRY)을 다시 시도할 때도 새 줄을 만든다. 그래서 쌓인 줄이 곧 이력이고,
-    검사항목마다 가장 나중 줄이 지금 상태다.
+    한 줄이 발송 시도 한 번이다. 날짜를 바꾸면 예약 중인 줄을 CANCEL 로 닫고 새 줄을 만들고, 발송에
+    실패하면 담당자가 새로 예약한다. 그래서 쌓인 줄이 곧 이력이고, 검사항목마다 가장 나중 줄이 지금
+    상태다.
     """
 
     dispatch: fields.ForeignKeyRelation[CheckupResultDispatch] = fields.ForeignKeyField(

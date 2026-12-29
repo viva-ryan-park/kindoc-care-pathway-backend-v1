@@ -22,6 +22,7 @@ from app.evaluations.schemas import (
     EvaluationSendScheduleData,
 )
 from app.evaluations.service import (
+    EvaluationReservationService,
     EvaluationScheduleService,
     alimtalk_client_key,
     derive_evaluation_state,
@@ -58,7 +59,6 @@ def test_derive_evaluation_state_all_scheduled_success_is_all_sent() -> None:
     "latest",
     [
         _latest((1, EvaluationSendStatus.SUCCESS), (2, EvaluationSendStatus.FAIL)),
-        _latest((1, EvaluationSendStatus.SUCCESS), (2, EvaluationSendStatus.FAIL_RETRY)),
         _latest((1, EvaluationSendStatus.CANCEL), (2, EvaluationSendStatus.CANCEL)),
         _latest((1, EvaluationSendStatus.RESERVED), (2, EvaluationSendStatus.SUCCESS)),
     ],
@@ -103,3 +103,17 @@ def test_alimtalk_client_key_with_largest_number_fits_msghub_column() -> None:
 
     assert client_key == "pw1-evs-local-9223372036854775807"  # pragma: allowlist secret
     assert len(client_key) <= 40
+
+
+async def test_find_cancellable_schedule_ids_reads_only_reserved(mocker: MockerFixture) -> None:
+    repository = mocker.create_autospec(EvaluationRepository, instance=True)
+    schedules = [_schedule(index, status) for index, status in enumerate(EvaluationSendStatus)]
+    for index, schedule in enumerate(schedules):
+        schedule.id = index + 1
+    repository.find_send_schedules.return_value = schedules
+    service = EvaluationReservationService(
+        repository, mocker.create_autospec(EvaluationStateService, instance=True)
+    )
+
+    reserved = [row.id for row in schedules if row.status == EvaluationSendStatus.RESERVED]
+    assert await service.find_cancellable_schedule_ids(1) == reserved

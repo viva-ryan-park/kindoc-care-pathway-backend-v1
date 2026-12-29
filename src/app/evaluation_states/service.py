@@ -48,7 +48,6 @@ _SEND_STATUS_BY_SCHEDULE = {
     EvaluationSendStatus.RESERVED: EvaluationItemSendStatus.SCHEDULED,
     EvaluationSendStatus.SUCCESS: EvaluationItemSendStatus.SENT,
     EvaluationSendStatus.FAIL: EvaluationItemSendStatus.FAILED,
-    EvaluationSendStatus.FAIL_RETRY: EvaluationItemSendStatus.FAILED,
     EvaluationSendStatus.CANCEL: EvaluationItemSendStatus.CANCELED,
 }
 _CLASSIFY_EVENT_TYPES = [EvaluationEventType.CLASSIFIED, EvaluationEventType.CLASSIFY_FAILED]
@@ -145,14 +144,19 @@ class EvaluationStateService:
         account_id: int | None,
         cancel_reason: EvaluationCancelReason | None = None,
         request_id: str | None = None,
+        finished: CheckupResultEvaluationSendSchedule | None = None,
     ) -> None:
         """예약 줄에 맞춰 검사별 발송 상태를 고치고, 달라진 검사마다 이벤트를 남긴다.
 
         cancel_reason 은 이번에 예약이 취소된 검사에만 넣는다. 계정이 없으면 시스템 처리다.
         request_id 는 같은 요청에서 다른 이벤트도 남길 때 준다.
+        finished 는 발송 작업이 방금 끝낸 예약이다. 그 검사만 맞추고, 검사별 상태가 그대로여도
+        (다시 분류하기 전의 예약 등) 끝난 이벤트는 남긴다.
         """
         states = await self.repository.find_states(dispatch_id)
-        if not states:
+        if finished is not None:
+            states = [row for row in states if row.small_checkup_id == finished.small_checkup_id]
+        elif not states:
             return
         schedules = await self._find_schedules_by_item(dispatch_id)
         levels = await self.repository.find_levels(dispatch_id)
@@ -172,6 +176,10 @@ class EvaluationStateService:
             event = build_send_event(state, fields, account_id)
             if event is not None:
                 events.append(event)
+        if finished is not None and not events:
+            events.append(
+                build_finished_event(finished.id, schedules[finished.small_checkup_id], account_id)
+            )
         await self.record_events(dispatch_id, events, request_id=request_id)
 
     async def record_registered(
@@ -290,6 +298,32 @@ def build_send_event(
     event_type, detail = change
     return EvaluationEventData(
         event_type, small_checkup_id=state.small_checkup_id, account_id=account_id, detail=detail
+    )
+
+
+def build_finished_event(
+    schedule_id: int,
+    schedules: list[CheckupResultEvaluationSendSchedule],
+    account_id: int | None,
+) -> EvaluationEventData:
+    """끝난 예약 하나의 이벤트. schedules 는 그 검사의 예약 줄 모두다."""
+    schedule = next(row for row in schedules if row.id == schedule_id)
+    detail: dict[str, str | int | None]
+    if schedule.status == EvaluationSendStatus.SUCCESS:
+        event_type = EvaluationEventType.SENT
+        send_round = sum(row.status == EvaluationSendStatus.SUCCESS for row in schedules)
+        detail = {"round": send_round, "level": schedule.level}
+    elif schedule.status == EvaluationSendStatus.FAIL:
+        event_type = EvaluationEventType.SEND_FAILED
+        detail = {"send_date": _iso(schedule.send_date)}
+    else:
+        event_type = EvaluationEventType.CANCELED
+        detail = {"send_date": _iso(schedule.send_date), "reason": None}
+    return EvaluationEventData(
+        event_type,
+        small_checkup_id=schedule.small_checkup_id,
+        account_id=account_id,
+        detail=detail,
     )
 
 

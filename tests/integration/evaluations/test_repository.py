@@ -116,8 +116,6 @@ async def test_cancel_send_schedule_closes_row_with_cancel_time() -> None:
     [
         # 집은 예약은 메시지허브에 들어갔을 수 있어 취소하지 않는다
         (EvaluationSendStatus.RESERVED, True, False),
-        # 집었다가 넣지 못한 것으로 확인된 실패는 취소한다
-        (EvaluationSendStatus.FAIL_RETRY, True, True),
         (EvaluationSendStatus.SUCCESS, False, False),
         (EvaluationSendStatus.FAIL, False, False),
     ],
@@ -141,7 +139,7 @@ async def test_get_latest_send_schedule_reads_last_row_of_item() -> None:
     dispatch = await create_checkup_result_dispatch()
     small_checkup = await create_small_checkup()
     await create_checkup_result_evaluation_send_schedule(
-        dispatch=dispatch, small_checkup=small_checkup, status=EvaluationSendStatus.FAIL_RETRY
+        dispatch=dispatch, small_checkup=small_checkup, status=EvaluationSendStatus.FAIL
     )
     last = await create_checkup_result_evaluation_send_schedule(
         dispatch=dispatch, small_checkup=small_checkup
@@ -156,28 +154,18 @@ async def test_get_latest_send_schedule_reads_last_row_of_item() -> None:
     assert await _repository.get_latest_send_schedule(dispatch.id, unset.id) is None
 
 
-async def test_find_unsent_send_schedules_skips_superseded_rows() -> None:
-    dispatch = await create_checkup_result_dispatch()
-    small_checkup = await create_small_checkup()
-    # 앞 줄은 새 예약이 생겨 이력이고, 뒤 줄이 항목의 지금 상태다
-    await create_checkup_result_evaluation_send_schedule(
-        dispatch=dispatch, small_checkup=small_checkup, status=EvaluationSendStatus.FAIL_RETRY
+async def test_find_expired_send_schedules_reads_only_unclaimed_reserved() -> None:
+    expired = await create_checkup_result_evaluation_send_schedule()
+    claimed = await create_checkup_result_evaluation_send_schedule()
+    await CheckupResultEvaluationSendSchedule.filter(id=claimed.id).update(
+        claimed_at=datetime.now(UTC)
     )
-    latest = await create_checkup_result_evaluation_send_schedule(
-        dispatch=dispatch, small_checkup=small_checkup, status=EvaluationSendStatus.FAIL_RETRY
-    )
-    # 같은 결과의 다른 항목은 따로 본다
-    other = await create_checkup_result_evaluation_send_schedule(
-        dispatch=dispatch, status=EvaluationSendStatus.FAIL_RETRY
-    )
+    await create_checkup_result_evaluation_send_schedule(status=EvaluationSendStatus.CANCEL)
 
-    retryable = await _repository.find_retryable_send_schedules(
-        latest.send_date, datetime.now(UTC) + timedelta(minutes=1)
-    )
-    expired = await _repository.find_expired_send_schedules(latest.send_date + timedelta(days=1))
+    rows = await _repository.find_expired_send_schedules(expired.send_date + timedelta(days=1))
 
-    assert [row.id for row in retryable] == [latest.id, other.id]
-    assert [row.id for row in expired] == [latest.id, other.id]
+    assert [row.id for row in rows] == [expired.id]
+    assert await _repository.find_expired_send_schedules(expired.send_date) == []
 
 
 async def test_find_send_schedules_with_registrant_reads_relations() -> None:

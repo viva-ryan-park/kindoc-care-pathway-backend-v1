@@ -16,11 +16,23 @@ from app.db.models import (
     CheckupResult,
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
+    CheckupResultEvaluation,
+    CheckupResultEvaluationEvent,
     CheckupResultEvaluationSendSchedule,
+    CheckupResultEvaluationState,
     Notification,
     SmallCheckup,
 )
-from app.enums.checkup_results import EvaluationSendStatus, EvaluationState
+from app.enums.checkup_results import (
+    EvaluationEventType,
+    EvaluationItemSendStatus,
+    EvaluationLevel,
+    EvaluationReviewStatus,
+    EvaluationSendStatus,
+    EvaluationState,
+)
+from app.evaluation_states.repository import EvaluationStateRepository
+from app.evaluation_states.service import EvaluationStateService
 from app.evaluations.repository import EvaluationRepository
 from app.evaluations.service import EvaluationSendService
 from app.integrations.msghub.client import MsgHubClient, MsgHubMessage
@@ -29,7 +41,7 @@ from app.integrations.msghub.models import UmsMsg
 from app.lib.timezones import KST
 from tests.factories.checkup_results import (
     create_checkup_result_dispatch,
-    create_checkup_result_evaluation_send_schedule,
+    create_checkup_result_evaluation,
 )
 
 pytestmark = pytest.mark.usefixtures("app")
@@ -37,6 +49,7 @@ pytestmark = pytest.mark.usefixtures("app")
 _SEND_DATE = date(2026, 12, 24)
 _SEND_AT = datetime(2026, 12, 24, 14, 0, tzinfo=KST).astimezone(UTC)
 _TEMPLATE_CODE = "EVAL_SEND"
+_Item = EvaluationItemSendStatus
 
 
 @pytest.fixture(autouse=True)
@@ -53,6 +66,7 @@ async def _notification(app: FastAPI) -> Notification:
 def _service(*, enabled: bool = True) -> EvaluationSendService:
     return EvaluationSendService(
         EvaluationRepository(),
+        EvaluationStateService(EvaluationStateRepository()),
         MsgHubClient(enabled=enabled),
         environment="test",
         adoc_web_url="https://adoc.test",
@@ -65,15 +79,74 @@ def _key(schedule: CheckupResultEvaluationSendSchedule) -> str:
 
 
 async def _given(
-    send_date: date = _SEND_DATE, status: EvaluationSendStatus = EvaluationSendStatus.RESERVED
+    send_date: date = _SEND_DATE,
+    status: EvaluationSendStatus = EvaluationSendStatus.RESERVED,
+    level: EvaluationLevel = EvaluationLevel.HIGH,
 ) -> CheckupResultEvaluationSendSchedule:
     dispatch = await create_checkup_result_dispatch()
     await CheckupResultDispatch.filter(id=dispatch.id).update(
         evaluation_state=EvaluationState.SENDING, is_third_party=True
     )
-    return await create_checkup_result_evaluation_send_schedule(
-        dispatch=dispatch, send_date=send_date, status=status
+    return await _given_item(dispatch, send_date, status, level)
+
+
+async def _given_item(
+    dispatch: CheckupResultDispatch,
+    send_date: date = _SEND_DATE,
+    status: EvaluationSendStatus = EvaluationSendStatus.RESERVED,
+    level: EvaluationLevel = EvaluationLevel.HIGH,
+) -> CheckupResultEvaluationSendSchedule:
+    """검토를 끝내고 발송을 예약한 검사 하나."""
+    evaluation = await create_checkup_result_evaluation(dispatch=dispatch, level=level)
+    await CheckupResultEvaluationState.create(
+        dispatch_id=dispatch.id,
+        small_checkup_id=evaluation.small_checkup_id,
+        review_status=EvaluationReviewStatus.CONFIRMED,
+        send_status=_Item.SCHEDULED,
+        send_date=send_date,
     )
+    return await CheckupResultEvaluationSendSchedule.create(
+        dispatch_id=dispatch.id,
+        small_checkup_id=evaluation.small_checkup_id,
+        send_date=send_date,
+        status=status,
+        level=level,
+    )
+
+
+async def _item(
+    schedule: CheckupResultEvaluationSendSchedule,
+) -> tuple[EvaluationItemSendStatus, int, EvaluationLevel | None]:
+    state = await CheckupResultEvaluationState.get(
+        dispatch_id=schedule.dispatch_id, small_checkup_id=schedule.small_checkup_id
+    )
+    return state.send_status, state.send_round, state.sent_level
+
+
+async def _events(
+    schedule: CheckupResultEvaluationSendSchedule,
+) -> list[tuple[EvaluationEventType, int | None, dict[str, Any]]]:
+    rows = await CheckupResultEvaluationEvent.filter(
+        dispatch_id=schedule.dispatch_id, small_checkup_id=schedule.small_checkup_id
+    ).order_by("id")
+    return [(row.event_type, row.account_id, row.detail) for row in rows]
+
+
+def _fail_finishing(mocker: MockerFixture, target: CheckupResultEvaluationSendSchedule) -> None:
+    """이 예약을 끝낼 때만 오류를 낸다."""
+    finish = EvaluationRepository.finish_send_schedule
+
+    async def _finish(
+        repository: EvaluationRepository,
+        schedule_id: int,
+        status: EvaluationSendStatus,
+        fail_reason: str | None,
+    ) -> bool:
+        if schedule_id == target.id:
+            raise RuntimeError("DB 오류")
+        return await finish(repository, schedule_id, status, fail_reason)
+
+    mocker.patch.object(EvaluationRepository, "finish_send_schedule", _finish)
 
 
 async def _claim(schedule: CheckupResultEvaluationSendSchedule, claimed_at: datetime) -> None:
@@ -90,8 +163,20 @@ async def _keys() -> list[str]:
     return [row.client_key for row in await UmsMsg.all().order_by("client_key")]
 
 
-async def test_register_due_schedules_sends_now_with_current_values() -> None:
-    schedule = await _given()
+@pytest.mark.parametrize(
+    ("level", "guide_type", "preparation"),
+    [
+        (EvaluationLevel.LOW, "정기검사", "다음 정기 검진 때 함께 확인해요"),
+        *(
+            (level, "추적검사", "병원의 검사 준비 안내가 있어요. 보고서에서 꼭 확인해 주세요")
+            for level in (EvaluationLevel.MEDIUM, EvaluationLevel.HIGH)
+        ),
+    ],
+)
+async def test_register_due_schedules_sends_now_with_current_values(
+    level: EvaluationLevel, guide_type: str, preparation: str
+) -> None:
+    schedule = await _given(level=level)
     dispatch = await CheckupResultDispatch.get(id=schedule.dispatch_id)
     # 예약한 뒤 고친 이름과 전화번호로 나간다
     await CheckupResult.filter(id=dispatch.checkup_result_id).update(target_name="김바뀜")
@@ -114,11 +199,14 @@ async def test_register_due_schedules_sends_now_with_current_values() -> None:
         "center_tel": result.center.tel,
         "evaluation_checkup": small_checkup.name,
         "hospital_additional_list": f"adoc.test/hospital/list/{result.center.code}?",
+        "guide_type": guide_type,
+        "preparation": preparation,
     }
     saved = await _saved(schedule)
     assert saved.status == EvaluationSendStatus.RESERVED
     assert saved.claimed_at is not None
     assert saved.msghub_registered_at is not None
+    assert saved.template_code == _TEMPLATE_CODE
     assert abs(row.req_date - saved.msghub_registered_at) < timedelta(seconds=1)
     # 상세의 "상태가 바뀐 시각"은 예약한 때 그대로다
     assert saved.updated_at == schedule.updated_at
@@ -170,6 +258,19 @@ async def test_register_due_schedules_skips_closed_and_claimed() -> None:
     assert await _keys() == []
 
 
+async def test_register_due_schedules_skips_row_cancelled_meanwhile(mocker: MockerFixture) -> None:
+    schedule = await _given()
+    found = await EvaluationRepository().find_due_send_schedules(_SEND_DATE, _SEND_DATE)
+    await EvaluationRepository().cancel_send_schedule(schedule.id)
+    mocker.patch.object(EvaluationRepository, "find_due_send_schedules", return_value=found)
+
+    await _service().register_due_schedules(_SEND_AT)
+
+    assert await _keys() == []
+    saved = await _saved(schedule)
+    assert (saved.status, saved.claimed_at) == (EvaluationSendStatus.CANCEL, None)
+
+
 async def test_register_due_schedules_outside_attempt_time_does_nothing() -> None:
     schedule = await _given()
 
@@ -207,8 +308,84 @@ async def test_register_due_schedules_without_consent_cancels() -> None:
 
     assert await _keys() == []
     saved = await _saved(schedule)
-    assert saved.status == EvaluationSendStatus.CANCEL
+    assert (saved.status, saved.claimed_at) == (EvaluationSendStatus.CANCEL, None)
     assert saved.updated_at > schedule.updated_at
+    assert await _item(schedule) == (_Item.CANCELED, 0, None)
+    assert await _events(schedule) == [
+        (EvaluationEventType.CANCELED, None, {"send_date": "2026-12-24", "reason": None})
+    ]
+
+
+@pytest.mark.parametrize("state", [EvaluationState.REGISTERED, EvaluationState.AI_PROCESSING])
+async def test_register_due_schedules_skips_result_being_classified(
+    state: EvaluationState,
+) -> None:
+    schedule = await _given()
+    dispatch = CheckupResultDispatch.filter(id=schedule.dispatch_id)
+    await dispatch.update(evaluation_state=state)
+
+    await _service().register_due_schedules(_SEND_AT)
+    saved = await _saved(schedule)
+    assert (saved.status, saved.claimed_at) == (EvaluationSendStatus.RESERVED, None)
+
+    # 분류가 끝나면 다음 넣는 시각에 들어간다
+    await dispatch.update(evaluation_state=EvaluationState.SENDING)
+    await _service().register_due_schedules(_SEND_AT + timedelta(hours=1))
+    assert await _keys() == [_key(schedule)]
+
+
+async def test_register_due_schedules_sends_while_other_items_need_review() -> None:
+    schedule = await _given()
+    await CheckupResultDispatch.filter(id=schedule.dispatch_id).update(
+        evaluation_state=EvaluationState.AI_SUCCESS
+    )
+
+    await _service().register_due_schedules(_SEND_AT)
+
+    assert await _keys() == [_key(schedule)]
+
+
+@pytest.mark.parametrize(
+    "case", ["reclassified", "superseded", "level_changed", "level_unknown", "not_reviewed"]
+)
+async def test_register_due_schedules_skips_outdated_schedule(case: str) -> None:
+    schedule = await _given()
+    item = {"dispatch_id": schedule.dispatch_id, "small_checkup_id": schedule.small_checkup_id}
+    expected: list[str] = []
+    match case:
+        case "reclassified":
+            await CheckupResultEvaluationEvent.create(
+                dispatch_id=schedule.dispatch_id,
+                event_type=EvaluationEventType.CLASSIFIED,
+                request_id="reclassify",
+                detail={},
+            )
+            await CheckupResultEvaluationSendSchedule.filter(id=schedule.id).update(
+                created_at=schedule.created_at - timedelta(days=1)
+            )
+        case "superseded":
+            later = await CheckupResultEvaluationSendSchedule.create(
+                dispatch_id=schedule.dispatch_id,
+                small_checkup_id=schedule.small_checkup_id,
+                send_date=_SEND_DATE,
+                level=EvaluationLevel.HIGH,
+            )
+            expected = [_key(later)]
+        case "level_changed":
+            await CheckupResultEvaluation.filter(**item).update(level=EvaluationLevel.MEDIUM)
+        case "level_unknown":
+            await CheckupResultEvaluation.filter(**item).update(level=None)
+            await CheckupResultEvaluationSendSchedule.filter(id=schedule.id).update(level=None)
+        case "not_reviewed":
+            await CheckupResultEvaluationState.filter(**item).update(
+                review_status=EvaluationReviewStatus.PENDING
+            )
+
+    await _service().register_due_schedules(_SEND_AT)
+
+    assert await _keys() == expected
+    saved = await _saved(schedule)
+    assert (saved.status, saved.claimed_at) == (EvaluationSendStatus.RESERVED, None)
 
 
 async def test_register_due_schedules_uses_latest_template() -> None:
@@ -228,7 +405,7 @@ async def test_register_due_schedules_uses_latest_template() -> None:
 
 
 @pytest.mark.parametrize("has_row", [False, True])
-async def test_register_due_schedules_without_template_marks_fail_retry(has_row: bool) -> None:
+async def test_register_due_schedules_without_template_marks_fail(has_row: bool) -> None:
     schedule = await _given()
     if has_row:
         # 행은 있는데 템플릿 코드가 비어 있다
@@ -239,7 +416,12 @@ async def test_register_due_schedules_without_template_marks_fail_retry(has_row:
     await _service().register_due_schedules(_SEND_AT)
 
     assert await _keys() == []
-    assert (await _saved(schedule)).status == EvaluationSendStatus.FAIL_RETRY
+    saved = await _saved(schedule)
+    assert (saved.status, saved.fail_reason) == (EvaluationSendStatus.FAIL, "템플릿 누락")
+    assert await _item(schedule) == (_Item.FAILED, 0, None)
+    assert await _events(schedule) == [
+        (EvaluationEventType.SEND_FAILED, None, {"send_date": "2026-12-24"})
+    ]
     dispatch = await CheckupResultDispatch.get(id=schedule.dispatch_id)
     assert dispatch.evaluation_state == EvaluationState.SENDING
     assert dispatch.evaluation_edited_at is None
@@ -301,7 +483,9 @@ async def test_confirm_claimed_schedules_checks_msghub() -> None:
         saved = await _saved(schedule)
         assert saved.status == EvaluationSendStatus.RESERVED
         assert saved.msghub_registered_at == claimed_at
-    assert (await _saved(missing)).status == EvaluationSendStatus.FAIL_RETRY
+    saved = await _saved(missing)
+    assert (saved.status, saved.fail_reason) == (EvaluationSendStatus.FAIL, "최종 미등록 확인")
+    assert await _item(missing) == (_Item.FAILED, 0, None)
 
 
 async def test_confirm_claimed_schedules_leaves_row_just_claimed() -> None:
@@ -345,21 +529,12 @@ async def test_confirm_claimed_schedules_one_error_does_not_stop_others(
     first, second = await _given(), await _given()
     for schedule in (first, second):
         await _claim(schedule, _SEND_AT)
-    finish = EvaluationRepository.finish_send_schedule
-
-    async def _fail_first(
-        repository: EvaluationRepository, schedule_id: int, status: EvaluationSendStatus
-    ) -> bool:
-        if schedule_id == first.id:
-            raise RuntimeError("DB 오류")
-        return await finish(repository, schedule_id, status)
-
-    mocker.patch.object(EvaluationRepository, "finish_send_schedule", _fail_first)
+    _fail_finishing(mocker, first)
 
     await _service().confirm_claimed_schedules(_SEND_AT + timedelta(minutes=10))
 
     assert (await _saved(first)).status == EvaluationSendStatus.RESERVED
-    assert (await _saved(second)).status == EvaluationSendStatus.FAIL_RETRY
+    assert (await _saved(second)).status == EvaluationSendStatus.FAIL
 
 
 async def test_confirm_claimed_schedules_disabled_does_nothing() -> None:
@@ -375,13 +550,7 @@ async def _registered(
     dispatch: CheckupResultDispatch | None = None,
 ) -> CheckupResultEvaluationSendSchedule:
     """메시지허브에 넣고 결과를 기다리는 예약."""
-    schedule = (
-        await _given()
-        if dispatch is None
-        else await create_checkup_result_evaluation_send_schedule(
-            dispatch=dispatch, send_date=_SEND_DATE
-        )
-    )
+    schedule = await _given() if dispatch is None else await _given_item(dispatch)
     await CheckupResultEvaluationSendSchedule.filter(id=schedule.id).update(
         claimed_at=_SEND_AT, msghub_registered_at=_SEND_AT
     )
@@ -401,25 +570,6 @@ async def _msghub_row(
     )
 
 
-async def _failed(
-    failed_at: datetime = _SEND_AT, send_date: date = _SEND_DATE
-) -> CheckupResultEvaluationSendSchedule:
-    """메시지허브에 넣지 못한 발송실패(재시도)."""
-    schedule = await _given(send_date)
-    await CheckupResultEvaluationSendSchedule.filter(id=schedule.id).update(
-        status=EvaluationSendStatus.FAIL_RETRY, claimed_at=failed_at, updated_at=failed_at
-    )
-    return schedule
-
-
-async def _rows(
-    schedule: CheckupResultEvaluationSendSchedule,
-) -> list[CheckupResultEvaluationSendSchedule]:
-    return await CheckupResultEvaluationSendSchedule.filter(
-        dispatch_id=schedule.dispatch_id, small_checkup_id=schedule.small_checkup_id
-    ).order_by("id")
-
-
 async def test_read_send_results_finishes_and_derives_state_as_system() -> None:
     success, fail, waiting = await _registered(), await _registered(), await _registered()
     await _msghub_row(success, "complete", "10000")
@@ -433,6 +583,20 @@ async def test_read_send_results_finishes_and_derives_state_as_system() -> None:
         EvaluationSendStatus.FAIL,
         EvaluationSendStatus.RESERVED,
     ]
+    assert (await _saved(success)).fail_reason is None
+    assert (await _saved(fail)).fail_reason == "발송 결과 실패 (32120)"
+    assert [await _item(row) for row in (success, fail, waiting)] == [
+        (_Item.SENT, 1, EvaluationLevel.HIGH),
+        (_Item.FAILED, 0, None),
+        (_Item.SCHEDULED, 0, None),
+    ]
+    assert await _events(success) == [
+        (EvaluationEventType.SENT, None, {"round": 1, "level": "HIGH"})
+    ]
+    assert await _events(fail) == [
+        (EvaluationEventType.SEND_FAILED, None, {"send_date": "2026-12-24"})
+    ]
+    assert await _events(waiting) == []
     states = [
         (await CheckupResultDispatch.get(id=row.dispatch_id)).evaluation_state
         for row in (success, fail, waiting)
@@ -464,6 +628,42 @@ async def test_read_send_results_keeps_sending_until_all_items_sent() -> None:
     assert after.evaluation_state == EvaluationState.ALL_SENT
 
 
+async def test_read_send_results_ignores_schedules_before_reclassification() -> None:
+    """다시 분류하기 전에 실패한 예약이 있어도 지금 분류의 검사를 모두 보냈으면 모두 발송이다."""
+    old = await _given(status=EvaluationSendStatus.FAIL)
+    await CheckupResultEvaluationSendSchedule.filter(id=old.id).update(
+        created_at=old.created_at - timedelta(days=1)
+    )
+    await CheckupResultEvaluationEvent.create(
+        dispatch_id=old.dispatch_id,
+        event_type=EvaluationEventType.CLASSIFIED,
+        request_id="reclassify",
+        detail={},
+    )
+    await asyncio.sleep(0.01)
+    sent = await _registered(await CheckupResultDispatch.get(id=old.dispatch_id))
+    await _msghub_row(sent, "complete", "10000")
+
+    await _service().read_send_results(_SEND_AT)
+
+    dispatch = await CheckupResultDispatch.get(id=old.dispatch_id)
+    assert dispatch.evaluation_state == EvaluationState.ALL_SENT
+
+
+async def test_read_send_results_keeps_state_while_items_need_review() -> None:
+    schedule = await _registered()
+    await CheckupResultDispatch.filter(id=schedule.dispatch_id).update(
+        evaluation_state=EvaluationState.AI_SUCCESS
+    )
+    await _msghub_row(schedule, "complete", "10000")
+
+    await _service().read_send_results(_SEND_AT)
+
+    dispatch = await CheckupResultDispatch.get(id=schedule.dispatch_id)
+    assert dispatch.evaluation_state == EvaluationState.AI_SUCCESS
+    assert await _item(schedule) == (_Item.SENT, 1, EvaluationLevel.HIGH)
+
+
 async def test_read_send_results_error_waits_next_cycle(mocker: MockerFixture) -> None:
     schedule = await _registered()
     mocker.patch.object(MsgHubClient, "find_results", side_effect=MsgHubRequestError("read"))
@@ -477,16 +677,7 @@ async def test_read_send_results_one_error_does_not_stop_others(mocker: MockerFi
     first, second = await _registered(), await _registered()
     for schedule in (first, second):
         await _msghub_row(schedule, "complete", "10000")
-    finish = EvaluationRepository.finish_send_schedule
-
-    async def _fail_first(
-        repository: EvaluationRepository, schedule_id: int, status: EvaluationSendStatus
-    ) -> bool:
-        if schedule_id == first.id:
-            raise RuntimeError("DB 오류")
-        return await finish(repository, schedule_id, status)
-
-    mocker.patch.object(EvaluationRepository, "finish_send_schedule", _fail_first)
+    _fail_finishing(mocker, first)
 
     await _service().read_send_results(_SEND_AT)
 
@@ -494,167 +685,55 @@ async def test_read_send_results_one_error_does_not_stop_others(mocker: MockerFi
     assert (await _saved(second)).status == EvaluationSendStatus.SUCCESS
 
 
-async def test_retry_failed_schedules_creates_system_schedule_next_attempt() -> None:
-    schedule = await _failed()
-
-    await _service().run_cycle(_SEND_AT + timedelta(hours=1))
-
-    failed, replacement = await _rows(schedule)
-    assert failed.status == EvaluationSendStatus.FAIL_RETRY
-    assert (replacement.status, replacement.send_date, replacement.account_id) == (
-        EvaluationSendStatus.RESERVED,
-        _SEND_DATE,
-        None,
-    )
-    # 같은 바퀴에 새 키로 넣는다
-    assert replacement.msghub_registered_at is not None
-    assert await _keys() == [_key(replacement)]
-
-
-@pytest.mark.parametrize(
-    ("failed_at", "now"),
-    [
-        # 같은 시각에 실패한 줄은 다음 시각까지 기다린다
-        (_SEND_AT + timedelta(minutes=1), _SEND_AT + timedelta(minutes=5)),
-        # 넣는 시각이 아니다
-        (_SEND_AT, _SEND_AT + timedelta(minutes=30)),
-    ],
-)
-async def test_retry_failed_schedules_waits_next_attempt(
-    failed_at: datetime, now: datetime
-) -> None:
-    schedule = await _failed(failed_at)
-
-    await _service().retry_failed_schedules(now)
-
-    assert len(await _rows(schedule)) == 1
-
-
-@pytest.mark.parametrize("status", [EvaluationSendStatus.RESERVED, EvaluationSendStatus.CANCEL])
-async def test_retry_failed_schedules_skips_item_staff_changed(
-    status: EvaluationSendStatus,
-) -> None:
-    schedule = await _failed()
-    # 담당자가 다시 지정했거나, 다시 지정한 예약을 취소했다
-    await CheckupResultEvaluationSendSchedule.create(
-        dispatch_id=schedule.dispatch_id,
-        small_checkup_id=schedule.small_checkup_id,
-        send_date=date(2026, 12, 30),
-        status=status,
-    )
-
-    await _service().retry_failed_schedules(_SEND_AT + timedelta(hours=1))
-
-    assert len(await _rows(schedule)) == 2
-
-
-async def test_retry_failed_schedules_on_two_servers_creates_once() -> None:
-    schedule = await _failed()
-    now = _SEND_AT + timedelta(hours=1)
-
-    await asyncio.gather(
-        _service().retry_failed_schedules(now), _service().retry_failed_schedules(now)
-    )
-
-    assert len(await _rows(schedule)) == 2
-
-
-async def test_retry_failed_schedules_restores_row_found_in_msghub() -> None:
-    schedule = await _failed()
-    # 없다고 본 뒤에 들어갔다. 다시 넣으면 두 번 나간다
-    await _msghub_row(schedule, "request")
-
-    await _service().run_cycle(_SEND_AT + timedelta(hours=1))
-
-    (saved,) = await _rows(schedule)
-    assert saved.status == EvaluationSendStatus.RESERVED
-    assert saved.msghub_registered_at == _SEND_AT
-    assert await _keys() == [_key(schedule)]
-
-
-async def test_retry_failed_schedules_read_error_does_nothing(mocker: MockerFixture) -> None:
-    schedule = await _failed()
-    mocker.patch.object(
-        MsgHubClient, "find_registered_client_keys", side_effect=MsgHubRequestError("read")
-    )
-
-    await _service().retry_failed_schedules(_SEND_AT + timedelta(hours=1))
-
-    assert len(await _rows(schedule)) == 1
-
-
-async def test_retry_failed_schedules_one_error_does_not_stop_others(
-    mocker: MockerFixture,
-) -> None:
-    first, second = await _failed(), await _failed()
-    create = EvaluationRepository.create_send_schedule
-
-    async def _fail_first(
-        repository: EvaluationRepository, schedule: CheckupResultEvaluationSendSchedule
-    ) -> None:
-        if schedule.dispatch_id == first.dispatch_id:
-            raise RuntimeError("DB 오류")
-        await create(repository, schedule)
-
-    mocker.patch.object(EvaluationRepository, "create_send_schedule", _fail_first)
-
-    await _service().retry_failed_schedules(_SEND_AT + timedelta(hours=1))
-
-    assert (len(await _rows(first)), len(await _rows(second))) == (1, 2)
-
-
 async def test_expire_schedules_fails_unsent_after_last_attempt() -> None:
-    failed = await _failed()
     # 서버가 꺼져 있어 한 번도 집지 못한 예약
     missed = await _given()
     waiting = await _registered()
     last_attempt = _SEND_AT + timedelta(days=2, hours=2)
 
     await _service().expire_schedules(last_attempt)
-    assert (await _saved(failed)).status == EvaluationSendStatus.FAIL_RETRY
+    assert (await _saved(missed)).status == EvaluationSendStatus.RESERVED
 
     await _service().expire_schedules(last_attempt + timedelta(minutes=10))
-    assert [(await _saved(row)).status for row in (failed, missed, waiting)] == [
-        EvaluationSendStatus.FAIL,
-        EvaluationSendStatus.FAIL,
-        # 넣은 예약은 결과를 기다린다
-        EvaluationSendStatus.RESERVED,
-    ]
+    saved = await _saved(missed)
+    assert (saved.status, saved.fail_reason) == (EvaluationSendStatus.FAIL, "발송 기한 지남")
+    assert await _item(missed) == (_Item.FAILED, 0, None)
+    # 넣은 예약은 결과를 기다린다
+    assert (await _saved(waiting)).status == EvaluationSendStatus.RESERVED
 
 
-async def test_expire_schedules_keeps_replaced_row_as_history() -> None:
-    schedule = await _failed()
-    await CheckupResultEvaluationSendSchedule.create(
-        dispatch_id=schedule.dispatch_id,
-        small_checkup_id=schedule.small_checkup_id,
-        send_date=_SEND_DATE,
-        status=EvaluationSendStatus.SUCCESS,
-    )
+async def test_expire_schedules_leaves_row_claimed_meanwhile(mocker: MockerFixture) -> None:
+    schedule = await _given()
+    found = await EvaluationRepository().find_expired_send_schedules(date(2026, 12, 25))
+    await _claim(schedule, _SEND_AT)
+    mocker.patch.object(EvaluationRepository, "find_expired_send_schedules", return_value=found)
 
     await _service().expire_schedules(_SEND_AT + timedelta(days=5))
 
-    assert [row.status for row in await _rows(schedule)] == [
-        EvaluationSendStatus.FAIL_RETRY,
-        EvaluationSendStatus.SUCCESS,
-    ]
+    assert (await _saved(schedule)).status == EvaluationSendStatus.RESERVED
 
 
-async def test_run_cycle_without_template_tries_nine_times_then_fails() -> None:
+async def test_expire_schedules_one_error_does_not_stop_others(mocker: MockerFixture) -> None:
+    first, second = await _given(), await _given()
+    _fail_finishing(mocker, first)
+
+    await _service().expire_schedules(_SEND_AT + timedelta(days=5))
+
+    assert (await _saved(first)).status == EvaluationSendStatus.RESERVED
+    assert (await _saved(second)).status == EvaluationSendStatus.FAIL
+
+
+async def test_run_cycle_does_not_send_failed_again() -> None:
     schedule = await _given()
-    await Notification.all().delete()
+    await Notification.all().update(template_code="")
+    await _service().run_cycle(_SEND_AT)
+    await Notification.all().update(template_code=_TEMPLATE_CODE)
 
-    for day in range(3):
-        for hour in range(3):
-            attempt = _SEND_AT + timedelta(days=day, hours=hour)
-            await _service().run_cycle(attempt)
-            # 실패 시각은 실제 시계로 남아, 시험에서는 넣은 시각으로 맞춘다
-            await CheckupResultEvaluationSendSchedule.filter(
-                status=EvaluationSendStatus.FAIL_RETRY, updated_at__lt=datetime.now(UTC)
-            ).update(updated_at=attempt)
-            await _service().run_cycle(attempt + timedelta(minutes=10))
+    for hours in (1, 2, 24):
+        await _service().run_cycle(_SEND_AT + timedelta(hours=hours))
 
-    statuses = [row.status for row in await _rows(schedule)]
-    assert statuses == [EvaluationSendStatus.FAIL_RETRY] * 8 + [EvaluationSendStatus.FAIL]
+    rows = await CheckupResultEvaluationSendSchedule.filter(dispatch_id=schedule.dispatch_id)
+    assert [row.status for row in rows] == [EvaluationSendStatus.FAIL]
     assert await _keys() == []
 
 
@@ -670,9 +749,9 @@ async def test_run_cycle_step_error_does_not_stop_next_steps(mocker: MockerFixtu
 
 
 async def test_run_cycle_disabled_does_nothing() -> None:
-    failed, registered = await _failed(), await _registered()
+    missed, registered = await _given(), await _registered()
 
     await _service(enabled=False).run_cycle(_SEND_AT + timedelta(days=5))
 
-    assert (await _saved(failed)).status == EvaluationSendStatus.FAIL_RETRY
+    assert (await _saved(missed)).status == EvaluationSendStatus.RESERVED
     assert (await _saved(registered)).status == EvaluationSendStatus.RESERVED

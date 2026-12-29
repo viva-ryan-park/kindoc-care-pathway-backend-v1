@@ -1,6 +1,7 @@
 """유소견 검사별 상태·이벤트 저장 통합 테스트 — 실제 MySQL."""
 
 from datetime import date
+from typing import Any
 
 import pytest
 
@@ -96,3 +97,44 @@ async def test_sync_send_states_updates_changed_items_in_one_request(
         ("SEND_FAILED", changed[1]),
     ]
     assert len({event.request_id for event in events}) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "event_type", "detail"),
+    [
+        (EvaluationSendStatus.SUCCESS, "SENT", {"round": 2, "level": None}),
+        (EvaluationSendStatus.FAIL, "SEND_FAILED", {"send_date": "2026-12-24"}),
+        (EvaluationSendStatus.CANCEL, "CANCELED", {"send_date": "2026-12-24", "reason": None}),
+    ],
+)
+async def test_sync_send_states_records_finished_schedule_without_state(
+    service: EvaluationStateService,
+    status: EvaluationSendStatus,
+    event_type: str,
+    detail: dict[str, Any],
+) -> None:
+    """다시 분류해 빠진 검사의 예약도 끝난 이벤트는 남긴다. 다른 검사는 건드리지 않는다."""
+    dispatch = await create_checkup_result_dispatch()
+    small_checkup = await create_small_checkup()
+    for row_status in (EvaluationSendStatus.SUCCESS, status):
+        finished = await create_checkup_result_evaluation_send_schedule(
+            dispatch=dispatch, small_checkup=small_checkup, status=row_status
+        )
+    other = await create_checkup_result_evaluation_send_schedule(dispatch=dispatch)
+    await CheckupResultEvaluationState.create(
+        dispatch=dispatch,
+        small_checkup_id=other.small_checkup_id,
+        review_status=EvaluationReviewStatus.CONFIRMED,
+    )
+
+    await service.sync_send_states(dispatch.id, account_id=None, finished=finished)
+
+    event = await CheckupResultEvaluationEvent.get(dispatch_id=dispatch.id)
+    assert (event.event_type, event.small_checkup_id, event.account_id, event.detail) == (
+        event_type,
+        small_checkup.id,
+        None,
+        detail,
+    )
+    state = await CheckupResultEvaluationState.get(dispatch_id=dispatch.id)
+    assert state.send_status == EvaluationItemSendStatus.NONE

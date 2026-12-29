@@ -223,7 +223,6 @@ async def test_cancel_send_schedule_moves_all_sent_to_sending(client: AsyncClien
         None,
         EvaluationSendStatus.SUCCESS,
         EvaluationSendStatus.FAIL,
-        EvaluationSendStatus.FAIL_RETRY,
     ],
 )
 async def test_cancel_send_schedule_without_reserved_returns_409(

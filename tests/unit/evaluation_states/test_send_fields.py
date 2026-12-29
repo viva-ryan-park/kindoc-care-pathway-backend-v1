@@ -54,7 +54,6 @@ def _schedule(
         (_Status.RESERVED, _Send.SCHEDULED),
         (_Status.SUCCESS, _Send.SENT),
         (_Status.FAIL, _Send.FAILED),
-        (_Status.FAIL_RETRY, _Send.FAILED),
         (_Status.CANCEL, _Send.CANCELED),
     ],
 )

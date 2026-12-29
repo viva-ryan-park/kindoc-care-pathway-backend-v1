@@ -65,7 +65,7 @@ async def list_evaluation_send_schedule_logs(
 ) -> ApiResponse[list[EvaluationSendScheduleLogItem]]:
     """예약 한 번을 등록 사건과 끝난 사건으로 펼친 이력. 최신순이다.
 
-    끝난 사건은 발송 성공·실패·재시도할 실패·취소다.
+    끝난 사건은 발송 성공·실패·취소다.
 
     날짜를 바꾸면 옛 예약의 취소와 새 예약의 등록 두 줄로 남는다.
     등록한 사람은 등록 사건에만 넣는다. 병원 담당자가 보면 다룰 수 있는 센터의
