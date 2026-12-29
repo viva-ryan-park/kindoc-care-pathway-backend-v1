@@ -13,7 +13,8 @@ from loguru import logger
 
 from app.core.config import Settings
 from app.evaluations.dependencies import build_evaluation_send_service
-from app.evaluations.service import SEND_CYCLE_INTERVAL, EvaluationSendService
+from app.evaluations.service import EvaluationSendService
+from app.lib.send_times import SEND_CYCLE_INTERVAL
 
 
 @asynccontextmanager

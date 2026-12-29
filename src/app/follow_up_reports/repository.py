@@ -11,6 +11,7 @@ from app.db.models import (
     CheckupResultDispatchStateLog,
     CheckupResultSummary,
     FollowUpReportSendSchedule,
+    Notification,
 )
 from app.enums.checkup_results import (
     DispatchStateType,
@@ -199,6 +200,83 @@ class FollowUpReportRepository:
             account_id=account_id,
             state_type=DispatchStateType.SEND,
             state=SendState.CANCEL,
+        )
+
+    async def find_notification(self, msg_type: str) -> Notification | None:
+        """알림 메시지 한 행. 여럿이면 마지막에 넣은 행.
+
+        템플릿을 바꿔 새 행을 넣으면 그 행을 쓴다.
+        """
+        return await Notification.filter(msg_type=msg_type).order_by("-id").first()
+
+    async def find_due_send_schedules(
+        self, oldest: date, latest: date
+    ) -> list[FollowUpReportSendSchedule]:
+        """발송일이 이 기간(양끝 포함)이고 아직 집지 않은 예약 줄. 먼저 만든 줄부터."""
+        return await FollowUpReportSendSchedule.filter(
+            status=SendState.WAIT,
+            claimed_at__isnull=True,
+            send_date__gte=oldest,
+            send_date__lte=latest,
+        ).order_by("id")
+
+    async def claim_send_schedule(self, schedule_id: int, claimed_at: datetime) -> bool:
+        """예약 줄을 집는다. 다른 서버가 먼저 집었거나 그사이 취소됐으면 False.
+
+        조건을 UPDATE 에 함께 걸어 여러 서버가 함께 돌아도 하나만 집는다.
+        """
+        updated = await FollowUpReportSendSchedule.filter(
+            id=schedule_id, status=SendState.WAIT, claimed_at__isnull=True
+        ).update(claimed_at=claimed_at)
+        return updated > 0
+
+    async def get_send_schedule(self, schedule_id: int) -> FollowUpReportSendSchedule:
+        """예약 줄 하나. 알림톡 값에 쓰는 진행 상태·검진 결과·센터를 함께 읽는다."""
+        return await FollowUpReportSendSchedule.get(id=schedule_id).select_related(
+            "dispatch__checkup_result__center"
+        )
+
+    async def mark_send_schedule_registered(
+        self, schedule_id: int, registered_at: datetime
+    ) -> None:
+        """메시지허브에 넣은 시각을 남긴다. 상태는 발송예약 그대로다."""
+        await FollowUpReportSendSchedule.filter(id=schedule_id).update(
+            msghub_registered_at=registered_at
+        )
+
+    async def find_unconfirmed_send_schedules(
+        self, claimed_before: datetime
+    ) -> list[FollowUpReportSendSchedule]:
+        """이 시각 전에 집었는데 메시지허브에 들어갔는지 모르는 예약 줄."""
+        return (
+            await FollowUpReportSendSchedule.filter(
+                status=SendState.WAIT,
+                claimed_at__lt=claimed_before,
+                msghub_registered_at__isnull=True,
+            )
+            .select_related("dispatch")
+            .order_by("id")
+        )
+
+    async def finish_send_schedule(self, schedule_id: int, status: SendState) -> bool:
+        """예약 중인 줄을 끝낸다. 이미 끝난 줄은 건드리지 않는다 (False)."""
+        updated = await FollowUpReportSendSchedule.filter(
+            id=schedule_id, status=SendState.WAIT
+        ).update(status=status, updated_at=datetime.now(UTC))
+        return updated > 0
+
+    async def change_send_state_by_system(self, dispatch_id: int, send_state: SendState) -> None:
+        """발송 작업이 발송 상태를 바꾸고 상태 이력을 남긴다. 취소면 발송일을 비운다.
+
+        사람이 한 일이 아니라 작성자와 등록(수정)일시는 그대로 둔다.
+        """
+        dispatches = CheckupResultDispatch.filter(id=dispatch_id)
+        if send_state == SendState.CANCEL:
+            await dispatches.update(send_state=send_state, send_date=None)
+        else:
+            await dispatches.update(send_state=send_state)
+        await CheckupResultDispatchStateLog.create(
+            dispatch_id=dispatch_id, state_type=DispatchStateType.SEND, state=send_state
         )
 
 

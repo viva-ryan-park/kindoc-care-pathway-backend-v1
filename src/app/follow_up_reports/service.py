@@ -1,6 +1,7 @@
 from collections.abc import Callable, Set
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
+from loguru import logger
 from tortoise.transactions import in_transaction
 
 from app.access_logs.schemas import AccessEntry
@@ -16,6 +17,7 @@ from app.db.models import (
     CheckupResultDispatchStateLog,
     CheckupResultHealthAge,
     CheckupResultSummary,
+    FollowUpReportSendSchedule,
 )
 from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
@@ -46,11 +48,16 @@ from app.follow_up_reports.schemas import (
     SendStateResponse,
 )
 from app.health_ages.service import HealthAgeService
+from app.integrations.msghub.client import MsgHubClient, MsgHubMessage
+from app.integrations.msghub.exceptions import MsgHubRequestError
 from app.lib.masking import mask_birthday, mask_name
+from app.lib.send_times import SEND_RETRY_DAYS, UNCONFIRMED_AFTER, find_send_attempt, log_months
 from app.lib.timezones import KST, kst_day_range, to_kst
 
 # 목록 기간을 주지 않았을 때
 _DEFAULT_LIST_DAYS = 90
+# 추적관찰 보고서 알림톡 템플릿 행
+_ALIMTALK_MSG_TYPE = "RESULT_DISPATCH"
 # 발송 예약을 취소할 수 있는 발송 상태
 _CANCELLABLE_SEND_STATES = frozenset({SendState.WAIT, SendState.FAIL_RETRY})
 # 내시경 판독문에 넣는 소분류 코드. 경비내시경(CH241)은 넣지 않는다.
@@ -290,6 +297,152 @@ class FollowUpReportService:
         ):
             raise CheckupResultAccessDeniedError()
         return dispatch, accessible_center_ids
+
+
+class FollowUpSendService:
+    """추적관찰 보고서 알림톡 발송 작업. 사용자 요청이 아니라 서버가 정해진 간격으로 부른다."""
+
+    def __init__(
+        self,
+        repository: FollowUpReportRepository,
+        msghub_client: MsgHubClient,
+        *,
+        environment: str,
+        send_time: time,
+    ) -> None:
+        self.repository = repository
+        self.msghub_client = msghub_client
+        # 알림톡 키에 넣는다. 개발과 운영이 같은 msg_hub 를 써서 번호만으로는 겹친다
+        self.environment = environment
+        # 발송일에 처음 넣는 시각 (KST)
+        self.send_time = send_time
+
+    async def register_due_schedules(self, now: datetime) -> None:
+        """넣는 시각이면 발송일이 된 예약을 하나씩 메시지허브에 넣는다.
+
+        발송일을 포함해 3일 동안, 하루 세 번 넣는다. 한 건의 실패가 다른 건을 막지 않는다.
+        """
+        if not self.msghub_client.enabled or find_send_attempt(now, self.send_time) is None:
+            return
+        today = now.astimezone(KST).date()
+        schedules = await self.repository.find_due_send_schedules(
+            today - timedelta(days=SEND_RETRY_DAYS - 1), today
+        )
+        if not schedules:
+            return
+        notification = await self.repository.find_notification(_ALIMTALK_MSG_TYPE)
+        template_code = notification.template_code if notification else None
+        if not template_code:
+            logger.error("follow_up_alimtalk_template_missing", msg_type=_ALIMTALK_MSG_TYPE)
+        for schedule in schedules:
+            try:
+                await self._register_schedule(schedule.id, template_code)
+            except Exception:
+                logger.opt(exception=True).error(
+                    "follow_up_send_register_failed", schedule_id=schedule.id
+                )
+
+    async def _register_schedule(self, schedule_id: int, template_code: str | None) -> None:
+        """예약 하나를 집어 메시지허브에 넣는다. 이름·전화번호는 지금 값을 쓴다.
+
+        - 다른 서버가 먼저 집었거나 그사이 취소됨: 아무것도 하지 않는다
+        - 정보제공동의가 아님: 넣지 않고 발송취소
+        - 템플릿이 없음: 발송실패(재시도)
+        - 넣다가 오류: 들어갔는지 알 수 없어 집은 채로 둔다. 다음 바퀴에 확인한다
+        """
+        if not await self.repository.claim_send_schedule(schedule_id, datetime.now(UTC)):
+            return
+        schedule = await self.repository.get_send_schedule(schedule_id)
+        if not schedule.dispatch.is_third_party:
+            await self._finish_schedule(schedule, SendState.CANCEL)
+            return
+        if not template_code:
+            await self._finish_schedule(schedule, SendState.FAIL_RETRY)
+            return
+        client_key = follow_up_alimtalk_client_key(self.environment, schedule_id)
+        registered_at = datetime.now(UTC)
+        try:
+            await self.msghub_client.register(
+                MsgHubMessage(
+                    client_key=client_key,
+                    template_code=template_code,
+                    phone=schedule.dispatch.target_phone,
+                    kv=_alimtalk_kv(schedule.dispatch),
+                    req_date=registered_at,
+                )
+            )
+        except MsgHubRequestError:
+            logger.warning("follow_up_alimtalk_register_unconfirmed", client_key=client_key)
+            return
+        await self.repository.mark_send_schedule_registered(schedule_id, registered_at)
+
+    async def confirm_claimed_schedules(self, now: datetime) -> None:
+        """집었는데 들어갔는지 모르는 예약을 메시지허브에서 찾아본다.
+
+        있으면 넣은 것으로 남기고 결과를 기다린다. 없으면 발송실패(재시도)다.
+        메시지허브를 읽지 못하면 그대로 두고 다음 바퀴에 다시 본다.
+        """
+        if not self.msghub_client.enabled:
+            return
+        # 조회와 저장이 시간대를 바꾸지 않아 UTC 로 맞춘다
+        now = now.astimezone(UTC)
+        schedules = {
+            follow_up_alimtalk_client_key(self.environment, schedule.id): schedule
+            for schedule in await self.repository.find_unconfirmed_send_schedules(
+                now - UNCONFIRMED_AFTER
+            )
+        }
+        if not schedules:
+            return
+        try:
+            registered = await self.msghub_client.find_registered_client_keys(
+                list(schedules), log_months(schedule.send_date for schedule in schedules.values())
+            )
+        except MsgHubRequestError:
+            logger.warning("follow_up_send_confirm_failed", client_keys=list(schedules))
+            return
+        for client_key, schedule in schedules.items():
+            try:
+                if client_key in registered:
+                    await self.repository.mark_send_schedule_registered(
+                        schedule.id, schedule.claimed_at or now
+                    )
+                else:
+                    await self._finish_schedule(schedule, SendState.FAIL_RETRY)
+            except Exception:
+                logger.opt(exception=True).error(
+                    "follow_up_send_confirm_failed", client_keys=[client_key]
+                )
+
+    async def _finish_schedule(
+        self, schedule: FollowUpReportSendSchedule, send_state: SendState
+    ) -> None:
+        """예약 줄을 끝내고 진행 상태의 발송 상태를 같게 바꾼다. 상태 이력도 남긴다."""
+        async with in_transaction(DEFAULT_CONNECTION):
+            await self.repository.find_dispatches_for_update([schedule.dispatch.checkup_result_id])
+            if not await self.repository.finish_send_schedule(schedule.id, send_state):
+                return
+            await self.repository.change_send_state_by_system(schedule.dispatch_id, send_state)
+        logger.info("follow_up_send_finished", schedule_id=schedule.id, status=send_state)
+
+
+def follow_up_alimtalk_client_key(environment: str, schedule_id: int) -> str:
+    """추적관찰 보고서 알림톡 키. 예약 줄 하나에 하나다. 메시지허브의 PK 라 두 번 들어가지 않는다.
+
+    같은 메시지허브를 쓰는 다른 서비스와 겹치지 않게 이 서비스를 뜻하는 pw1 을 붙인다.
+    """
+    return f"pw1-rd-{environment}-{schedule_id}"
+
+
+def _alimtalk_kv(dispatch: CheckupResultDispatch) -> dict[str, str]:
+    """알림톡 치환 값. 키는 템플릿의 #{...} 와 같다. key 는 버튼 링크에 들어간다."""
+    checkup_result = dispatch.checkup_result
+    return {
+        "center": checkup_result.center.name_kor,
+        "done_date": to_kst(checkup_result.checkup_date).date().isoformat(),
+        "name": checkup_result.target_name,
+        "key": checkup_result.result_key,
+    }
 
 
 def follow_up_send_state(dispatch: CheckupResultDispatch) -> FollowUpSendState:
