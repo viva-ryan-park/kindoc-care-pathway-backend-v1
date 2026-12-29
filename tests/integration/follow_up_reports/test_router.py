@@ -168,6 +168,7 @@ async def test_list_follow_up_reports_orders_by_send_state_then_edited_at_then_i
     cancel = await _given_result(
         center, send_state=SendState.CANCEL, edited_at=later + timedelta(hours=1)
     )
+    fail_retry = await _given_result(center, send_state=SendState.FAIL_RETRY)
     fail = await _given_result(center, send_state=SendState.FAIL)
     success = await _given_result(center, send_state=SendState.SUCCESS)
     wait = await _given_result(center, send_state=SendState.WAIT)
@@ -184,6 +185,7 @@ async def test_list_follow_up_reports_orders_by_send_state_then_edited_at_then_i
         wait.id,
         success.id,
         fail.id,
+        fail_retry.id,
         cancel.id,
     ]
 

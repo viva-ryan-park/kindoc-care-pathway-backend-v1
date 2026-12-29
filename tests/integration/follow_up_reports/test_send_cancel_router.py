@@ -13,11 +13,13 @@ from app.db.models import (
     CheckupResult,
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
+    FollowUpReportSendSchedule,
 )
 from app.enums.accounts import AccountRole
 from app.enums.checkup_results import CheckupType, SendState
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
+from tests.factories.checkup_results import create_follow_up_report_send_schedule
 from tests.logins import post_login
 
 _URL = "/api/v1/follow-up-reports"
@@ -136,3 +138,47 @@ async def test_cancel_send_no_token_returns_401(client: AsyncClient) -> None:
     response = await client.post(f"{_URL}/1/send-reservation/cancel")
 
     assert response.status_code == 401
+
+
+@pytest.mark.parametrize("status", [SendState.WAIT, SendState.FAIL_RETRY])
+async def test_cancel_send_closes_latest_schedule_only(
+    client: AsyncClient, status: SendState
+) -> None:
+    headers = await _headers(client, await create_account(account_role=AccountRole.ADMIN))
+    checkup_result, dispatch = await _given_result(await create_checkup_center(), send_state=status)
+    # 앞서 넣지 못한 줄은 이력이라 그대로 둔다
+    old = await create_follow_up_report_send_schedule(
+        dispatch=dispatch, status=SendState.FAIL_RETRY, claimed_at=_OLD_EDITED_AT
+    )
+    latest = await create_follow_up_report_send_schedule(
+        dispatch=dispatch,
+        status=status,
+        # 넣지 못한 줄에는 집은 시각이 남아 있어도 취소된다
+        claimed_at=_OLD_EDITED_AT if status == SendState.FAIL_RETRY else None,
+    )
+
+    response = await _cancel(client, headers, checkup_result.id)
+
+    assert response.status_code == 200, response.text
+    assert (await CheckupResultDispatch.get(id=dispatch.id)).send_state == SendState.CANCEL
+    saved = await FollowUpReportSendSchedule.get(id=latest.id)
+    assert saved.status == SendState.CANCEL
+    assert saved.updated_at > latest.updated_at
+    assert (await FollowUpReportSendSchedule.get(id=old.id)).status == SendState.FAIL_RETRY
+
+
+async def test_cancel_send_already_processing_returns_409(client: AsyncClient) -> None:
+    headers = await _headers(client, await create_account(account_role=AccountRole.ADMIN))
+    checkup_result, dispatch = await _given_result(await create_checkup_center())
+    schedule = await create_follow_up_report_send_schedule(
+        dispatch=dispatch, claimed_at=_OLD_EDITED_AT
+    )
+
+    response = await _cancel(client, headers, checkup_result.id)
+
+    assert response.status_code == 409
+    error = response.json()["error"]
+    assert error["code"] == "FOLLOW_UP_SEND_ALREADY_PROCESSING"
+    assert error["details"] == [{"checkupResultIds": [checkup_result.id]}]
+    assert (await CheckupResultDispatch.get(id=dispatch.id)).send_state == SendState.WAIT
+    assert (await FollowUpReportSendSchedule.get(id=schedule.id)).status == SendState.WAIT

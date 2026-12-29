@@ -25,6 +25,7 @@ from app.db.models.checkup_results import (
     CheckupResultEvaluationSendSchedule,
     CheckupResultMemo,
     CheckupResultSummary,
+    FollowUpReportSendSchedule,
 )
 from app.db.models.examinee_reports import ExamineeAccessLog
 from app.db.models.health_ages import CheckupResultHealthAge
@@ -49,6 +50,7 @@ __all__ = [
     "CheckupResultMemo",
     "CheckupResultSummary",
     "ExamineeAccessLog",
+    "FollowUpReportSendSchedule",
     "HospitalCategory",
     "LargeCheckup",
     "LoginFailure",

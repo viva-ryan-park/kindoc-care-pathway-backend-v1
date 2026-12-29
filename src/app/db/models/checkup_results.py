@@ -279,6 +279,47 @@ class CheckupResultEvaluationSendSchedule(Model, BaseMixin):
         indexes = (("status", "send_date"), ("dispatch_id", "small_checkup_id"))
 
 
+class FollowUpReportSendSchedule(Model, BaseMixin):
+    """추적관찰 보고서 발송 예약.
+
+    한 줄이 발송 시도 한 번이다. 날짜를 바꾸면 예약 중인 줄을 CANCEL 로 닫고 새 줄을 만들고, 넣지
+    못한 줄(FAIL_RETRY)을 다시 시도할 때도 새 줄을 만든다. 가장 나중 줄의 상태가 진행 상태의
+    send_state 와 같다. 화면은 진행 상태를 보고, 이 줄은 발송 작업이 쓴다.
+    """
+
+    dispatch: fields.ForeignKeyRelation[CheckupResultDispatch] = fields.ForeignKeyField(
+        "models.CheckupResultDispatch",
+        related_name="follow_up_report_send_schedules",
+        on_delete=fields.CASCADE,
+        description="진행 상태 한 줄",
+    )
+    dispatch_id: int
+    account: fields.ForeignKeyNullableRelation[Account] = fields.ForeignKeyField(
+        "models.Account",
+        related_name="follow_up_report_send_schedules",
+        null=True,
+        on_delete=fields.SET_NULL,
+        description="예약한 사람. 시스템 처리면 비어 있다",
+    )
+    account_id: int | None
+    send_date = fields.DateField(description="발송일 (KST)")
+    status = fields.CharEnumField(
+        SendState, max_length=10, default=SendState.WAIT, description="예약 상태"
+    )
+    claimed_at = fields.DatetimeField(
+        null=True,
+        description="메시지허브에 넣으려고 집은 시각. 있으면 예약을 바꾸거나 취소할 수 없다",
+    )
+    msghub_registered_at = fields.DatetimeField(
+        null=True, description="메시지허브에 넣은 시각. 집었는데 비어 있으면 들어갔는지 모른다"
+    )
+
+    class Meta:
+        table = "follow_up_report_send_schedules"
+        # 발송할 예약 찾기
+        indexes = (("status", "send_date"),)
+
+
 class CheckupResultMemo(Model, BaseMixin):
     """검진 결과 메모.
 

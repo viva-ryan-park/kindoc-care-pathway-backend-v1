@@ -12,6 +12,7 @@ from app.db.models import (
     CheckupResultEvaluation,
     CheckupResultEvaluationSendSchedule,
     CheckupResultMemo,
+    FollowUpReportSendSchedule,
     SmallCheckup,
 )
 from app.enums.checkup_results import (
@@ -20,6 +21,7 @@ from app.enums.checkup_results import (
     EvaluationSendStatus,
     MemoWriterType,
     ReservationType,
+    SendState,
 )
 from tests.factories.accounts import create_account
 from tests.factories.checkup_centers import create_checkup_center
@@ -95,6 +97,19 @@ async def create_checkup_result_evaluation_send_schedule(
         small_checkup=small_checkup or await create_small_checkup(),
         send_date=send_date,
         status=status,
+    )
+
+
+async def create_follow_up_report_send_schedule(
+    *,
+    dispatch: CheckupResultDispatch,
+    send_date: date = date(2099, 1, 1),
+    status: SendState = SendState.WAIT,
+    claimed_at: datetime | None = None,
+) -> FollowUpReportSendSchedule:
+    """DB 에 저장한다 (통합 테스트용). 진행 상태의 발송 상태는 바꾸지 않는다."""
+    return await FollowUpReportSendSchedule.create(
+        dispatch=dispatch, send_date=send_date, status=status, claimed_at=claimed_at
     )
 
 

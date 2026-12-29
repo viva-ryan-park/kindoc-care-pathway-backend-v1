@@ -10,6 +10,7 @@ from app.db.models import (
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
     CheckupResultSummary,
+    FollowUpReportSendSchedule,
 )
 from app.enums.checkup_results import (
     DispatchStateType,
@@ -133,13 +134,44 @@ class FollowUpReportRepository:
             .select_related("checkup_result")
         )
 
+    async def find_latest_send_schedules_for_update(
+        self, dispatch_ids: list[int]
+    ) -> dict[int, FollowUpReportSendSchedule]:
+        """진행 상태별 가장 나중 예약 줄. 잠그고 읽는다 (트랜잭션 안).
+
+        발송 작업은 진행 상태를 잠그지 않고 예약 줄을 집는다. 줄을 잠가 그사이 집지 못하게 한다.
+        """
+        schedules = (
+            await FollowUpReportSendSchedule.select_for_update()
+            .filter(dispatch_id__in=dispatch_ids)
+            .order_by("id")
+        )
+        return {schedule.dispatch_id: schedule for schedule in schedules}
+
+    async def cancel_send_schedules(self, schedule_ids: list[int]) -> None:
+        """예약 줄을 취소로 끝낸다. updated_at 이 곧 취소 시각이다. 잠근 줄만 넘긴다."""
+        await FollowUpReportSendSchedule.filter(id__in=schedule_ids).update(
+            status=SendState.CANCEL, updated_at=datetime.now(UTC)
+        )
+
     async def reserve_send(self, dispatch_ids: list[int], send_date: date, account_id: int) -> None:
-        """발송 예약으로 바꾸고 상태 이력을 남긴다. 바꾼 계정이 작성자가 된다."""
+        """발송 예약으로 바꾸고 예약 줄과 상태 이력을 남긴다. 바꾼 계정이 작성자가 된다.
+
+        예약 중인 줄이 있으면 먼저 취소하고 부른다.
+        """
         await CheckupResultDispatch.filter(id__in=dispatch_ids).update(
             send_state=SendState.WAIT,
             send_date=send_date,
             last_edited_at=datetime.now(UTC),
             account_id=account_id,
+        )
+        await FollowUpReportSendSchedule.bulk_create(
+            [
+                FollowUpReportSendSchedule(
+                    dispatch_id=dispatch_id, account_id=account_id, send_date=send_date
+                )
+                for dispatch_id in dispatch_ids
+            ]
         )
         await CheckupResultDispatchStateLog.bulk_create(
             [

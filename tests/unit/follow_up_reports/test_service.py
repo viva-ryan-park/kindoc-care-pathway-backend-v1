@@ -234,6 +234,7 @@ async def test_list_follow_up_reports_maps_items_and_fills_zero_counts(
         FollowUpSendState.WAIT: 2,
         FollowUpSendState.SUCCESS: 0,
         FollowUpSendState.FAIL: 0,
+        FollowUpSendState.FAIL_RETRY: 0,
         FollowUpSendState.CANCEL: 0,
     }
     assert response.page_data.total == 2

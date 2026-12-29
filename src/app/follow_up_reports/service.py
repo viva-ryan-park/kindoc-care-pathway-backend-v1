@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Set
 from datetime import date, datetime, timedelta
 
 from tortoise.transactions import in_transaction
@@ -23,6 +23,7 @@ from app.enums.checkup_results import EndoscopyType, FollowUpSendState, SendStat
 from app.follow_up_reports.exceptions import (
     CheckupResultAccessDeniedError,
     CheckupResultNotFoundError,
+    FollowUpSendAlreadyProcessingError,
     FollowUpSendNotReservedError,
 )
 from app.follow_up_reports.repository import FollowUpReportRepository
@@ -50,6 +51,8 @@ from app.lib.timezones import KST, kst_day_range, to_kst
 
 # 목록 기간을 주지 않았을 때
 _DEFAULT_LIST_DAYS = 90
+# 발송 예약을 취소할 수 있는 발송 상태
+_CANCELLABLE_SEND_STATES = frozenset({SendState.WAIT, SendState.FAIL_RETRY})
 # 내시경 판독문에 넣는 소분류 코드. 경비내시경(CH241)은 넣지 않는다.
 _ENDOSCOPY_TYPES = {
     # 위내시경, 수면 위내시경
@@ -187,11 +190,13 @@ class FollowUpReportService:
     ) -> SendReservationResponse:
         """추적관찰 보고서를 발송 예약한다. 이미 예약했으면 날짜를 바꾼다.
 
-        발송 상태는 보지 않는다 (성공 뒤 다시 예약도 된다).
+        발송 상태는 보지 않는다 (성공 뒤 다시 예약도 된다). 예약 중인 줄은 취소하고 새 줄을
+        만든다. 다시 시도할 실패 줄은 이력으로 두고, 새 줄이 생기면 더는 시도하지 않는다.
         하나라도 안 되면 아무것도 예약하지 않는다.
 
         - 없는 결과: CheckupResultNotFoundError (404, details 에 번호)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403, details 에 번호)
+        - 메시지허브에 넣으려고 이미 집음: FollowUpSendAlreadyProcessingError (409, details 에 번호)
         """
         checkup_result_ids = list(dict.fromkeys(request.checkup_result_ids))
         async with in_transaction(DEFAULT_CONNECTION):
@@ -207,6 +212,7 @@ class FollowUpReportService:
                 )
             ):
                 raise CheckupResultAccessDeniedError(details=[{"checkupResultIds": denied}])
+            await self._close_send_schedules(dispatches, {SendState.WAIT})
             await self.repository.reserve_send(
                 [dispatch.id for dispatch in dispatches], request.send_date, account.id
             )
@@ -217,19 +223,49 @@ class FollowUpReportService:
     async def cancel_send(
         self, checkup_result_id: int, account: CurrentAccount
     ) -> SendStateResponse:
-        """추적관찰 보고서 발송 예약을 취소한다. 발송예약인 건만 받는다.
+        """추적관찰 보고서의 예약 중이거나 다시 시도할 발송을 취소한다.
 
         - 없는 결과: CheckupResultNotFoundError (404)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
-        - 발송예약이 아님: FollowUpSendNotReservedError (409)
+        - 취소할 발송이 없음: FollowUpSendNotReservedError (409)
+        - 메시지허브에 넣으려고 이미 집음: FollowUpSendAlreadyProcessingError (409, details 에 번호)
         """
         async with in_transaction(DEFAULT_CONNECTION):
             dispatches = await self.repository.find_dispatches_for_update([checkup_result_id])
             dispatch, _ = await self._check_access(dispatches[0] if dispatches else None, account)
-            if dispatch.send_state != SendState.WAIT:
+            if dispatch.send_state not in _CANCELLABLE_SEND_STATES:
                 raise FollowUpSendNotReservedError()
+            await self._close_send_schedules([dispatch], _CANCELLABLE_SEND_STATES)
             await self.repository.cancel_send(dispatch.id, account.id)
         return SendStateResponse(id=checkup_result_id, send_state=FollowUpSendState.CANCEL)
+
+    async def _close_send_schedules(
+        self, dispatches: list[CheckupResultDispatch], states: Set[SendState]
+    ) -> None:
+        """지금 상태가 states 인 예약 줄을 취소로 끝낸다. 이미 집은 예약이 하나라도 있으면 409.
+
+        진행 상태를 잠근 트랜잭션 안에서 부른다.
+        """
+        latest = await self.repository.find_latest_send_schedules_for_update(
+            [dispatch.id for dispatch in dispatches]
+        )
+        schedules = [schedule for schedule in latest.values() if schedule.status in states]
+        processing_ids = {
+            schedule.dispatch_id
+            for schedule in schedules
+            if schedule.status == SendState.WAIT and schedule.claimed_at is not None
+        }
+        if processing_ids:
+            raise FollowUpSendAlreadyProcessingError(
+                details=[
+                    {
+                        "checkupResultIds": _ids(
+                            dispatches, lambda dispatch: dispatch.id in processing_ids
+                        )
+                    }
+                ]
+            )
+        await self.repository.cancel_send_schedules([schedule.id for schedule in schedules])
 
     async def _build_report(
         self, dispatch: CheckupResultDispatch, health_ages: list[CheckupResultHealthAge]

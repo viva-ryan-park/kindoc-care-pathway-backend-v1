@@ -113,10 +113,12 @@ async def reserve_follow_up_send(
     발송 상태(발송성공 포함)는 보지 않는다.
     하나라도 안 되면 아무것도 예약하지 않는다. 아래 순서로 보고 details 에 번호를 담는다.
     발송 상태·발송일·등록(수정)일시·작성자를 바꾸고 상태 이력에 발송예약 줄을 남긴다.
+    서버가 이미 보내기 시작한 예약은 날짜를 바꿀 수 없다.
 
     - 400 VALIDATION_ERROR: 번호가 없음, 발송일이 오늘이거나 지남
     - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과 (details 에 checkupResultIds)
     - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과 (details 에 checkupResultIds)
+    - 409 FOLLOW_UP_SEND_ALREADY_PROCESSING: 이미 발송 처리 중 (details 에 checkupResultIds)
     """
     return ok(await service.reserve_send(request, current_account))
 
@@ -132,12 +134,15 @@ async def cancel_follow_up_send(
     current_account: Annotated[CurrentAccount, Depends(get_current_account)],
     service: Annotated[FollowUpReportService, Depends(get_follow_up_report_service)],
 ) -> ApiResponse[SendStateResponse]:
-    """발송예약인 추적관찰 보고서를 발송취소로 바꾸고 발송일을 비운다. 본문은 없다.
+    """발송예약이거나 발송실패(재시도)인 추적관찰 보고서를 발송취소로 바꾸고 발송일을 비운다.
+
+    본문은 없다. 발송실패(재시도)를 취소하면 다시 시도하지 않는다.
 
     등록(수정)일시·작성자를 바꾸고 상태 이력에 발송취소 줄을 남긴다.
 
     - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
     - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
-    - 409 FOLLOW_UP_SEND_NOT_RESERVED: 발송예약이 아님
+    - 409 FOLLOW_UP_SEND_NOT_RESERVED: 발송예약도 발송실패(재시도)도 아님
+    - 409 FOLLOW_UP_SEND_ALREADY_PROCESSING: 이미 발송 처리 중 (details 에 checkupResultIds)
     """
     return ok(await service.cancel_send(checkup_result_id, current_account))

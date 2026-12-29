@@ -30,7 +30,10 @@ class ReservationType(StrEnum):
 
 
 class SendState(StrEnum):
-    """발송 상태. 발송예약 전에는 값이 없다."""
+    """추적관찰 보고서의 발송 상태. 진행 상태와 발송 예약 줄이 함께 쓴다.
+
+    진행 상태는 발송예약 전에 값이 없다.
+    """
 
     # 발송예약
     WAIT = "WAIT"
@@ -38,6 +41,8 @@ class SendState(StrEnum):
     SUCCESS = "SUCCESS"
     # 발송실패
     FAIL = "FAIL"
+    # 발송실패(재시도): 메시지허브에 넣지 못해 다시 시도할 실패
+    FAIL_RETRY = "FAIL_RETRY"
     # 발송취소
     CANCEL = "CANCEL"
 
@@ -125,6 +130,8 @@ class FollowUpSendState(StrEnum):
     SUCCESS = "SUCCESS"
     # 발송실패
     FAIL = "FAIL"
+    # 발송실패(재시도): 메시지허브에 넣지 못해 다시 시도할 실패
+    FAIL_RETRY = "FAIL_RETRY"
     # 발송취소
     CANCEL = "CANCEL"
 

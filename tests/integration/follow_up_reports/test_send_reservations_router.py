@@ -13,12 +13,14 @@ from app.db.models import (
     CheckupResult,
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
+    FollowUpReportSendSchedule,
 )
 from app.enums.accounts import AccountRole
 from app.enums.checkup_results import CheckupType, SendState
 from app.lib.timezones import KST
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
+from tests.factories.checkup_results import create_follow_up_report_send_schedule
 from tests.logins import post_login
 
 _URL = "/api/v1/follow-up-reports/send-reservations"
@@ -66,6 +68,12 @@ async def _reserve(client: AsyncClient, headers: dict[str, str], body: Any) -> A
     return await client.post(_URL, json=body, headers=headers)
 
 
+async def _schedules(dispatch: CheckupResultDispatch) -> list[tuple[date, SendState]]:
+    """만든 순서대로 발송일과 상태."""
+    rows = await FollowUpReportSendSchedule.filter(dispatch_id=dispatch.id).order_by("id")
+    return [(row.send_date, row.status) for row in rows]
+
+
 async def test_reserve_send_sets_wait_date_editor_and_logs(client: AsyncClient) -> None:
     writer = await create_account(account_role=AccountRole.ADMIN)
     reserver = await create_account(account_role=AccountRole.ADMIN)
@@ -100,6 +108,10 @@ async def test_reserve_send_sets_wait_date_editor_and_logs(client: AsyncClient) 
         assert [(log.state_type, log.state, log.send_date, log.account_id) for log in logs] == [
             ("SEND", "WAIT", send_date, reserver.id)
         ]
+        # 발송 작업이 찾는 예약 줄
+        assert await _schedules(dispatch) == [(send_date, SendState.WAIT)]
+        schedule = await FollowUpReportSendSchedule.get(dispatch_id=dispatch.id)
+        assert (schedule.account_id, schedule.claimed_at) == (reserver.id, None)
 
 
 @pytest.mark.parametrize("send_state", list(SendState))
@@ -217,3 +229,68 @@ async def test_reserve_send_no_token_returns_401(client: AsyncClient) -> None:
     )
 
     assert response.status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("status", "old_status"),
+    [
+        # 예약 중인 줄은 취소로 닫는다
+        (SendState.WAIT, SendState.CANCEL),
+        # 끝난 줄과 다시 시도할 실패 줄은 이력으로 둔다
+        (SendState.SUCCESS, SendState.SUCCESS),
+        (SendState.FAIL, SendState.FAIL),
+        (SendState.FAIL_RETRY, SendState.FAIL_RETRY),
+        (SendState.CANCEL, SendState.CANCEL),
+    ],
+)
+async def test_reserve_send_again_adds_schedule(
+    client: AsyncClient, status: SendState, old_status: SendState
+) -> None:
+    headers = await _headers(client, await create_account(account_role=AccountRole.ADMIN))
+    checkup_result, dispatch = await _given_result(await create_checkup_center(), send_state=status)
+    old = await create_follow_up_report_send_schedule(
+        dispatch=dispatch,
+        status=status,
+        # 넣고 끝난 줄에는 집은 시각이 남아 있다
+        claimed_at=None if status == SendState.WAIT else _OLD_EDITED_AT,
+    )
+
+    response = await _reserve(
+        client,
+        headers,
+        {"checkupResultIds": [checkup_result.id], "sendDate": _tomorrow().isoformat()},
+    )
+
+    assert response.status_code == 200, response.text
+    assert await _schedules(dispatch) == [
+        (old.send_date, old_status),
+        (_tomorrow(), SendState.WAIT),
+    ]
+
+
+async def test_reserve_send_already_processing_returns_409_and_changes_nothing(
+    client: AsyncClient,
+) -> None:
+    headers = await _headers(client, await create_account(account_role=AccountRole.ADMIN))
+    center = await create_checkup_center()
+    waiting, waiting_dispatch = await _given_result(center, send_state=SendState.WAIT)
+    sending, sending_dispatch = await _given_result(center, send_state=SendState.WAIT)
+    await create_follow_up_report_send_schedule(dispatch=waiting_dispatch)
+    await create_follow_up_report_send_schedule(
+        dispatch=sending_dispatch, claimed_at=_OLD_EDITED_AT
+    )
+
+    response = await _reserve(
+        client,
+        headers,
+        {"checkupResultIds": [waiting.id, sending.id], "sendDate": _tomorrow().isoformat()},
+    )
+
+    assert response.status_code == 409
+    error = response.json()["error"]
+    assert error["code"] == "FOLLOW_UP_SEND_ALREADY_PROCESSING"
+    assert error["details"] == [{"checkupResultIds": [sending.id]}]
+    for dispatch in (waiting_dispatch, sending_dispatch):
+        assert await _schedules(dispatch) == [(date(2099, 1, 1), SendState.WAIT)]
+        assert (await CheckupResultDispatch.get(id=dispatch.id)).send_date == dispatch.send_date
+    assert not await CheckupResultDispatchStateLog.exists()
