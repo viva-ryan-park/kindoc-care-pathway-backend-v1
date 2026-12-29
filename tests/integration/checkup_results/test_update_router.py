@@ -16,6 +16,7 @@ from app.db.models import (
     CheckupResultDetail,
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
+    CheckupResultEvaluationEvent,
     CheckupResultHealthAge,
     CheckupResultSummary,
 )
@@ -354,7 +355,6 @@ async def test_update_checkup_result_keeps_confirmed_evaluation(
     await _given_items()
     checkup_result_id = await _registered(client, headers)
     dispatch = await CheckupResultDispatch.get(checkup_result_id=checkup_result_id)
-    first_transaction_id = dispatch.evaluation_transaction_id
     await CheckupResultDispatch.filter(id=dispatch.id).update(evaluation_state=evaluation_state)
 
     response = await client.put(f"{_URL}/{checkup_result_id}", json=_body(), headers=headers)
@@ -362,10 +362,16 @@ async def test_update_checkup_result_keeps_confirmed_evaluation(
     assert response.status_code == 200
     await dispatch.refresh_from_db()
     assert dispatch.evaluation_state == evaluation_state
-    assert dispatch.evaluation_transaction_id == first_transaction_id
+    # 요청 번호는 마지막으로 보낸 것이다
+    assert dispatch.evaluation_transaction_id == innerpink.body(-1)["transaction_id"]
     assert innerpink.paths()[-1] == "/queue/re-enqueue"
     # 등록 때 한 줄뿐이다
     assert await _evaluation_logs(dispatch.id) == [("AI_PROCESSING", None)]
+    events = await CheckupResultEvaluationEvent.filter(dispatch_id=dispatch.id).order_by("id")
+    assert [(event.event_type, event.detail) for event in events] == [
+        ("REGISTERED", {"re_registered": False}),
+        ("REGISTERED", {"re_registered": True}),
+    ]
 
 
 @pytest.mark.parametrize("send_state", list(SendState))

@@ -35,10 +35,11 @@ async def receive_evaluation(
     request: AiEvaluationSuccessRequest,
     service: Annotated[AiSummaryService, Depends(get_ai_summary_service)],
 ) -> AiEvaluationCallbackResponse:
-    """AI 가 판정한 유소견을 받는다. 판정 결과를 통째로 바꾸고 분류 성공으로 바꾼다.
+    """AI 가 판정한 유소견을 받는다. 판정 결과를 통째로 바꾸고 분류를 끝낸다.
 
-    항목이 모두 판정 실패(level null)면 분류실패다. 최신 요청이 아니거나 검토 확정 뒤면
-    저장하지 않고 지금 상태를 돌려준다.
+    이번에 판정하지 못했고 검사값이 그대로인 검사는 앞 판정을 남긴다. 유소견 판정 대상 검사가 모두
+    판정 실패(level null)면 분류실패, 아니면 분류 성공이다.
+    최신 요청이 아니거나 사람이 확정한 검사가 있으면 저장하지 않고 지금 상태를 돌려준다.
     오류 본문은 {"status", "msg", "detail", "code"} 다.
 
     - 401 4010001: x-adoc-api-key 가 없거나 틀림
@@ -59,7 +60,11 @@ async def receive_evaluation_failure(
     request: AiEvaluationFailureRequest,
     service: Annotated[AiSummaryService, Depends(get_ai_summary_service)],
 ) -> AiEvaluationCallbackResponse:
-    """AI 가 유소견을 판정하지 못했다. 분류실패로 바꾼다. 오류는 성공 콜백과 같다 (4040012 없음)."""
+    """AI 가 유소견을 판정하지 못했다. 오류는 성공 콜백과 같다 (4040012 없음).
+
+    지금 검사값으로 한 앞 판정이 있으면 그 판정으로 되돌리고, 하나도 없으면 분류실패로 바꾼다.
+    분류하는 중이 아니면 바꾸지 않고 지금 상태를 돌려준다.
+    """
     return await service.receive_evaluation_failure(request)
 
 
@@ -78,14 +83,14 @@ async def regenerate_evaluation(
     current_account: Annotated[CurrentAccount, Depends(get_current_account)],
     service: Annotated[AiSummaryService, Depends(get_ai_summary_service)],
 ) -> ApiResponse[AiEvaluationRegenerateResponse]:
-    """AI 서버에 유소견을 다시 판정해 달라고 보내고 분류중으로 바꾼다.
+    """유소견을 분류중으로 바꾸고 AI 서버에 다시 판정해 달라고 보낸다.
 
-    검토 확정 전이면 언제든 보낼 수 있다. 누른 계정을 유소견 이력의 변경자로 남긴다.
+    누른 계정을 유소견 이력의 변경자로 남긴다. 앞 판정으로 잡은 발송 예약은 취소한다.
 
     - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
     - 404 CHECKUP_RESULT_NOT_FOUND: 없는 결과
-    - 409 AI_EVALUATION_REGENERATE_NOT_ALLOWED: 검토 확정·발송 중·모두 발송
-      (details 에 evaluationState)
-    - 502 AI_EVALUATION_REQUEST_FAILED: AI 서버에 보내지 못함. 상태는 그대로다
+    - 409 AI_EVALUATION_REGENERATE_NOT_ALLOWED: 검토 확정·발송 중·모두 발송이거나,
+      확정한 검사나 발송 결과를 기다리는 예약이 있음 (details 에 evaluationState)
+    - 502 AI_EVALUATION_REQUEST_FAILED: AI 서버에 보내지 못함. 요청 전 상태로 되돌린다
     """
     return ok(await service.regenerate_evaluation(checkup_result_id, current_account))

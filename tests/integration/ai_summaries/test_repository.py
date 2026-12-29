@@ -4,15 +4,9 @@ from datetime import UTC, datetime
 
 from tortoise.transactions import in_transaction
 
-from app.ai_summaries.repository import AiSummaryRepository, EvaluationRowData
+from app.ai_summaries.repository import AiSummaryRepository
 from app.db.config import DEFAULT_CONNECTION
-from app.db.models import (
-    CheckupResultDispatch,
-    CheckupResultDispatchStateLog,
-    CheckupResultEvaluation,
-)
 from app.enums.checkup_results import (
-    DispatchStateType,
     EvaluationLevel,
     EvaluationState,
 )
@@ -68,60 +62,6 @@ async def test_find_dispatch_by_result_key_for_update_finds_by_key() -> None:
     assert missing is None
 
 
-async def test_update_evaluation_requested_sets_state_and_id_without_edited_time() -> None:
-    dispatch = await create_checkup_result_dispatch()
-    last_edited_at = dispatch.last_edited_at
-
-    await AiSummaryRepository().update_evaluation_requested(
-        dispatch.id, evaluation_state=EvaluationState.AI_PROCESSING, transaction_id="enq_1"
-    )
-
-    await dispatch.refresh_from_db()
-    assert (dispatch.evaluation_state, dispatch.evaluation_transaction_id) == (
-        EvaluationState.AI_PROCESSING,
-        "enq_1",
-    )
-    # 시스템 처리라 수정 시각은 둘 다 그대로다
-    assert dispatch.evaluation_edited_at is None
-    assert dispatch.last_edited_at == last_edited_at
-
-
-async def test_create_evaluation_state_log_marks_evaluation_type() -> None:
-    dispatch = await create_checkup_result_dispatch()
-
-    await AiSummaryRepository().create_evaluation_state_log(
-        dispatch.id, EvaluationState.AI_FAILURE, None
-    )
-
-    [log] = await CheckupResultDispatchStateLog.filter(dispatch_id=dispatch.id)
-    assert (log.state_type, log.state, log.account_id) == (
-        DispatchStateType.EVALUATION,
-        "AI_FAILURE",
-        None,
-    )
-
-
-async def test_replace_evaluations_deletes_old_rows_and_keeps_other_dispatch() -> None:
-    dispatch = await create_checkup_result_dispatch()
-    other = await create_checkup_result_evaluation()
-    await create_checkup_result_evaluation(dispatch=dispatch)
-    small_checkup = await create_small_checkup(code="CH7")
-
-    await AiSummaryRepository().replace_evaluations(
-        dispatch.id,
-        [EvaluationRowData(small_checkup.id, None, "35", None, None, "ai_unresolved")],
-    )
-
-    [row] = await CheckupResultEvaluation.filter(dispatch_id=dispatch.id)
-    assert (row.small_checkup_id, row.origin_value, row.fail_reason) == (
-        small_checkup.id,
-        "35",
-        "ai_unresolved",
-    )
-    assert row.level is None
-    assert await CheckupResultEvaluation.filter(id=other.id).exists()
-
-
 async def test_find_evaluations_returns_rows_with_small_checkup_in_order() -> None:
     dispatch = await create_checkup_result_dispatch()
     first = await create_checkup_result_evaluation(dispatch=dispatch, level=EvaluationLevel.LOW)
@@ -142,32 +82,28 @@ async def test_find_small_checkup_ids_by_codes_leaves_out_unknown() -> None:
     assert found == {"CH8": small_checkup.id}
 
 
-async def test_update_evaluation_state_keeps_edited_time_and_transaction_id() -> None:
+async def test_update_evaluation_transaction_id_changes_only_id() -> None:
     dispatch = await create_checkup_result_dispatch()
-    await CheckupResultDispatch.filter(id=dispatch.id).update(evaluation_transaction_id="enq_1")
+    last_edited_at = dispatch.last_edited_at
 
-    await AiSummaryRepository().update_evaluation_state(dispatch.id, EvaluationState.AI_SUCCESS)
+    await AiSummaryRepository().update_evaluation_transaction_id(dispatch.id, "enq_1")
 
     await dispatch.refresh_from_db()
-    assert dispatch.evaluation_state == EvaluationState.AI_SUCCESS
     assert dispatch.evaluation_transaction_id == "enq_1"
+    assert dispatch.evaluation_state == EvaluationState.REGISTERED
+    # 시스템 처리라 수정 시각은 둘 다 그대로다
     assert dispatch.evaluation_edited_at is None
+    assert dispatch.last_edited_at == last_edited_at
 
 
-async def test_update_evaluation_regenerated_sets_processing_id_and_edited_time() -> None:
+async def test_mark_evaluation_edited_keeps_last_edited_time() -> None:
     dispatch = await create_checkup_result_dispatch()
     last_edited_at = dispatch.last_edited_at
     edited_at = datetime(2026, 12, 21, 1, 2, 3, tzinfo=UTC)
 
-    await AiSummaryRepository().update_evaluation_regenerated(
-        dispatch.id, transaction_id="rgn_1", edited_at=edited_at
-    )
+    await AiSummaryRepository().mark_evaluation_edited(dispatch.id, edited_at)
 
     await dispatch.refresh_from_db()
-    assert (
-        dispatch.evaluation_state,
-        dispatch.evaluation_transaction_id,
-        dispatch.evaluation_edited_at,
-    ) == (EvaluationState.AI_PROCESSING, "rgn_1", edited_at)
+    assert dispatch.evaluation_edited_at == edited_at
     # 유소견 쪽 수정이라 등록(수정)일시는 그대로다
     assert dispatch.last_edited_at == last_edited_at

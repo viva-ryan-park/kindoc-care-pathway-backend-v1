@@ -19,6 +19,7 @@ from app.db.models import (
     CheckupResultDetail,
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
+    CheckupResultEvaluationEvent,
     CheckupResultHealthAge,
     CheckupResultSummary,
 )
@@ -287,6 +288,12 @@ async def test_upload_bulk_existing_result_overwrites_values_and_state(
     assert dispatch.last_edited_at > _OLD_EDITED_AT
     summaries = await CheckupResultSummary.filter(dispatch_id=dispatch.id)
     assert [(item.summary, item.account_id) for item in summaries] == [("새 소견", uploader.id)]
+    events = await CheckupResultEvaluationEvent.filter(dispatch_id=dispatch.id).order_by("id")
+    assert (events[-1].event_type, events[-1].account_id, events[-1].detail) == (
+        "REGISTERED",
+        uploader.id,
+        {"re_registered": True},
+    )
     # 덮어쓰기는 발송 이력에 남기지 않는다. 등록할 때 남은 한 줄뿐이다
     assert await _send_logs(dispatch.id) == [("AVAILABLE", first_admin.id)]
     log = await AuditLog.get(action=AuditAction.CHECKUP_RESULT_UPDATED)

@@ -17,7 +17,7 @@ from app.ai_summaries.exceptions import (
     AiSummaryAccessDeniedError,
     AiSummaryResultNotFoundError,
 )
-from app.ai_summaries.repository import AiSummaryRepository, EvaluationRowData
+from app.ai_summaries.repository import AiSummaryRepository
 from app.ai_summaries.schemas import (
     AiEvaluationFailureRequest,
     AiEvaluationRegenerateResponse,
@@ -43,6 +43,8 @@ from app.enums.checkup_results import (
     EvaluationLevel,
     EvaluationState,
 )
+from app.evaluation_classifications.schemas import EvaluationRowData
+from app.evaluation_classifications.service import EvaluationClassificationService
 from app.integrations.innerpink.client import InnerpinkClient
 from app.integrations.innerpink.exceptions import InnerpinkNotFoundError, InnerpinkRequestError
 from app.integrations.innerpink.schemas import QueueEvaluationCheckupDetail, QueueRequest
@@ -79,10 +81,37 @@ def center_service(mocker: MockerFixture) -> AsyncMock:
 
 
 @pytest.fixture
+def classification_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(EvaluationClassificationService, instance=True)
+
+    async def change_state(dispatch: Mock, state: EvaluationState, _: int | None) -> None:
+        dispatch.evaluation_state = state
+
+    async def finish_failed(dispatch: Mock) -> None:
+        dispatch.evaluation_state = EvaluationState.AI_FAILURE
+
+    async def save_judgments(dispatch: Mock, _: list[EvaluationRowData]) -> None:
+        dispatch.evaluation_state = EvaluationState.AI_SUCCESS
+
+    mock.change_state.side_effect = change_state
+    mock.finish_failed.side_effect = finish_failed
+    mock.save_judgments.side_effect = save_judgments
+    mock.is_judgment_protected.return_value = False
+    mock.can_reclassify.return_value = True
+    mock.find_cancellable_schedule_ids.return_value = []
+    return mock
+
+
+@pytest.fixture
 def service(
-    repository: AsyncMock, innerpink_client: AsyncMock, center_service: AsyncMock
+    repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    center_service: AsyncMock,
+    classification_service: AsyncMock,
 ) -> AiSummaryService:
-    return AiSummaryService(repository, innerpink_client, center_service, _SECRET)
+    return AiSummaryService(
+        repository, innerpink_client, center_service, classification_service, _SECRET
+    )
 
 
 def _dispatch(
@@ -155,6 +184,12 @@ def _detail(mocker: MockerFixture) -> Mock:
 
 def _given(repository: AsyncMock, dispatch: Mock, details: list[Mock] | None = None) -> None:
     repository.find_dispatch.return_value = dispatch
+    repository.get_dispatch.return_value = dispatch
+
+    async def update_transaction_id(_: int, transaction_id: str) -> None:
+        dispatch.evaluation_transaction_id = transaction_id
+
+    repository.update_evaluation_transaction_id.side_effect = update_transaction_id
     repository.find_details.return_value = details or []
     repository.find_evaluation_ranges.return_value = []
     repository.get_dispatch_for_update.return_value = dispatch
@@ -166,28 +201,60 @@ def _sent(innerpink_client_method: AsyncMock) -> QueueRequest:
     return request
 
 
-async def test_request_summary_create_enqueues_and_sets_processing(
+async def test_request_summary_create_sets_processing_before_enqueue(
     service: AiSummaryService,
     repository: AsyncMock,
     innerpink_client: AsyncMock,
+    classification_service: AsyncMock,
     mocker: MockerFixture,
 ) -> None:
-    _given(repository, _dispatch(mocker), [_detail(mocker)])
+    dispatch = _dispatch(mocker)
+    _given(repository, dispatch, [_detail(mocker)])
+    seen: list[tuple[EvaluationState, str]] = []
+
+    async def enqueue(request: QueueRequest) -> None:
+        # 보내는 순간 이미 분류중이고 이 요청 번호가 남아 있다
+        assert dispatch.evaluation_transaction_id == request.transaction_id
+        seen.append((dispatch.evaluation_state, request.transaction_id))
+
+    innerpink_client.enqueue.side_effect = enqueue
 
     await service.request_summary(AiSummaryRequestData(checkup_result_id=10, is_update=False))
 
     innerpink_client.re_enqueue.assert_not_awaited()
-    sent = _sent(innerpink_client.enqueue)
-    assert sent.transaction_id.startswith("enq_")
-    assert _TRANSACTION_ID.match(sent.transaction_id)
-    repository.get_dispatch_for_update.assert_awaited_once_with(20)
-    # 보낸 요청 번호로 분류중이 된다. 시스템이 바꾼 상태라 변경자가 없다
-    repository.update_evaluation_requested.assert_awaited_once_with(
-        20, evaluation_state=EvaluationState.AI_PROCESSING, transaction_id=sent.transaction_id
+    [(state, transaction_id)] = seen
+    assert state == EvaluationState.AI_PROCESSING
+    assert transaction_id.startswith("enq_")
+    assert _TRANSACTION_ID.match(transaction_id)
+    # 시스템이 바꾼 상태라 변경자가 없다
+    classification_service.change_state.assert_awaited_once_with(
+        dispatch, EvaluationState.AI_PROCESSING, None
     )
-    repository.create_evaluation_state_log.assert_awaited_once_with(
-        20, EvaluationState.AI_PROCESSING, None
-    )
+    classification_service.cancel_reservations.assert_awaited_once_with(20)
+    classification_service.finish_failed.assert_not_awaited()
+
+
+async def test_request_summary_reads_result_after_saving_transaction_id(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    classification_service: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    # 먼저 읽으면 그사이 수정된 값이 최신 요청에 실리지 않는다
+    dispatch = _dispatch(mocker)
+    _given(repository, dispatch)
+
+    async def find_details(_: int) -> list[Mock]:
+        assert repository.update_evaluation_transaction_id.await_count == 1
+        return []
+
+    repository.find_details.side_effect = find_details
+
+    await service.request_summary(AiSummaryRequestData(checkup_result_id=10, is_update=True))
+
+    innerpink_client.re_enqueue.assert_awaited_once()
+    classification_service.finish_failed.assert_not_awaited()
 
 
 async def test_request_summary_builds_body_like_legacy(
@@ -314,25 +381,57 @@ async def test_request_summary_user_key_changes_with_person(
     assert _sent(innerpink_client.enqueue).user_key != first
 
 
-async def test_request_summary_enqueue_failure_sets_fail(
+@pytest.mark.parametrize("error", [InnerpinkRequestError("enqueue", 500), RuntimeError("boom")])
+async def test_request_summary_enqueue_failure_finishes_classification(
     service: AiSummaryService,
     repository: AsyncMock,
     innerpink_client: AsyncMock,
+    classification_service: AsyncMock,
     mocker: MockerFixture,
+    error: Exception,
 ) -> None:
-    _given(repository, _dispatch(mocker))
-    innerpink_client.enqueue.side_effect = InnerpinkRequestError("enqueue", 500)
+    dispatch = _dispatch(mocker)
+    _given(repository, dispatch)
+    innerpink_client.enqueue.side_effect = error
+
+    # 보내지 못해도 예외를 올리지 않는다
+    await service.request_summary(AiSummaryRequestData(checkup_result_id=10, is_update=False))
+
+    classification_service.finish_failed.assert_awaited_once_with(dispatch)
+
+
+@pytest.mark.parametrize(
+    ("evaluation_state", "transaction_id"),
+    [
+        # 응답은 못 받았지만 콜백이 먼저 왔다
+        (EvaluationState.AI_SUCCESS, None),
+        # 그사이 새 요청이 나갔다
+        (EvaluationState.AI_PROCESSING, "renq_other"),
+    ],
+)
+async def test_request_summary_failure_after_callback_or_new_request_changes_nothing(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    classification_service: AsyncMock,
+    mocker: MockerFixture,
+    evaluation_state: EvaluationState,
+    transaction_id: str | None,
+) -> None:
+    dispatch = _dispatch(mocker)
+    _given(repository, dispatch)
+
+    async def enqueue(_: QueueRequest) -> None:
+        dispatch.evaluation_state = evaluation_state
+        if transaction_id is not None:
+            dispatch.evaluation_transaction_id = transaction_id
+        raise InnerpinkRequestError("enqueue", None)
+
+    innerpink_client.enqueue.side_effect = enqueue
 
     await service.request_summary(AiSummaryRequestData(checkup_result_id=10, is_update=False))
 
-    # 보내지 못해도 예외를 올리지 않는다. 분류실패로 바꾸고 요청 번호는 남겨 둔다
-    sent = _sent(innerpink_client.enqueue)
-    repository.update_evaluation_requested.assert_awaited_once_with(
-        20, evaluation_state=EvaluationState.AI_FAILURE, transaction_id=sent.transaction_id
-    )
-    repository.create_evaluation_state_log.assert_awaited_once_with(
-        20, EvaluationState.AI_FAILURE, None
-    )
+    classification_service.finish_failed.assert_not_awaited()
 
 
 async def test_request_summary_update_re_enqueues(
@@ -373,10 +472,11 @@ async def test_request_summary_update_not_in_ai_server_enqueues(
         (InnerpinkNotFoundError("re_enqueue", 404), InnerpinkRequestError("enqueue", 503)),
     ],
 )
-async def test_request_summary_update_failure_sets_fail(
+async def test_request_summary_update_failure_finishes_classification(
     service: AiSummaryService,
     repository: AsyncMock,
     innerpink_client: AsyncMock,
+    classification_service: AsyncMock,
     mocker: MockerFixture,
     re_enqueue_error: InnerpinkRequestError,
     enqueue_error: InnerpinkRequestError | None,
@@ -389,9 +489,7 @@ async def test_request_summary_update_failure_sets_fail(
 
     if enqueue_error is None:
         innerpink_client.enqueue.assert_not_awaited()
-    assert repository.update_evaluation_requested.await_args.kwargs["evaluation_state"] == (
-        EvaluationState.AI_FAILURE
-    )
+    classification_service.finish_failed.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
@@ -406,6 +504,7 @@ async def test_request_summary_update_failure_sets_fail(
 async def test_request_summary_evaluation_before_confirm_sets_processing(
     service: AiSummaryService,
     repository: AsyncMock,
+    classification_service: AsyncMock,
     mocker: MockerFixture,
     evaluation_state: EvaluationState,
 ) -> None:
@@ -415,8 +514,8 @@ async def test_request_summary_evaluation_before_confirm_sets_processing(
 
     await service.request_summary(AiSummaryRequestData(checkup_result_id=10, is_update=True))
 
-    assert repository.update_evaluation_requested.await_args.kwargs["evaluation_state"] == (
-        EvaluationState.AI_PROCESSING
+    classification_service.change_state.assert_awaited_once_with(
+        dispatch, EvaluationState.AI_PROCESSING, None
     )
 
 
@@ -427,18 +526,23 @@ async def test_request_summary_evaluation_before_confirm_sets_processing(
 async def test_request_summary_confirmed_evaluation_keeps_state(
     service: AiSummaryService,
     repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    classification_service: AsyncMock,
     mocker: MockerFixture,
     evaluation_state: EvaluationState,
 ) -> None:
     dispatch = _dispatch(mocker)
     dispatch.evaluation_state = evaluation_state
     _given(repository, dispatch)
+    innerpink_client.re_enqueue.side_effect = InnerpinkRequestError("re_enqueue", 500)
 
     await service.request_summary(AiSummaryRequestData(checkup_result_id=10, is_update=True))
 
-    # 확정 뒤 유소견은 덮지 않는다
-    repository.update_evaluation_requested.assert_not_awaited()
-    repository.create_evaluation_state_log.assert_not_awaited()
+    # 확정 뒤 유소견은 덮지 않는다. 보내지 못해도 같다
+    innerpink_client.re_enqueue.assert_awaited_once()
+    classification_service.change_state.assert_not_awaited()
+    classification_service.cancel_reservations.assert_not_awaited()
+    classification_service.finish_failed.assert_not_awaited()
 
 
 async def test_request_summary_unknown_result_sends_nothing(
@@ -449,7 +553,7 @@ async def test_request_summary_unknown_result_sends_nothing(
     await service.request_summary(AiSummaryRequestData(checkup_result_id=10, is_update=False))
 
     innerpink_client.enqueue.assert_not_awaited()
-    repository.update_evaluation_requested.assert_not_awaited()
+    repository.update_evaluation_transaction_id.assert_not_awaited()
 
 
 async def test_request_summaries_error_in_one_continues_next(
@@ -512,10 +616,14 @@ def _evaluation_item(code: str, level: int | None, **fields: Any) -> dict[str, A
     return {"small_checkup_code": code, "level": level, "origin_value": "160", **fields}
 
 
-async def test_receive_evaluation_replaces_rows_and_sets_success(
-    service: AiSummaryService, repository: AsyncMock, mocker: MockerFixture
+async def test_receive_evaluation_saves_judgments_and_returns_received(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    classification_service: AsyncMock,
+    mocker: MockerFixture,
 ) -> None:
-    repository.find_dispatch_by_result_key_for_update.return_value = _evaluation_dispatch(mocker)
+    dispatch = _evaluation_dispatch(mocker)
+    repository.find_dispatch_by_result_key_for_update.return_value = dispatch
     repository.find_small_checkup_ids_by_codes.return_value = {"CH1": 1, "CH2": 2}
 
     response = await service.receive_evaluation(
@@ -530,16 +638,13 @@ async def test_receive_evaluation_replaces_rows_and_sets_success(
     assert response.state == 3
     assert [item.level for item in response.evaluations or []] == [3, None]
     repository.find_dispatch_by_result_key_for_update.assert_awaited_once_with(_RESULT_KEY)
-    repository.replace_evaluations.assert_awaited_once_with(
-        20,
+    high = EvaluationLevel.HIGH
+    classification_service.save_judgments.assert_awaited_once_with(
+        dispatch,
         [
-            EvaluationRowData(1, EvaluationLevel.HIGH, "160", "100 미만", "mg/dL", None),
-            EvaluationRowData(2, None, "160", None, None, "out_of_range"),
+            EvaluationRowData(1, high, high, "160", "100 미만", "mg/dL", None),
+            EvaluationRowData(2, None, None, "160", None, None, "out_of_range"),
         ],
-    )
-    repository.update_evaluation_state.assert_awaited_once_with(20, EvaluationState.AI_SUCCESS)
-    repository.create_evaluation_state_log.assert_awaited_once_with(
-        20, EvaluationState.AI_SUCCESS, None
     )
 
 
@@ -549,6 +654,7 @@ async def test_receive_evaluation_replaces_rows_and_sets_success(
 async def test_receive_evaluation_maps_legacy_level(
     service: AiSummaryService,
     repository: AsyncMock,
+    classification_service: AsyncMock,
     mocker: MockerFixture,
     level: EvaluationLevel,
     number: int,
@@ -558,7 +664,7 @@ async def test_receive_evaluation_maps_legacy_level(
 
     await service.receive_evaluation(_success([_evaluation_item("CH1", number)]))
 
-    [rows] = repository.replace_evaluations.await_args.args[1:]
+    [rows] = classification_service.save_judgments.await_args.args[1:]
     assert rows[0].level == level
 
 
@@ -566,9 +672,10 @@ async def test_receive_evaluation_maps_legacy_level(
     ("fail_reason", "saved"),
     [(None, "ai_unresolved"), ("", "ai_unresolved"), ("out_of_range", "out_of_range")],
 )
-async def test_receive_evaluation_all_failed_sets_failure(
+async def test_receive_evaluation_saves_fail_reason(
     service: AiSummaryService,
     repository: AsyncMock,
+    classification_service: AsyncMock,
     mocker: MockerFixture,
     fail_reason: str | None,
     saved: str,
@@ -576,20 +683,19 @@ async def test_receive_evaluation_all_failed_sets_failure(
     repository.find_dispatch_by_result_key_for_update.return_value = _evaluation_dispatch(mocker)
     repository.find_small_checkup_ids_by_codes.return_value = {"CH1": 1}
 
-    response = await service.receive_evaluation(
+    await service.receive_evaluation(
         _success([_evaluation_item("CH1", None, fail_reason=fail_reason)])
     )
 
-    assert response.state == 4
-    [rows] = repository.replace_evaluations.await_args.args[1:]
+    [rows] = classification_service.save_judgments.await_args.args[1:]
     assert rows[0].fail_reason == saved
-    repository.create_evaluation_state_log.assert_awaited_once_with(
-        20, EvaluationState.AI_FAILURE, None
-    )
 
 
 async def test_receive_evaluation_level_present_drops_fail_reason(
-    service: AiSummaryService, repository: AsyncMock, mocker: MockerFixture
+    service: AiSummaryService,
+    repository: AsyncMock,
+    classification_service: AsyncMock,
+    mocker: MockerFixture,
 ) -> None:
     repository.find_dispatch_by_result_key_for_update.return_value = _evaluation_dispatch(mocker)
     repository.find_small_checkup_ids_by_codes.return_value = {"CH1": 1}
@@ -598,7 +704,7 @@ async def test_receive_evaluation_level_present_drops_fail_reason(
         _success([_evaluation_item("CH1", 2, fail_reason="out_of_range")])
     )
 
-    [rows] = repository.replace_evaluations.await_args.args[1:]
+    [rows] = classification_service.save_judgments.await_args.args[1:]
     assert rows[0].fail_reason is None
 
 
@@ -614,7 +720,10 @@ async def test_receive_evaluation_unknown_result_raises_not_found(
 
 
 async def test_receive_evaluation_unknown_code_raises_and_saves_nothing(
-    service: AiSummaryService, repository: AsyncMock, mocker: MockerFixture
+    service: AiSummaryService,
+    repository: AsyncMock,
+    classification_service: AsyncMock,
+    mocker: MockerFixture,
 ) -> None:
     repository.find_dispatch_by_result_key_for_update.return_value = _evaluation_dispatch(mocker)
     repository.find_small_checkup_ids_by_codes.return_value = {"CH1": 1}
@@ -625,8 +734,7 @@ async def test_receive_evaluation_unknown_code_raises_and_saves_nothing(
         )
 
     assert error.value.detail == "소검사 정보를 찾을 수 없습니다: ['CH9']"
-    repository.replace_evaluations.assert_not_awaited()
-    repository.update_evaluation_state.assert_not_awaited()
+    classification_service.save_judgments.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -641,6 +749,7 @@ async def test_receive_evaluation_unknown_code_raises_and_saves_nothing(
 async def test_receive_evaluation_checks_latest_transaction(
     service: AiSummaryService,
     repository: AsyncMock,
+    classification_service: AsyncMock,
     mocker: MockerFixture,
     stored: str | None,
     received: str | None,
@@ -653,26 +762,22 @@ async def test_receive_evaluation_checks_latest_transaction(
 
     response = await service.receive_evaluation(_success([], transaction_id=received))
 
-    assert (repository.replace_evaluations.await_count == 1) is is_saved
+    assert (classification_service.save_judgments.await_count == 1) is is_saved
     assert response.state == (3 if is_saved else 2)
     if not is_saved:
         assert response.evaluations is None
-        repository.create_evaluation_state_log.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    "evaluation_state",
-    [EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT],
-)
-async def test_receive_evaluation_after_confirm_returns_stored(
+async def test_receive_evaluation_protected_returns_stored(
     service: AiSummaryService,
     repository: AsyncMock,
+    classification_service: AsyncMock,
     mocker: MockerFixture,
-    evaluation_state: EvaluationState,
 ) -> None:
     repository.find_dispatch_by_result_key_for_update.return_value = _evaluation_dispatch(
-        mocker, evaluation_state
+        mocker, EvaluationState.AI_SUCCESS
     )
+    classification_service.is_judgment_protected.return_value = True
     small_checkup = mocker.Mock(spec=SmallCheckup, code="CH1")
     repository.find_evaluations.return_value = [
         mocker.Mock(
@@ -686,43 +791,53 @@ async def test_receive_evaluation_after_confirm_returns_stored(
 
     response = await service.receive_evaluation(_success([_evaluation_item("CH1", 1)]))
 
+    assert response.state == 3
     assert [(item.small_checkup_code, item.level) for item in response.evaluations or []] == [
         ("CH1", 3)
     ]
     repository.find_evaluations.assert_awaited_once_with(20)
-    repository.replace_evaluations.assert_not_awaited()
-    repository.update_evaluation_state.assert_not_awaited()
+    classification_service.save_judgments.assert_not_awaited()
 
 
-async def test_receive_evaluation_failure_sets_failure(
-    service: AiSummaryService, repository: AsyncMock, mocker: MockerFixture
+@pytest.mark.parametrize(
+    "evaluation_state", [EvaluationState.REGISTERED, EvaluationState.AI_PROCESSING]
+)
+async def test_receive_evaluation_failure_finishes_classification(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    classification_service: AsyncMock,
+    mocker: MockerFixture,
+    evaluation_state: EvaluationState,
 ) -> None:
-    repository.find_dispatch_by_result_key_for_update.return_value = _evaluation_dispatch(mocker)
+    dispatch = _evaluation_dispatch(mocker, evaluation_state)
+    repository.find_dispatch_by_result_key_for_update.return_value = dispatch
 
     response = await service.receive_evaluation_failure(
         AiEvaluationFailureRequest(result_key=_RESULT_KEY, transaction_id=None)
     )
 
     assert (response.state, response.evaluations) == (4, None)
-    repository.update_evaluation_state.assert_awaited_once_with(20, EvaluationState.AI_FAILURE)
-    repository.create_evaluation_state_log.assert_awaited_once_with(
-        20, EvaluationState.AI_FAILURE, None
-    )
+    classification_service.finish_failed.assert_awaited_once_with(dispatch)
 
 
 @pytest.mark.parametrize(
-    ("evaluation_state", "transaction_id"),
+    ("evaluation_state", "transaction_id", "state"),
     [
-        (EvaluationState.AI_CONFIRM, None),
-        (EvaluationState.AI_PROCESSING, "enq_other"),
+        (EvaluationState.AI_CONFIRM, None, 5),
+        # 분류가 끝난 판정을 뒤늦은 실패로 덮지 않는다
+        (EvaluationState.AI_SUCCESS, None, 3),
+        (EvaluationState.AI_FAILURE, None, 4),
+        (EvaluationState.AI_PROCESSING, "enq_other", 2),
     ],
 )
-async def test_receive_evaluation_failure_after_confirm_or_stale_changes_nothing(
+async def test_receive_evaluation_failure_not_classifying_or_stale_changes_nothing(
     service: AiSummaryService,
     repository: AsyncMock,
+    classification_service: AsyncMock,
     mocker: MockerFixture,
     evaluation_state: EvaluationState,
     transaction_id: str | None,
+    state: int,
 ) -> None:
     repository.find_dispatch_by_result_key_for_update.return_value = _evaluation_dispatch(
         mocker, evaluation_state
@@ -732,8 +847,8 @@ async def test_receive_evaluation_failure_after_confirm_or_stale_changes_nothing
         AiEvaluationFailureRequest(result_key=_RESULT_KEY, transaction_id=transaction_id)
     )
 
-    assert response.state == (5 if evaluation_state == EvaluationState.AI_CONFIRM else 2)
-    repository.update_evaluation_state.assert_not_awaited()
+    assert response.state == state
+    classification_service.finish_failed.assert_not_awaited()
 
 
 async def test_receive_evaluation_failure_unknown_result_raises_not_found(
@@ -750,86 +865,97 @@ def _evaluation_regenerable(
 ) -> Mock:
     dispatch = _dispatch(mocker, center_id=7)
     dispatch.evaluation_state = evaluation_state
-    repository.find_dispatch.return_value = dispatch
-    repository.get_dispatch_for_update.return_value = dispatch
+    _given(repository, dispatch)
     return dispatch
 
 
-async def test_regenerate_evaluation_sends_and_sets_processing(
+async def test_regenerate_evaluation_sets_processing_before_sending(
     service: AiSummaryService,
     repository: AsyncMock,
     innerpink_client: AsyncMock,
+    classification_service: AsyncMock,
     mocker: MockerFixture,
 ) -> None:
-    _evaluation_regenerable(mocker, repository, EvaluationState.AI_SUCCESS)
+    dispatch = _evaluation_regenerable(mocker, repository, EvaluationState.AI_SUCCESS)
+    classification_service.find_cancellable_schedule_ids.return_value = [5, 6]
     started_at = datetime.now(UTC)
+
+    async def regenerate(examinee_id: str, transaction_id: str) -> None:
+        assert examinee_id == _RESULT_KEY
+        assert re.match(r"^rgn_\d{8}_[0-9a-f]{32}$", transaction_id)
+        assert dispatch.evaluation_transaction_id == transaction_id
+        assert dispatch.evaluation_state == EvaluationState.AI_PROCESSING
+        # 예약은 요청이 접수된 뒤에 취소한다
+        classification_service.cancel_schedules.assert_not_awaited()
+
+    innerpink_client.regenerate_evaluation.side_effect = regenerate
 
     response = await service.regenerate_evaluation(10, _ADMIN)
 
     assert response == AiEvaluationRegenerateResponse(
         id=10, evaluation_state=EvaluationState.AI_PROCESSING
     )
-    examinee_id, transaction_id = innerpink_client.regenerate_evaluation.await_args.args
-    assert examinee_id == _RESULT_KEY
-    assert re.match(r"^rgn_\d{8}_[0-9a-f]{32}$", transaction_id)
-    repository.get_dispatch_for_update.assert_awaited_once_with(20)
-    assert repository.update_evaluation_regenerated.await_args.args == (20,)
-    kwargs = repository.update_evaluation_regenerated.await_args.kwargs
-    assert kwargs["transaction_id"] == transaction_id
-    assert started_at <= kwargs["edited_at"] <= datetime.now(UTC)
+    innerpink_client.regenerate_evaluation.assert_awaited_once()
     # 누른 계정이 변경자다
-    repository.create_evaluation_state_log.assert_awaited_once_with(
-        20, EvaluationState.AI_PROCESSING, 1
+    classification_service.change_state.assert_awaited_once_with(
+        dispatch, EvaluationState.AI_PROCESSING, 1
     )
+    classification_service.cancel_schedules.assert_awaited_once_with(20, [5, 6], 1)
+    dispatch_id, edited_at = repository.mark_evaluation_edited.await_args.args
+    assert dispatch_id == 20
+    assert started_at <= edited_at <= datetime.now(UTC)
 
 
-@pytest.mark.parametrize(
-    "evaluation_state",
-    [EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT],
-)
-async def test_regenerate_evaluation_confirmed_raises_without_sending(
+async def test_regenerate_evaluation_not_allowed_raises_without_sending(
     service: AiSummaryService,
     repository: AsyncMock,
     innerpink_client: AsyncMock,
+    classification_service: AsyncMock,
     mocker: MockerFixture,
-    evaluation_state: EvaluationState,
 ) -> None:
-    _evaluation_regenerable(mocker, repository, evaluation_state)
+    _evaluation_regenerable(mocker, repository, EvaluationState.AI_CONFIRM)
+    classification_service.can_reclassify.return_value = False
 
     with pytest.raises(AiEvaluationRegenerateNotAllowedError) as error:
         await service.regenerate_evaluation(10, _ADMIN)
 
-    assert error.value.details == [{"evaluationState": evaluation_state}]
+    assert error.value.details == [{"evaluationState": EvaluationState.AI_CONFIRM}]
     innerpink_client.regenerate_evaluation.assert_not_awaited()
+    classification_service.change_state.assert_not_awaited()
+    repository.update_evaluation_transaction_id.assert_not_awaited()
 
 
-async def test_regenerate_evaluation_confirmed_while_sending_keeps_confirm(
+async def test_regenerate_evaluation_send_failure_after_callback_keeps_new_state(
     service: AiSummaryService,
     repository: AsyncMock,
     innerpink_client: AsyncMock,
+    classification_service: AsyncMock,
     mocker: MockerFixture,
 ) -> None:
-    _evaluation_regenerable(mocker, repository, EvaluationState.AI_SUCCESS)
-    # 보내는 사이에 유소견을 확정했다
-    locked = _dispatch(mocker)
-    locked.evaluation_state = EvaluationState.AI_CONFIRM
-    repository.get_dispatch_for_update.return_value = locked
+    dispatch = _evaluation_regenerable(mocker, repository, EvaluationState.AI_FAILURE)
 
-    with pytest.raises(AiEvaluationRegenerateNotAllowedError):
+    async def regenerate(*_: str) -> None:
+        # 응답은 못 받았지만 콜백이 먼저 와서 분류가 끝났다
+        dispatch.evaluation_state = EvaluationState.AI_SUCCESS
+        raise InnerpinkRequestError("regenerate_evaluation", None)
+
+    innerpink_client.regenerate_evaluation.side_effect = regenerate
+
+    with pytest.raises(AiEvaluationRequestFailedError):
         await service.regenerate_evaluation(10, _ADMIN)
 
-    innerpink_client.regenerate_evaluation.assert_awaited_once()
-    repository.update_evaluation_regenerated.assert_not_awaited()
-    repository.create_evaluation_state_log.assert_not_awaited()
+    assert dispatch.evaluation_state == EvaluationState.AI_SUCCESS
+    classification_service.finish_failed.assert_not_awaited()
 
 
-async def test_regenerate_evaluation_send_failure_raises_and_keeps_state(
+async def test_regenerate_evaluation_send_failure_raises_and_restores_state(
     service: AiSummaryService,
     repository: AsyncMock,
     innerpink_client: AsyncMock,
+    classification_service: AsyncMock,
     mocker: MockerFixture,
 ) -> None:
-    _evaluation_regenerable(mocker, repository, EvaluationState.AI_FAILURE)
+    dispatch = _evaluation_regenerable(mocker, repository, EvaluationState.AI_FAILURE)
     innerpink_client.regenerate_evaluation.side_effect = InnerpinkRequestError(
         "regenerate_evaluation", 500
     )
@@ -838,7 +964,54 @@ async def test_regenerate_evaluation_send_failure_raises_and_keeps_state(
         await service.regenerate_evaluation(10, _ADMIN)
 
     assert error.value.details == [{"checkupResultId": 10}]
-    repository.update_evaluation_regenerated.assert_not_awaited()
+    assert dispatch.evaluation_state == EvaluationState.AI_FAILURE
+    assert classification_service.change_state.await_args.args == (
+        dispatch,
+        EvaluationState.AI_FAILURE,
+        1,
+    )
+    classification_service.cancel_schedules.assert_not_awaited()
+    repository.mark_evaluation_edited.assert_not_awaited()
+
+
+async def test_regenerate_evaluation_unexpected_error_restores_state_and_raises(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    classification_service: AsyncMock,
+    mocker: MockerFixture,
+) -> None:
+    dispatch = _evaluation_regenerable(mocker, repository, EvaluationState.AI_SUCCESS)
+    innerpink_client.regenerate_evaluation.side_effect = RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        await service.regenerate_evaluation(10, _ADMIN)
+
+    assert dispatch.evaluation_state == EvaluationState.AI_SUCCESS
+    classification_service.finish_failed.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "evaluation_state", [EvaluationState.REGISTERED, EvaluationState.AI_PROCESSING]
+)
+async def test_regenerate_evaluation_send_failure_while_classifying_finishes(
+    service: AiSummaryService,
+    repository: AsyncMock,
+    innerpink_client: AsyncMock,
+    classification_service: AsyncMock,
+    mocker: MockerFixture,
+    evaluation_state: EvaluationState,
+) -> None:
+    # 이전 요청의 콜백은 이미 버리기로 해서 분류중으로 되돌리지 않는다
+    dispatch = _evaluation_regenerable(mocker, repository, evaluation_state)
+    innerpink_client.regenerate_evaluation.side_effect = InnerpinkRequestError(
+        "regenerate_evaluation", 500
+    )
+
+    with pytest.raises(AiEvaluationRequestFailedError):
+        await service.regenerate_evaluation(10, _ADMIN)
+
+    classification_service.finish_failed.assert_awaited_once_with(dispatch)
 
 
 async def test_regenerate_evaluation_unknown_result_raises_not_found(

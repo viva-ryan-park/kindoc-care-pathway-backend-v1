@@ -449,7 +449,10 @@ async def test_create_checkup_result_ai_server_failure_returns_201_with_fail(
     dispatch = await CheckupResultDispatch.get()
     assert dispatch.evaluation_state == EvaluationState.AI_FAILURE
     assert dispatch.evaluation_transaction_id == innerpink.body()["transaction_id"]
-    assert await _evaluation_logs(dispatch.id) == [("AI_FAILURE", None)]
+    assert await _evaluation_logs(dispatch.id) == [
+        ("AI_PROCESSING", None),
+        ("AI_FAILURE", None),
+    ]
 
 
 async def test_create_checkup_result_then_ai_evaluation_callback_sets_success(

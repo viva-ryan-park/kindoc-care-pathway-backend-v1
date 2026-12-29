@@ -3,13 +3,31 @@
 import pytest
 from httpx import AsyncClient
 
-from app.db.models import Account, CheckupResultDispatch, CheckupResultDispatchStateLog
+from app.db.models import (
+    Account,
+    CheckupResultDispatch,
+    CheckupResultDispatchStateLog,
+    CheckupResultEvaluationEvent,
+    CheckupResultEvaluationState,
+)
 from app.enums.accounts import AccountRole
-from app.enums.checkup_results import DispatchStateType, EvaluationState
+from app.enums.checkup_results import (
+    DispatchStateType,
+    EvaluationEventType,
+    EvaluationItemSendStatus,
+    EvaluationReviewStatus,
+    EvaluationSendStatus,
+    EvaluationState,
+)
 from tests.conftest import TEST_AI_CALLBACK_API_KEY
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
-from tests.factories.checkup_results import create_checkup_result, create_checkup_result_dispatch
+from tests.factories.checkup_items import create_small_checkup
+from tests.factories.checkup_results import (
+    create_checkup_result,
+    create_checkup_result_dispatch,
+    create_checkup_result_evaluation_send_schedule,
+)
 from tests.integration.conftest import FakeInnerpink
 from tests.logins import post_login
 
@@ -112,7 +130,7 @@ async def test_regenerate_evaluation_after_confirm_returns_409(
     ("status_code", "body"),
     [(500, None), (404, None), (200, {"success": False})],
 )
-async def test_regenerate_evaluation_ai_server_failure_returns_502_and_keeps_state(
+async def test_regenerate_evaluation_ai_server_failure_returns_502_and_restores_state(
     client: AsyncClient,
     innerpink: FakeInnerpink,
     status_code: int,
@@ -132,9 +150,12 @@ async def test_regenerate_evaluation_ai_server_failure_returns_502_and_keeps_sta
     assert response.json()["error"]["details"] == [{"checkupResultId": dispatch.checkup_result_id}]
     saved = await CheckupResultDispatch.get(id=dispatch.id)
     assert saved.evaluation_state == EvaluationState.AI_FAILURE
-    assert saved.evaluation_transaction_id == _OLD_TRANSACTION_ID
     assert saved.evaluation_edited_at is None
-    assert await _evaluation_logs(dispatch.id) == []
+    # 분류중으로 바꿨다가 되돌린 이력이 남는다
+    assert await _evaluation_logs(dispatch.id) == [
+        ("AI_PROCESSING", admin.id),
+        ("AI_FAILURE", admin.id),
+    ]
 
 
 async def test_regenerate_evaluation_unknown_result_returns_404(
@@ -217,3 +238,55 @@ async def test_regenerate_evaluation_then_old_callback_is_discarded(
     assert response.json()["state"] == 2
     saved = await CheckupResultDispatch.get(id=dispatch.id)
     assert saved.evaluation_state == EvaluationState.AI_PROCESSING
+
+
+async def test_regenerate_evaluation_with_confirmed_item_returns_409(
+    client: AsyncClient, innerpink: FakeInnerpink
+) -> None:
+    admin = await create_account(account_role=AccountRole.ADMIN)
+    dispatch = await _given(EvaluationState.AI_SUCCESS)
+    await CheckupResultEvaluationState.create(
+        dispatch=dispatch,
+        small_checkup=await create_small_checkup(),
+        review_status=EvaluationReviewStatus.CONFIRMED,
+    )
+
+    response = await client.post(
+        _url(dispatch.checkup_result_id), headers=await _headers(client, admin)
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "AI_EVALUATION_REGENERATE_NOT_ALLOWED"
+    assert innerpink.requests == []
+
+
+async def test_regenerate_evaluation_cancels_reservations_by_account(
+    client: AsyncClient, innerpink: FakeInnerpink
+) -> None:
+    admin = await create_account(account_role=AccountRole.ADMIN)
+    dispatch = await _given(EvaluationState.AI_FAILURE)
+    small_checkup = await create_small_checkup()
+    schedule = await create_checkup_result_evaluation_send_schedule(
+        dispatch=dispatch, small_checkup=small_checkup
+    )
+    await CheckupResultEvaluationState.create(
+        dispatch=dispatch,
+        small_checkup=small_checkup,
+        review_status=EvaluationReviewStatus.CONFIRMED,
+        send_status=EvaluationItemSendStatus.SCHEDULED,
+        send_date=schedule.send_date,
+    )
+
+    response = await client.post(
+        _url(dispatch.checkup_result_id), headers=await _headers(client, admin)
+    )
+
+    assert response.status_code == 200
+    await schedule.refresh_from_db()
+    assert schedule.status == EvaluationSendStatus.CANCEL
+    [event] = await CheckupResultEvaluationEvent.filter(dispatch_id=dispatch.id)
+    assert (event.event_type, event.account_id, event.detail) == (
+        EvaluationEventType.CANCELED,
+        admin.id,
+        {"send_date": "2026-12-24", "reason": "RECLASSIFY"},
+    )

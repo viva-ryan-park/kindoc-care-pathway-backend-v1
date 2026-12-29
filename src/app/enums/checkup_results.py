@@ -71,6 +71,11 @@ CONFIRMED_EVALUATION_STATES = frozenset(
     {EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT}
 )
 
+# 아직 분류가 끝나지 않은 구간
+CLASSIFYING_EVALUATION_STATES = frozenset(
+    {EvaluationState.REGISTERED, EvaluationState.AI_PROCESSING}
+)
+
 
 class SummaryKind(StrEnum):
     """소견 한 줄이 어떤 소견인지. 지금은 병원 소견만 있다."""
@@ -188,6 +193,15 @@ class EvaluationEventType(StrEnum):
     CENTER_DEFAULT_TEXT_SAVED = "CENTER_DEFAULT_TEXT_SAVED"
     # 추적 주기·발송일 변경
     FOLLOWUP_CHANGED = "FOLLOWUP_CHANGED"
+
+
+class EvaluationClassifyFailReason(StrEnum):
+    """분류실패가 된 까닭. 분류실패 이벤트의 상세 내용에 넣는다."""
+
+    # AI 가 모든 검사를 판정하지 못함
+    ALL_UNRESOLVED = "ALL_UNRESOLVED"
+    # AI 가 처리하지 못했고 판정할 검사도 없음
+    PROCESSING_FAILED = "PROCESSING_FAILED"
 
 
 class EvaluationRequiredTextSource(StrEnum):

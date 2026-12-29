@@ -46,6 +46,7 @@ from app.enums.accounts import AccountRole
 from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.enums.checkup_items import SmallCheckupValueType
 from app.enums.checkup_results import CheckupType, SendState, SummaryKind
+from app.evaluation_states.service import EvaluationStateService
 from app.health_ages.service import HealthAgeService
 from app.lib.timezones import KST
 
@@ -131,6 +132,7 @@ def service(
         value_service,
         ai_summary_service,
         AsyncMock(spec=HealthAgeService),
+        AsyncMock(spec=EvaluationStateService),
     )
 
 

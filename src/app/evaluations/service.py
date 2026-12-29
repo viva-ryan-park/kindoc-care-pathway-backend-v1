@@ -25,12 +25,14 @@ from app.enums.access_logs import AccessAction
 from app.enums.accounts import AccountRole
 from app.enums.checkup_results import (
     CheckupType,
+    EvaluationCancelReason,
     EvaluationLevel,
     EvaluationSendAction,
     EvaluationSendStatus,
     EvaluationState,
     ReservationType,
 )
+from app.evaluation_states.service import EvaluationStateService
 from app.evaluations.exceptions import (
     CheckupResultAccessDeniedError,
     CheckupResultNotFoundError,
@@ -571,6 +573,61 @@ class EvaluationService:
         ):
             raise CheckupResultAccessDeniedError()
         return dispatch, accessible_center_ids
+
+
+class EvaluationReservationService:
+    """다시 분류하는 결과의 발송 예약. 모두 진행 상태를 잠근 트랜잭션 안에서 부른다."""
+
+    def __init__(
+        self,
+        repository: EvaluationRepository,
+        evaluation_state_service: EvaluationStateService,
+    ) -> None:
+        self.repository = repository
+        self.evaluation_state_service = evaluation_state_service
+
+    async def exists_unconfirmed_send(self, dispatch_id: int) -> bool:
+        """이미 나갔을 수 있어 발송 결과를 기다리는 예약이 있는지."""
+        return await self.repository.exists_claimed_send_schedule(dispatch_id)
+
+    async def find_cancellable_schedule_ids(self, dispatch_id: int) -> list[int]:
+        """검사마다 가장 나중 줄 가운데 아직 보내지 않아 취소할 수 있는 예약."""
+        latest = latest_send_schedules(await self.repository.find_send_schedules([dispatch_id]))
+        return [
+            schedule.id
+            for schedule in latest.values()
+            if schedule.status in CANCELLABLE_SEND_STATUSES
+        ]
+
+    async def cancel_outdated_schedules(
+        self, dispatch_id: int, schedule_ids: list[int], account_id: int | None
+    ) -> None:
+        """앞 판정으로 잡은 예약을 취소하고 검사별 상태와 이벤트에 남긴다.
+
+        메시지허브에 넣으려고 이미 집은 예약은 나갔을 수 있어 그대로 둔다.
+        검사별 상태를 되돌리거나 분류 이벤트를 남기기 전에 부른다. 그 뒤에는 앞 분류의 예약으로
+        봐서 취소 이벤트가 남지 않는다.
+        """
+        cancelled = [
+            schedule_id
+            for schedule_id in schedule_ids
+            if await self.repository.cancel_send_schedule(schedule_id)
+        ]
+        if not cancelled:
+            return
+        await self.evaluation_state_service.sync_send_states(
+            dispatch_id, account_id=account_id, cancel_reason=EvaluationCancelReason.RECLASSIFY
+        )
+        logger.info(
+            "evaluation_send_cancelled_by_reclassify",
+            dispatch_id=dispatch_id,
+            schedule_ids=cancelled,
+        )
+
+    async def derive_current_state(self, dispatch_id: int) -> EvaluationState:
+        """모든 검사를 검토한 결과의 유소견 상태. 지금 분류에서 만든 예약만 본다."""
+        schedules = await self.evaluation_state_service.find_current_schedules(dispatch_id)
+        return derive_evaluation_state(latest_send_schedules(schedules))
 
 
 class EvaluationSendService:

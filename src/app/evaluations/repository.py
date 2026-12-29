@@ -287,6 +287,14 @@ class EvaluationRepository:
         )
         return updated > 0
 
+    async def exists_claimed_send_schedule(self, dispatch_id: int) -> bool:
+        """메시지허브에 넣으려고 집었는데 발송 결과를 아직 모르는 예약이 있는지."""
+        return await CheckupResultEvaluationSendSchedule.filter(
+            dispatch_id=dispatch_id,
+            status=EvaluationSendStatus.RESERVED,
+            claimed_at__isnull=False,
+        ).exists()
+
     async def expire_send_schedule(self, schedule_id: int) -> bool:
         """기한 안에 넣지 못한 줄을 발송실패로 끝낸다. 그사이 집었거나 끝난 줄이면 False."""
         updated = await _unsent_schedules(id=schedule_id).update(

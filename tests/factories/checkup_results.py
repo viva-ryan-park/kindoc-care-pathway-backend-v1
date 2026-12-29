@@ -43,7 +43,10 @@ async def create_checkup_result(*, center: CheckupCenter | None = None) -> Check
 
 
 async def create_checkup_result_detail(
-    *, checkup_result: CheckupResult | None = None, small_checkup: SmallCheckup | None = None
+    *,
+    checkup_result: CheckupResult | None = None,
+    small_checkup: SmallCheckup | None = None,
+    value: str = "55",
 ) -> CheckupResultDetail:
     """DB 에 저장한다 (통합 테스트용). 소분류를 주지 않으면 해석 기준과 함께 새로 만든다."""
     criteria = await create_small_checkup_criteria(small_checkup=small_checkup)
@@ -51,7 +54,7 @@ async def create_checkup_result_detail(
         checkup_result=checkup_result or await create_checkup_result(),
         small_checkup_id=criteria.small_checkup_id,
         small_checkup_criteria=criteria,
-        value="55",
+        value=value,
         unit="mg/dL",
     )
 
@@ -72,12 +75,16 @@ async def create_checkup_result_evaluation(
     dispatch: CheckupResultDispatch | None = None,
     small_checkup: SmallCheckup | None = None,
     level: EvaluationLevel | None = EvaluationLevel.HIGH,
+    ai_level: EvaluationLevel | None = None,
+    fail_reason: str | None = None,
 ) -> CheckupResultEvaluation:
     """DB 에 저장한다 (통합 테스트용). 진행 상태·소분류를 주지 않으면 새로 만든다."""
     return await CheckupResultEvaluation.create(
         dispatch=dispatch or await create_checkup_result_dispatch(),
         small_checkup=small_checkup or await create_small_checkup(),
         level=level,
+        ai_level=ai_level,
+        fail_reason=fail_reason,
         origin_value="160",
         ai_ref_value="100 미만",
         ai_ref_unit="mg/dL",

@@ -9,13 +9,20 @@ from app.db.models import (
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
     CheckupResultEvaluation,
+    CheckupResultEvaluationState,
 )
 from app.enums.accounts import AccountRole
-from app.enums.checkup_results import DispatchStateType, EvaluationLevel, EvaluationState
+from app.enums.checkup_results import (
+    DispatchStateType,
+    EvaluationLevel,
+    EvaluationReviewStatus,
+    EvaluationState,
+)
 from tests.conftest import TEST_AI_CALLBACK_API_KEY
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_items import create_small_checkup
 from tests.factories.checkup_results import (
+    create_checkup_result_detail,
     create_checkup_result_dispatch,
     create_checkup_result_evaluation,
 )
@@ -68,8 +75,8 @@ async def test_success_callback_replaces_evaluations_and_returns_legacy_body(
 ) -> None:
     dispatch = await _requested()
     result_key = await _result_key(dispatch)
-    hdl = await create_small_checkup(code="CH1")
-    await create_small_checkup(code="CH2")
+    hdl = await create_small_checkup(code="CH1", is_evaluation_use=True)
+    await create_small_checkup(code="CH2", is_evaluation_use=True)
     # 이전 판정에 있던 항목은 이번 판정에 없으면 남지 않는다
     await create_checkup_result_evaluation(dispatch=dispatch, small_checkup=hdl)
     await create_checkup_result_evaluation(dispatch=dispatch)
@@ -122,8 +129,8 @@ async def test_success_callback_replaces_evaluations_and_returns_legacy_body(
 
 async def test_success_callback_all_items_failed_sets_failure(client: AsyncClient) -> None:
     dispatch = await _requested()
-    await create_small_checkup(code="CH1")
-    await create_small_checkup(code="CH2")
+    await create_small_checkup(code="CH1", is_evaluation_use=True)
+    await create_small_checkup(code="CH2", is_evaluation_use=True)
 
     response = await client.post(
         _SUCCESS_URL,
@@ -164,7 +171,7 @@ async def test_success_callback_empty_list_sets_success_and_clears_rows(
 
 async def test_success_callback_duplicate_code_keeps_last(client: AsyncClient) -> None:
     dispatch = await _requested()
-    await create_small_checkup(code="CH1")
+    await create_small_checkup(code="CH1", is_evaluation_use=True)
 
     response = await client.post(
         _SUCCESS_URL,
@@ -182,7 +189,7 @@ async def test_success_callback_duplicate_code_keeps_last(client: AsyncClient) -
 
 async def test_success_callback_unknown_fail_reason_is_cut_and_saved(client: AsyncClient) -> None:
     dispatch = await _requested()
-    await create_small_checkup(code="CH1")
+    await create_small_checkup(code="CH1", is_evaluation_use=True)
 
     response = await client.post(
         _SUCCESS_URL,
@@ -211,7 +218,7 @@ async def test_success_callback_before_confirm_is_saved(
     client: AsyncClient, evaluation_state: EvaluationState, transaction_id: str | None
 ) -> None:
     dispatch = await _requested(evaluation_state)
-    await create_small_checkup(code="CH1")
+    await create_small_checkup(code="CH1", is_evaluation_use=True)
 
     response = await client.post(
         _SUCCESS_URL,
@@ -232,7 +239,7 @@ async def test_success_callback_without_stored_transaction_id_is_saved(
     client: AsyncClient,
 ) -> None:
     dispatch = await _requested(transaction_id=None)
-    await create_small_checkup(code="CH1")
+    await create_small_checkup(code="CH1", is_evaluation_use=True)
 
     response = await client.post(
         _SUCCESS_URL,
@@ -253,7 +260,7 @@ async def test_callback_stale_transaction_returns_201_and_changes_nothing(
     client: AsyncClient, url: str
 ) -> None:
     dispatch = await _requested(EvaluationState.AI_PROCESSING)
-    await create_small_checkup(code="CH1")
+    await create_small_checkup(code="CH1", is_evaluation_use=True)
     await create_checkup_result_evaluation(dispatch=dispatch)
 
     response = await client.post(
@@ -291,9 +298,9 @@ async def test_success_callback_after_confirm_returns_stored_and_changes_nothing
     client: AsyncClient, evaluation_state: EvaluationState, legacy_state: int
 ) -> None:
     dispatch = await _requested(evaluation_state)
-    hdl = await create_small_checkup(code="CH1")
+    hdl = await create_small_checkup(code="CH1", is_evaluation_use=True)
     await create_checkup_result_evaluation(dispatch=dispatch, small_checkup=hdl)
-    await create_small_checkup(code="CH2")
+    await create_small_checkup(code="CH2", is_evaluation_use=True)
 
     response = await client.post(
         _SUCCESS_URL,
@@ -321,7 +328,7 @@ async def test_success_callback_unknown_small_checkup_returns_legacy_404(
     client: AsyncClient,
 ) -> None:
     dispatch = await _requested()
-    await create_small_checkup(code="CH1")
+    await create_small_checkup(code="CH1", is_evaluation_use=True)
     await create_checkup_result_evaluation(dispatch=dispatch)
 
     response = await client.post(
@@ -443,19 +450,12 @@ async def test_callback_key_on_other_api_returns_401(
 
 
 @pytest.mark.parametrize(
-    "evaluation_state",
-    [
-        EvaluationState.REGISTERED,
-        EvaluationState.AI_PROCESSING,
-        EvaluationState.AI_SUCCESS,
-        EvaluationState.AI_FAILURE,
-    ],
+    "evaluation_state", [EvaluationState.REGISTERED, EvaluationState.AI_PROCESSING]
 )
-async def test_failure_callback_sets_failure_and_keeps_rows(
+async def test_failure_callback_without_target_items_sets_failure(
     client: AsyncClient, evaluation_state: EvaluationState
 ) -> None:
     dispatch = await _requested(evaluation_state)
-    await create_checkup_result_evaluation(dispatch=dispatch)
 
     response = await client.post(
         _FAILURE_URL,
@@ -475,19 +475,37 @@ async def test_failure_callback_sets_failure_and_keeps_rows(
     }
     await dispatch.refresh_from_db()
     assert dispatch.evaluation_state == EvaluationState.AI_FAILURE
-    assert len(await _evaluations(dispatch.id)) == 1
     assert await _evaluation_logs(dispatch.id) == [("AI_FAILURE", None)]
+
+
+async def test_failure_callback_restores_judgment_of_current_values(client: AsyncClient) -> None:
+    # 값이 그대로면 앞 판정을 쓰므로 AI 처리 실패여도 분류 성공이다
+    dispatch = await _requested()
+    checkup = await create_small_checkup(code="CH1", is_evaluation_use=True)
+    await create_checkup_result_detail(
+        checkup_result=await dispatch.checkup_result, small_checkup=checkup, value="160"
+    )
+    await create_checkup_result_evaluation(dispatch=dispatch, small_checkup=checkup)
+
+    response = await client.post(
+        _FAILURE_URL, json={"result_key": await _result_key(dispatch)}, headers=_KEY_HEADERS
+    )
+
+    assert response.json()["state"] == 3
+    assert await _evaluations(dispatch.id) == [("CH1", EvaluationLevel.HIGH, "160", None)]
 
 
 @pytest.mark.parametrize(
     ("evaluation_state", "legacy_state"),
     [
+        (EvaluationState.AI_SUCCESS, 3),
+        (EvaluationState.AI_FAILURE, 4),
         (EvaluationState.AI_CONFIRM, 5),
         (EvaluationState.SENDING, 6),
         (EvaluationState.ALL_SENT, 7),
     ],
 )
-async def test_failure_callback_after_confirm_changes_nothing(
+async def test_failure_callback_after_classified_changes_nothing(
     client: AsyncClient, evaluation_state: EvaluationState, legacy_state: int
 ) -> None:
     dispatch = await _requested(evaluation_state)
@@ -504,4 +522,26 @@ async def test_failure_callback_after_confirm_changes_nothing(
     }
     await dispatch.refresh_from_db()
     assert dispatch.evaluation_state == evaluation_state
+    assert await _evaluation_logs(dispatch.id) == []
+
+
+async def test_success_callback_with_confirmed_item_changes_nothing(client: AsyncClient) -> None:
+    # 검사 하나라도 확정했으면 유소견 상태가 분류 성공이어도 덮지 않는다
+    dispatch = await _requested(EvaluationState.AI_SUCCESS)
+    checkup = await create_small_checkup(code="CH1", is_evaluation_use=True)
+    await create_checkup_result_evaluation(dispatch=dispatch, small_checkup=checkup)
+    await CheckupResultEvaluationState.create(
+        dispatch=dispatch, small_checkup=checkup, review_status=EvaluationReviewStatus.CONFIRMED
+    )
+
+    response = await client.post(
+        _SUCCESS_URL,
+        json={"result_key": await _result_key(dispatch), "evaluations": [_item("CH1", 1)]},
+        headers=_KEY_HEADERS,
+    )
+
+    assert response.status_code == 201
+    assert response.json()["state"] == 3
+    assert [item["level"] for item in response.json()["evaluations"]] == [3]
+    assert await _evaluations(dispatch.id) == [("CH1", EvaluationLevel.HIGH, "160", None)]
     assert await _evaluation_logs(dispatch.id) == []

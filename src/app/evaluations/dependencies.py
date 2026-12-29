@@ -7,8 +7,14 @@ from app.access_logs.service import AccessLogService
 from app.checkup_centers.dependencies import get_checkup_center_service
 from app.checkup_centers.service import CheckupCenterService
 from app.core.config import Settings, get_settings
+from app.evaluation_states.dependencies import get_evaluation_state_service
+from app.evaluation_states.service import EvaluationStateService
 from app.evaluations.repository import EvaluationRepository
-from app.evaluations.service import EvaluationSendService, EvaluationService
+from app.evaluations.service import (
+    EvaluationReservationService,
+    EvaluationSendService,
+    EvaluationService,
+)
 from app.integrations.msghub.dependencies import get_msghub_client
 
 
@@ -28,6 +34,15 @@ def get_evaluation_service(
         access_log_service,
         allows_same_day_send=settings.environment != "prod",
     )
+
+
+def get_evaluation_reservation_service(
+    repository: Annotated[EvaluationRepository, Depends(get_evaluation_repository)],
+    evaluation_state_service: Annotated[
+        EvaluationStateService, Depends(get_evaluation_state_service)
+    ],
+) -> EvaluationReservationService:
+    return EvaluationReservationService(repository, evaluation_state_service)
 
 
 def build_evaluation_send_service(settings: Settings) -> EvaluationSendService:

@@ -48,14 +48,14 @@ class AiSummaryAccessDeniedError(ForbiddenError):
 
 
 class AiEvaluationRegenerateNotAllowedError(ConflictError):
-    """검토 확정·발송 중·모두 발송이면 유소견을 다시 판정하지 않는다."""
+    """확정한 검사나 발송 결과를 기다리는 예약이 있으면 유소견을 다시 판정하지 않는다."""
 
     code = "AI_EVALUATION_REGENERATE_NOT_ALLOWED"
     message = "지금은 유소견을 다시 판정할 수 없습니다."
 
 
 class AiEvaluationRequestFailedError(BadGatewayError):
-    """AI 서버에 재판정 요청을 보내지 못함. 상태는 바꾸지 않는다."""
+    """AI 서버에 재판정 요청을 보내지 못함. 요청 전 상태로 되돌린다."""
 
     code = "AI_EVALUATION_REQUEST_FAILED"
     message = "AI 서버에 요청하지 못했습니다. 잠시 뒤 다시 시도해 주세요."

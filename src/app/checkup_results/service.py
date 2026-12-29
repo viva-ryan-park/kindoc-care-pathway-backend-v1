@@ -39,6 +39,7 @@ from app.db.config import DEFAULT_CONNECTION
 from app.db.models import CheckupResult, CheckupResultDispatch
 from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.enums.checkup_results import ReservationType, SummaryKind
+from app.evaluation_states.service import EvaluationStateService
 from app.health_ages.service import HealthAgeService
 from app.lib.timezones import KST
 
@@ -59,6 +60,7 @@ class CheckupResultService:
         value_service: CheckupResultValueService,
         ai_summary_service: AiSummaryService,
         health_age_service: HealthAgeService,
+        evaluation_state_service: EvaluationStateService,
     ) -> None:
         self.repository = repository
         self.audit_service = audit_service
@@ -66,6 +68,7 @@ class CheckupResultService:
         self.value_service = value_service
         self.ai_summary_service = ai_summary_service
         self.health_age_service = health_age_service
+        self.evaluation_state_service = evaluation_state_service
 
     async def create_checkup_result(
         self, request: CheckupResultCreateRequest, account: CurrentAccount, client: ClientInfo
@@ -202,6 +205,9 @@ class CheckupResultService:
                 await self.repository.update_walk_in_dispatch(
                     dispatch.id, _dispatch_data(prepared, account)
                 )
+                await self.evaluation_state_service.record_registered(
+                    dispatch.id, account.id, is_re_registered=True
+                )
                 if _HEALTH_AGE_FIELDS & set(changed_fields):
                     await self.health_age_service.clear_health_ages(checkup_result_id)
                 if prepared.hospital_summary != hospital_summary:
@@ -308,6 +314,9 @@ class CheckupResultService:
         )
         # 등록하면 바로 발송가능이다. 수정·덮어쓰기는 발송 이력에 남기지 않는다
         await self.repository.create_send_available_log(dispatch.id, account.id)
+        await self.evaluation_state_service.record_registered(
+            dispatch.id, account.id, is_re_registered=False
+        )
         if prepared.hospital_summary:
             await self._create_hospital_summary(dispatch.id, prepared.hospital_summary, account)
         return checkup_result.id, dispatch
@@ -322,6 +331,9 @@ class CheckupResultService:
         await self.repository.create_checkup_result_details(checkup_result_id, prepared.details)
         await self.repository.overwrite_walk_in_dispatch(
             dispatch.id, _dispatch_data(prepared, account)
+        )
+        await self.evaluation_state_service.record_registered(
+            dispatch.id, account.id, is_re_registered=True
         )
         if is_value_changed:
             await self.health_age_service.clear_health_ages(checkup_result_id)
