@@ -12,9 +12,9 @@
 <a id="domain"></a>
 ### 도메인 (domain)
 
-서비스가 다루는 업무 영역 하나. 주문, 회원, 쿠폰, 검진 결과가 각각 도메인이다.
+서비스가 다루는 업무 영역 하나. 계정, 검진센터, 검사항목, 검진 결과가 각각 도메인이다.
 
-**이 프로젝트에서는** 도메인 하나가 `src/app/` 아래 폴더 하나다 (`orders/`, `coupons/`).
+**이 프로젝트에서는** 도메인 하나가 `src/app/` 아래 폴더 하나다 (`accounts/`, `checkup_centers/`).
 폴더 안의 파일 구성은 모든 도메인이 같다 (`router.py`, `service.py`, `repository.py` …).
 
 <a id="layer"></a>
@@ -27,7 +27,7 @@
 | 레이어 | 비유 | 하는 일 |
 |---|---|---|
 | router | 접수 창구 | HTTP 요청을 받아 service 에 넘기고, 결과를 응답 모양으로 감싼다 |
-| service | 담당 직원 | "취소는 결제 후 7일 이내만" 같은 업무 규칙을 판단한다 |
+| service | 담당 직원 | "검토 확정한 유소견만 발송을 예약한다" 같은 업무 규칙을 판단한다 |
 | repository | 문서 보관실 | DB 에서 꺼내 오고 넣는다. 판단은 하지 않는다 |
 
 나누는 이유: 규칙을 바꿀 때는 service 만, 쿼리를 바꿀 때는 repository 만 보면 된다.
@@ -37,9 +37,9 @@ service 는 DB 없이 repository 를 가짜([mock](#mock))로 바꿔 테스트�
 ### 응집도와 결합도 (cohesion, coupling)
 
 - **응집도** — 함께 바뀌는 코드가 한곳에 모여 있는 정도. 높을수록 좋다.
-  "주문 취소 규칙을 바꾸려면 몇 파일을 열어야 하나?" 가 적을수록 응집도가 높다.
+  "발송 예약 규칙을 바꾸려면 몇 파일을 열어야 하나?" 가 적을수록 응집도가 높다.
 - **결합도** — 한 곳을 고쳤을 때 다른 곳이 영향을 받는 정도. 낮을수록 좋다.
-  "회원 코드를 고쳤더니 주문이 깨졌다" 가 일어나면 결합도가 높은 것이다.
+  "검진센터 코드를 고쳤더니 계정이 깨졌다" 가 일어나면 결합도가 높은 것이다.
 
 둘은 자주 부딪힌다. 이 프로젝트는 부딪히면 **결합도를 낮추는 쪽**을 고른다.
 응집도가 낮으면 "번거로운" 정도로 끝나지만, 결합도가 높으면 "예상 못 한 곳이 깨진다".
@@ -66,18 +66,18 @@ A 가 B 를 import 하고 B 가 다시 A 를 import 하는 상태. Python 은 �
 
 ```python
 # 스스로 만든다 — 테스트할 때 진짜 DB 를 쓰는 repository 를 바꿔 끼울 수 없다
-class ItemService:
+class CheckupCenterService:
     def __init__(self) -> None:
-        self.repository = ItemRepository()
+        self.repository = CheckupCenterRepository()
 
 # 밖에서 받는다 — 테스트에서 가짜 repository 를 넣을 수 있다
-class ItemService:
-    def __init__(self, repository: ItemRepository) -> None:
+class CheckupCenterService:
+    def __init__(self, repository: CheckupCenterRepository) -> None:
         self.repository = repository
 ```
 
 **이 프로젝트에서는** FastAPI 의 `Depends` 로 주입한다. 각 도메인의 `dependencies.py` 에 "무엇을 어떻게 만들지"를 적고,
-router 는 `Annotated[ItemService, Depends(get_item_service)]` 로 받는다.
+router 는 `Annotated[CheckupCenterService, Depends(get_checkup_center_service)]` 로 받는다.
 
 ---
 
@@ -87,7 +87,7 @@ router 는 `Annotated[ItemService, Depends(get_item_service)]` 로 받는다.
 ### ORM, 모델
 
 **ORM** 은 DB 테이블을 Python 클래스로 다루게 해 주는 라이브러리다. SQL 을 직접 쓰지 않고
-`Item.filter(price__gte=1000)` 처럼 쓴다. 테이블 하나에 대응하는 클래스를 **모델**이라 부른다.
+`CheckupCenter.filter(is_operation=True)` 처럼 쓴다. 테이블 하나에 대응하는 클래스를 **모델**이라 부른다.
 
 **이 프로젝트에서는** ORM 으로 Tortoise ORM 을 쓰고, 모델은 `src/app/db/models/<도메인>.py` 에 둔다.
 
@@ -108,8 +108,8 @@ router 는 `Annotated[ItemService, Depends(get_item_service)]` 로 받는다.
 
 ORM 이 쿼리를 다루는 두 방식.
 
-- **Active Record** — 모델 클래스가 직접 쿼리한다: `await Item.filter(...)`. Tortoise, Django ORM 이 이 방식이다.
-- **Data Mapper** — 모델은 구조만 정의하고, 쿼리는 별도 객체가 한다: `session.execute(select(Item))`. SQLAlchemy 가 이 방식이다.
+- **Active Record** — 모델 클래스가 직접 쿼리한다: `await CheckupCenter.filter(...)`. Tortoise, Django ORM 이 이 방식이다.
+- **Data Mapper** — 모델은 구조만 정의하고, 쿼리는 별도 객체가 한다: `session.execute(select(CheckupCenter))`. SQLAlchemy 가 이 방식이다.
 
 **이 프로젝트에서 중요한 이유**: Tortoise 는 모델을 import 하면 **어디서든 쿼리할 수 있다.**
 "쿼리는 repository 에서만" 규칙을 도구로 막을 수 없어서 리뷰로 지킨다.
@@ -126,8 +126,8 @@ DB 구조 변경(테이블 추가, 컬럼 추가 등)을 **파일로 기록하�
 <a id="transaction"></a>
 ### 트랜잭션
 
-여러 DB 작업을 **전부 성공하거나 전부 취소되게** 묶는 것. 예: "주문 생성 + 쿠폰 사용 처리" 중
-쿠폰 처리가 실패하면 주문 생성도 없던 일이 되어야 한다.
+여러 DB 작업을 **전부 성공하거나 전부 취소되게** 묶는 것. 예: "메모 저장 + 감사 기록" 중
+감사 기록이 실패하면 메모 저장도 없던 일이 되어야 한다.
 
 **이 프로젝트에서는** service 에서 `async with in_transaction(DEFAULT_CONNECTION):` 으로 연다. repository 는 열지 않는다.
 연결 이름을 주는 것은 메시지허브 DB 연결이 함께 있기 때문이다.
@@ -135,38 +135,32 @@ DB 구조 변경(테이블 추가, 컬럼 추가 등)을 **파일로 기록하�
 <a id="fk-join"></a>
 ### FK, 조인
 
-- **FK (Foreign Key, 외래 키)** — 다른 테이블의 행을 가리키는 컬럼. `orders.user_id` 는 `users.id` 를 가리킨다.
+- **FK (Foreign Key, 외래 키)** — 다른 테이블의 행을 가리키는 컬럼. `accounts.center_id` 는 `checkup_centers.id` 를 가리킨다.
 - **조인** — FK 로 연결된 두 테이블을 한 번의 쿼리로 함께 읽는 것.
 
 <a id="n-plus-1"></a>
 ### N+1 조회
 
-목록을 1번 조회한 뒤, 각 항목마다 관련 데이터를 1번씩 더 조회하는 문제. 주문 20건을 가져온 뒤
-주문마다 회원을 따로 조회하면 쿼리가 1 + 20 = 21번 나간다. 목록이 길수록 느려진다.
+목록을 1번 조회한 뒤, 각 항목마다 관련 데이터를 1번씩 더 조회하는 문제. 계정 20건을 가져온 뒤
+계정마다 소속 센터를 따로 조회하면 쿼리가 1 + 20 = 21번 나간다. 목록이 길수록 느려진다.
 
 ```python
-# ❌ 주문마다 회원 조회 — 쿼리 21번
-orders = await Order.all().limit(20)
-for order in orders:
-    user = await User.get(id=order.user_id)
+# ❌ 계정마다 센터 조회 — 쿼리 21번
+accounts = await Account.all().limit(20)
+for account in accounts:
+    center = await CheckupCenter.get_or_none(id=account.center_id)
 
 # ✅ 조인으로 한 번에 — 쿼리 1번
-orders = await Order.all().select_related("user").limit(20)
+accounts = await Account.all().select_related("center").limit(20)
 ```
 
 **이 프로젝트에서는** 이 문제 때문에 다른 도메인 테이블의 **읽기·조인은 허용**한다 ([ADR 0008](../decisions/0008-모듈-경계와-의존-방향.md)).
-
-<a id="soft-delete"></a>
-### soft delete
-
-행을 실제로 지우지 않고 `deleted_at` 같은 표시만 남기는 삭제 방식. 조회할 때마다
-"삭제 표시가 없는 것만" 조건을 붙여야 한다. 이 조건을 빠뜨리면 지운 데이터가 화면에 나온다.
 
 <a id="table-owner"></a>
 ### 테이블 소유 도메인
 
 테이블마다 "이 테이블에 쓰기(생성·수정·삭제)를 책임지는 도메인"을 하나로 정한 것.
-`coupons` 테이블은 `coupons` 도메인만 쓴다. 다른 도메인이 쿠폰을 사용 처리해야 하면 `coupons` 의 service 를 부른다.
+`audit_logs` 테이블은 `audit_logs` 도메인만 쓴다. 다른 도메인이 감사 기록을 남겨야 하면 `audit_logs` 의 service 를 부른다.
 
 ---
 
@@ -192,20 +186,21 @@ orders = await Order.all().select_related("user").limit(20)
 | 코드 | 뜻 | 예 |
 |---|---|---|
 | 200 | 성공 | 조회, 수정 |
-| 201 | 생성됨 | 상품 등록 |
+| 201 | 생성됨 | 센터 등록 |
 | 204 | 성공, 돌려줄 본문 없음 | 삭제 |
 | 400 | 요청이 잘못됨 | 필수 값 누락, 형식 오류 |
 | 401 | 로그인 필요 | 토큰 없음 |
-| 403 | 권한 없음 | 남의 주문 조회 |
-| 404 | 없음 | 존재하지 않는 상품 |
-| 409 | 충돌 | 이미 있는 이름으로 등록 |
-| 422 | 규칙상 처리 불가 | 기간이 지난 쿠폰 사용 |
+| 403 | 권한 없음 | 다룰 수 없는 센터의 결과 조회 |
+| 404 | 없음 | 존재하지 않는 센터 |
+| 409 | 충돌 | 이미 있는 병원코드로 등록 |
+| 422 | 규칙상 처리 불가 | 운영하지 않는 센터로 등록 |
 | 500 | 서버 오류 | 처리하지 못한 예외 |
+| 502 | 외부 연동 실패 | AI 서버가 요청을 받지 못함 |
 
 <a id="swagger"></a>
 ### Swagger (OpenAPI)
 
-FastAPI 가 코드에서 자동으로 만들어 주는 API 문서. 서버를 띄우고 `/docs` 로 들어가면 볼 수 있다.
+FastAPI 가 코드에서 자동으로 만들어 주는 API 문서. 서버를 띄우고 `/docs` 로 들어가면 볼 수 있다 (운영에서는 닫는다).
 프론트엔드 개발자는 이 문서를 보고 API 를 쓴다. 그래서 모든 라우트에 `summary`, 모든 필드에 `description` 을 단다.
 
 <a id="pagination"></a>
@@ -230,23 +225,6 @@ FastAPI 가 코드에서 자동으로 만들어 주는 API 문서. 서버를 띄
 - **KST** — 한국 표준시. UTC 보다 9시간 빠르다 (`UTC+09:00`).
 
 **이 프로젝트에서는** DB 에는 UTC 로 저장하고, API 응답에서 KST 로 바꿔 보여 준다.
-해외 검진센터가 생기면 현지 일정은 따로 다룬다 ([발생 시각과 현지 일정](#instant-vs-local)).
-
-<a id="instant-vs-local"></a>
-### 발생 시각과 현지 일정
-
-시각처럼 보이는 값도 뜻이 두 가지다.
-
-- **발생 시각** — "언제 일어났나". 결제한 순간, 가입한 순간. 서울에서 보든 뉴욕에서 보든 **같은 한 순간**이다.
-  그래서 기준(UTC)으로 저장하고, 보여 줄 때만 원하는 시간대로 바꾼다.
-- **현지 일정** — "그 장소의 시계로 몇 시인가". 싱가포르 검진센터 오전 10시 예약은 **싱가포르 시계의 10시**라는 약속이다.
-  한국 시각(11시)으로 바꿔 보여 주면 틀린 정보가 되고, 출장 간 사람의 휴대폰 시간대로 바꿔도 틀린 정보가 된다.
-  그래서 날짜·시각을 장소 기준 그대로 저장하고, 장소의 시간대를 함께 둔다.
-
-구분하는 질문: **"이 값을 다른 나라에서 보면 숫자가 달라져야 하나?"** 그렇다면 발생 시각, 아니라면 현지 일정이다.
-
-**이 프로젝트에서는** 지금 모든 장소가 한국에 있어 둘 다 UTC 로 저장하고 KST 로 보여 준다.
-해외 검진센터가 생기면 현지 일정을 장소의 시간대(`Asia/Singapore` 같은 IANA 이름) 기준으로 다루는 방식을 검토한다.
 
 <a id="aware-naive"></a>
 ### aware / naive datetime
@@ -289,7 +267,7 @@ service 를 테스트할 때 repository 를 mock 으로 바꾸면 DB 없이 규�
 테스트에 필요한 데이터를 만들어 주는 함수. 필수 값은 알아서 채우고, 테스트에서 중요한 값만 바꿔 쓴다.
 
 ```python
-item = await create_item(price=Decimal("0"))   # 이름 등 나머지는 factory 가 채운다
+center = await create_checkup_center(is_operation=False)   # 병원명 등 나머지는 factory 가 채운다
 ```
 
 <a id="testcontainers"></a>
@@ -314,7 +292,7 @@ item = await create_item(price=Decimal("0"))   # 이름 등 나머지는 factory
 하드웨어 없이 소프트웨어만으로 의료기기 기능(진단·치료 보조 등)을 하는 제품. 「디지털의료제품법」은 이를 포함해
 디지털 기술을 쓰는 의료기기를 디지털의료기기로 묶어 관리한다.
 
-**이 프로젝트에서는** 서버가 의료기기 기능을 맡으면 식약처 사이버보안 요구사항이 적용된다. 해당 여부는 인허가 담당과 정한다 ([보안 준수 기준](security-baseline.md)).
+**이 프로젝트에서는** 이 서비스가 디지털의료기기 소프트웨어다. 식약처 사이버보안 요구사항을 어디에 구현했는지는 [보안 준수 기준](security-baseline.md)에 있다.
 
 <a id="sbom"></a>
 ### SBOM (Software Bill of Materials)
@@ -368,24 +346,12 @@ PR 을 올리거나 main 에 머지할 때 자동으로 검사(린트, 타입 �
 "왜 이렇게 만들었는지"를 결정마다 짧게 남기는 문서. 배경 → 고려한 대안 → 결정 → 결과(얻는 것, 잃는 것) 순서로 쓴다.
 `docs/decisions/` 에 번호를 붙여 쌓는다. 규칙이 이상해 보이면 먼저 해당 ADR 을 읽고, 바꾸고 싶으면 새 ADR 을 쓴다.
 
-<a id="codeowners"></a>
-### CODEOWNERS
-
-GitHub 에서 "이 경로가 바뀌면 이 사람이 리뷰해야 한다"를 정하는 파일.
-이 프로젝트에서는 `db/models/` 와 `migrations/` 변경에 정해진 리뷰어가 붙는다.
-
 <a id="team-contract"></a>
 ### 팀 계약 `[팀 계약]`
 
 API 응답 모양처럼 서비스 밖에서 보이는 규칙. 규약 문서에 `[팀 계약]` 으로 표시한다.
 웹이 이 규칙에 맞춰 만들어지므로, 바꾸면 웹도 함께 고친다. 바꿀 때는 ADR 을 쓴다.
 이 서비스는 다른 서비스와 연동하지 않으므로 다른 서비스와 모양을 맞추지 않아도 된다.
-
-<a id="dry-run"></a>
-### dry-run
-
-실제로 바꾸지 않고 "무엇이 바뀔지"만 보여 주는 실행. 데이터를 바꾸는 스크립트는 기본이 dry-run 이고,
-`--apply` 를 줘야 실제로 쓴다.
 
 <a id="blocking"></a>
 ### 블로킹 호출 (async 에서)
@@ -402,8 +368,8 @@ API 응답 모양처럼 서비스 밖에서 보이는 규칙. 규약 문서에 `
 
 | 표기 | 모양 | 이 프로젝트에서 쓰는 곳 |
 |---|---|---|
-| snake_case | `create_item` | 함수, 변수, 모듈, 파이썬 안의 스키마 필드 이름, DB |
-| PascalCase | `ItemService` | 클래스 |
+| snake_case | `create_memo` | 함수, 변수, 모듈, 파이썬 안의 스키마 필드 이름, DB |
+| PascalCase | `CheckupCenterService` | 클래스 |
 | UPPER_SNAKE_CASE | `MAX_PAGE_SIZE` | 상수, enum 값, 에러 코드 |
 | kebab-case | `checkup-results` | URL 경로 |
 | camelCase | `groupName` | 밖으로 나가고 들어오는 JSON 키, 쿼리·경로 파라미터 이름 (팀 계약, 규약 §4) |
