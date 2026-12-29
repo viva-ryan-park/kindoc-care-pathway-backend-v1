@@ -1,4 +1,4 @@
-from collections.abc import Callable, Set
+from collections.abc import Awaitable, Callable, Set
 from datetime import UTC, date, datetime, time, timedelta
 
 from loguru import logger
@@ -48,10 +48,16 @@ from app.follow_up_reports.schemas import (
     SendStateResponse,
 )
 from app.health_ages.service import HealthAgeService
-from app.integrations.msghub.client import MsgHubClient, MsgHubMessage
+from app.integrations.msghub.client import SUCCESS_CODE, MsgHubClient, MsgHubMessage
 from app.integrations.msghub.exceptions import MsgHubRequestError
 from app.lib.masking import mask_birthday, mask_name
-from app.lib.send_times import SEND_RETRY_DAYS, UNCONFIRMED_AFTER, find_send_attempt, log_months
+from app.lib.send_times import (
+    SEND_RETRY_DAYS,
+    UNCONFIRMED_AFTER,
+    find_send_attempt,
+    log_months,
+    oldest_send_date,
+)
 from app.lib.timezones import KST, kst_day_range, to_kst
 
 # 목록 기간을 주지 않았을 때
@@ -317,6 +323,24 @@ class FollowUpSendService:
         # 발송일에 처음 넣는 시각 (KST)
         self.send_time = send_time
 
+    async def run_cycle(self, now: datetime) -> None:
+        """발송 작업 한 바퀴. 한 단계가 실패해도 다음 단계를 이어서 한다.
+
+        넣지 못한 예약을 가려낸 뒤에 다시 시도할 예약을 만들고, 만든 예약을 같은 바퀴에 넣는다.
+        """
+        steps: tuple[Callable[[datetime], Awaitable[None]], ...] = (
+            self.confirm_claimed_schedules,
+            self.read_send_results,
+            self.expire_schedules,
+            self.retry_failed_schedules,
+            self.register_due_schedules,
+        )
+        for step in steps:
+            try:
+                await step(now)
+            except Exception:
+                logger.opt(exception=True).error("follow_up_send_step_failed", step=step.__name__)
+
     async def register_due_schedules(self, now: datetime) -> None:
         """넣는 시각이면 발송일이 된 예약을 하나씩 메시지허브에 넣는다.
 
@@ -386,12 +410,9 @@ class FollowUpSendService:
             return
         # 조회와 저장이 시간대를 바꾸지 않아 UTC 로 맞춘다
         now = now.astimezone(UTC)
-        schedules = {
-            follow_up_alimtalk_client_key(self.environment, schedule.id): schedule
-            for schedule in await self.repository.find_unconfirmed_send_schedules(
-                now - UNCONFIRMED_AFTER
-            )
-        }
+        schedules = self._by_client_key(
+            await self.repository.find_unconfirmed_send_schedules(now - UNCONFIRMED_AFTER)
+        )
         if not schedules:
             return
         try:
@@ -413,6 +434,143 @@ class FollowUpSendService:
                 logger.opt(exception=True).error(
                     "follow_up_send_confirm_failed", client_keys=[client_key]
                 )
+
+    async def read_send_results(self, _now: datetime) -> None:
+        """메시지허브에 넣은 예약의 결과를 읽어 발송성공·발송실패로 끝낸다.
+
+        결과 코드 10000 은 성공, 그 밖은 실패다. 실패는 다시 시도하지 않는다. 결과가 아직
+        없으면 발송예약으로 둔다. 메시지허브를 읽지 못하면 다음 바퀴에 다시 읽는다.
+        """
+        if not self.msghub_client.enabled:
+            return
+        schedules = self._by_client_key(await self.repository.find_registered_send_schedules())
+        if not schedules:
+            return
+        try:
+            results = await self.msghub_client.find_results(
+                list(schedules), log_months(schedule.send_date for schedule in schedules.values())
+            )
+        except MsgHubRequestError:
+            logger.warning("follow_up_send_result_read_failed", client_keys=list(schedules))
+            return
+        for client_key, done_code in results.items():
+            try:
+                await self._finish_schedule(
+                    schedules[client_key],
+                    SendState.SUCCESS if done_code == SUCCESS_CODE else SendState.FAIL,
+                )
+            except Exception:
+                logger.opt(exception=True).error(
+                    "follow_up_send_result_failed", client_keys=[client_key]
+                )
+
+    async def retry_failed_schedules(self, now: datetime) -> None:
+        """넣는 시각이면 발송실패(재시도)마다 새 예약을 만든다. 실패한 줄은 이력으로 남는다.
+
+        같은 시각에 실패한 줄은 다음 시각에 다시 시도한다. 담당자가 그사이 발송일을 다시
+        지정했거나 취소했으면 만들지 않는다.
+        """
+        attempt = find_send_attempt(now, self.send_time)
+        if not self.msghub_client.enabled or attempt is None:
+            return
+        # 조회가 시간대를 바꾸지 않아 UTC 로 맞춘다
+        schedules = await self.repository.find_retryable_send_schedules(
+            oldest_send_date(now, self.send_time), attempt.astimezone(UTC)
+        )
+        await self._settle_unsent(schedules, self._replace_schedule)
+
+    async def expire_schedules(self, now: datetime) -> None:
+        """발송일을 포함해 3일째 마지막 시각까지 넣지 못한 줄을 발송실패로 끝낸다."""
+        if not self.msghub_client.enabled:
+            return
+        schedules = await self.repository.find_expired_send_schedules(
+            oldest_send_date(now, self.send_time)
+        )
+        await self._settle_unsent(schedules, self._expire_schedule)
+
+    async def _settle_unsent(
+        self,
+        schedules: list[FollowUpReportSendSchedule],
+        settle: Callable[[FollowUpReportSendSchedule], Awaitable[None]],
+    ) -> None:
+        """넣지 못한 줄을 하나씩 정리한다. 진행 상태를 잠그고 가장 나중 줄이 그대로일 때만 한다.
+
+        넣지 못한 줄로 보였어도 뒤늦게 들어갔을 수 있어 메시지허브를 먼저 본다. 들어가 있으면
+        넣은 예약으로 되돌려 두 번 보내지 않는다. 읽지 못하면 이번에는 하지 않는다.
+        """
+        by_key = self._by_client_key(schedules)
+        if not by_key:
+            return
+        try:
+            registered = await self.msghub_client.find_registered_client_keys(
+                list(by_key), log_months(schedule.send_date for schedule in schedules)
+            )
+        except MsgHubRequestError:
+            logger.warning("follow_up_send_settle_read_failed", client_keys=list(by_key))
+            return
+        for client_key, schedule in by_key.items():
+            try:
+                async with in_transaction(DEFAULT_CONNECTION):
+                    await self.repository.find_dispatches_for_update(
+                        [schedule.dispatch.checkup_result_id]
+                    )
+                    locked = await self.repository.find_latest_send_schedules_for_update(
+                        [schedule.dispatch_id]
+                    )
+                    latest = locked.get(schedule.dispatch_id)
+                    if latest is None or (latest.id, latest.status) != (
+                        schedule.id,
+                        schedule.status,
+                    ):
+                        continue
+                    if client_key in registered:
+                        await self._restore_schedule(schedule)
+                    else:
+                        await settle(schedule)
+            except Exception:
+                logger.opt(exception=True).error(
+                    "follow_up_send_settle_failed", schedule_id=schedule.id
+                )
+
+    async def _restore_schedule(self, schedule: FollowUpReportSendSchedule) -> None:
+        """메시지허브에 들어가 있던 줄을 넣은 예약으로 되돌린다. 결과는 다음 바퀴에 읽는다."""
+        if not await self.repository.restore_send_schedule(
+            schedule.id, schedule.claimed_at or datetime.now(UTC)
+        ):
+            return
+        if schedule.status != SendState.WAIT:
+            await self.repository.change_send_state_by_system(
+                schedule.dispatch_id, SendState.WAIT, schedule.send_date
+            )
+        logger.info("follow_up_send_restored", schedule_id=schedule.id)
+
+    async def _replace_schedule(self, schedule: FollowUpReportSendSchedule) -> None:
+        """같은 발송일로 새 예약을 만들고 발송예약으로 되돌린다."""
+        replacement = await self.repository.create_retry_send_schedule(
+            schedule.dispatch_id, schedule.send_date
+        )
+        await self.repository.change_send_state_by_system(
+            schedule.dispatch_id, SendState.WAIT, schedule.send_date
+        )
+        logger.info(
+            "follow_up_send_retried",
+            schedule_id=replacement.id,
+            previous_schedule_id=schedule.id,
+        )
+
+    async def _expire_schedule(self, schedule: FollowUpReportSendSchedule) -> None:
+        if not await self.repository.expire_send_schedule(schedule.id):
+            return
+        await self.repository.change_send_state_by_system(schedule.dispatch_id, SendState.FAIL)
+        logger.error("follow_up_send_expired", schedule_id=schedule.id)
+
+    def _by_client_key(
+        self, schedules: list[FollowUpReportSendSchedule]
+    ) -> dict[str, FollowUpReportSendSchedule]:
+        return {
+            follow_up_alimtalk_client_key(self.environment, schedule.id): schedule
+            for schedule in schedules
+        }
 
     async def _finish_schedule(
         self, schedule: FollowUpReportSendSchedule, send_state: SendState

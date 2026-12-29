@@ -325,6 +325,307 @@ async def test_finished_schedule_is_not_changed_again(mocker: MockerFixture) -> 
     assert await _logs() == []
 
 
+async def _registered() -> FollowUpReportSendSchedule:
+    """메시지허브에 넣고 결과를 기다리는 예약."""
+    schedule = await _given(claimed_at=_SEND_AT)
+    await FollowUpReportSendSchedule.filter(id=schedule.id).update(msghub_registered_at=_SEND_AT)
+    return schedule
+
+
+async def _failed(failed_at: datetime = _SEND_AT) -> FollowUpReportSendSchedule:
+    """메시지허브에 넣지 못한 발송실패(재시도)."""
+    schedule = await _given(status=SendState.FAIL_RETRY, claimed_at=failed_at)
+    await FollowUpReportSendSchedule.filter(id=schedule.id).update(updated_at=failed_at)
+    return schedule
+
+
+async def _msghub_row(
+    schedule: FollowUpReportSendSchedule, status: str, done_code: str | None = None
+) -> None:
+    await UmsMsg.create(
+        client_key=_key(schedule),
+        traffic_type="normal",
+        req_date=_SEND_AT,
+        msg_status=status,
+        template_code=_TEMPLATE_CODE,
+        done_code=done_code,
+    )
+
+
+async def _rows(schedule: FollowUpReportSendSchedule) -> list[FollowUpReportSendSchedule]:
+    return await FollowUpReportSendSchedule.filter(dispatch_id=schedule.dispatch_id).order_by("id")
+
+
+async def _state(schedule: FollowUpReportSendSchedule) -> tuple[SendState | None, date | None]:
+    dispatch = await CheckupResultDispatch.get(id=schedule.dispatch_id)
+    # 발송 작업은 어느 단계에서도 등록(수정)일시를 바꾸지 않는다
+    assert dispatch.last_edited_at == _EDITED_AT
+    return dispatch.send_state, dispatch.send_date
+
+
+async def test_read_results_finishes_as_system() -> None:
+    success, fail, waiting = await _registered(), await _registered(), await _registered()
+    await _msghub_row(success, "complete", "10000")
+    await _msghub_row(fail, "complete", "32120")
+    await _msghub_row(waiting, "request")
+
+    await _service().read_send_results(_SEND_AT)
+
+    expected = [SendState.SUCCESS, SendState.FAIL, SendState.WAIT]
+    rows = (success, fail, waiting)
+    assert [(await _saved(row)).status for row in rows] == expected
+    assert [await _state(row) for row in rows] == [(state, _SEND_DATE) for state in expected]
+    assert await _logs() == [("SEND", "SUCCESS", None), ("SEND", "FAIL", None)]
+
+
+async def test_read_results_error_waits_next_cycle(mocker: MockerFixture) -> None:
+    schedule = await _registered()
+    mocker.patch.object(MsgHubClient, "find_results", side_effect=MsgHubRequestError("read"))
+
+    await _service().read_send_results(_SEND_AT)
+
+    assert (await _saved(schedule)).status == SendState.WAIT
+
+
+async def test_read_results_one_error_does_not_stop_others(mocker: MockerFixture) -> None:
+    first, second = await _registered(), await _registered()
+    for schedule in (first, second):
+        await _msghub_row(schedule, "complete", "10000")
+    finish = FollowUpReportRepository.finish_send_schedule
+
+    async def _fail_first(
+        repository: FollowUpReportRepository, schedule_id: int, status: SendState
+    ) -> bool:
+        if schedule_id == first.id:
+            raise RuntimeError("DB 오류")
+        return await finish(repository, schedule_id, status)
+
+    mocker.patch.object(FollowUpReportRepository, "finish_send_schedule", _fail_first)
+
+    await _service().read_send_results(_SEND_AT)
+
+    assert (await _saved(first)).status == SendState.WAIT
+    assert (await _saved(second)).status == SendState.SUCCESS
+
+
+async def test_retry_creates_system_schedule_and_sends_in_same_cycle() -> None:
+    schedule = await _failed()
+
+    await _service().run_cycle(_SEND_AT + timedelta(hours=1))
+
+    failed, replacement = await _rows(schedule)
+    assert failed.status == SendState.FAIL_RETRY
+    assert (replacement.status, replacement.send_date, replacement.account_id) == (
+        SendState.WAIT,
+        _SEND_DATE,
+        None,
+    )
+    assert replacement.msghub_registered_at is not None
+    assert await _keys() == [_key(replacement)]
+    assert await _state(schedule) == (SendState.WAIT, _SEND_DATE)
+    log = await CheckupResultDispatchStateLog.get()
+    assert (log.state, log.send_date, log.account_id) == ("WAIT", _SEND_DATE, None)
+
+
+@pytest.mark.parametrize(
+    ("failed_at", "now"),
+    [
+        # 같은 시각에 실패한 줄은 다음 시각까지 기다린다
+        (_SEND_AT + timedelta(minutes=1), _SEND_AT + timedelta(minutes=5)),
+        # 넣는 시각이 아니다
+        (_SEND_AT, _SEND_AT + timedelta(minutes=30)),
+    ],
+)
+async def test_retry_waits_next_attempt(failed_at: datetime, now: datetime) -> None:
+    schedule = await _failed(failed_at)
+
+    await _service().retry_failed_schedules(now)
+
+    assert len(await _rows(schedule)) == 1
+
+
+@pytest.mark.parametrize("state", [SendState.WAIT, SendState.CANCEL])
+async def test_retry_and_expire_skip_result_staff_changed(state: SendState) -> None:
+    schedule = await _failed()
+    # 담당자가 다시 예약했거나, 다시 예약한 것을 취소했다
+    dispatch = await CheckupResultDispatch.get(id=schedule.dispatch_id)
+    await create_follow_up_report_send_schedule(
+        dispatch=dispatch, send_date=date(2027, 1, 30), status=state
+    )
+    await CheckupResultDispatch.filter(id=dispatch.id).update(send_state=state)
+
+    await _service().retry_failed_schedules(_SEND_AT + timedelta(hours=1))
+    await _service().expire_schedules(_SEND_AT + timedelta(days=5))
+
+    assert [row.status for row in await _rows(schedule)] == [SendState.FAIL_RETRY, state]
+    assert await _logs() == []
+
+
+async def test_retry_uses_only_latest_failed_row() -> None:
+    first = await _failed()
+    dispatch = await CheckupResultDispatch.get(id=first.dispatch_id)
+    second = await create_follow_up_report_send_schedule(
+        dispatch=dispatch, send_date=_SEND_DATE, status=SendState.FAIL_RETRY, claimed_at=_SEND_AT
+    )
+    await FollowUpReportSendSchedule.filter(id=second.id).update(updated_at=_SEND_AT)
+
+    await _service().retry_failed_schedules(_SEND_AT + timedelta(hours=1))
+
+    # 실패가 두 번이어도 새 예약은 하나다
+    assert len(await _rows(first)) == 3
+
+
+async def test_retry_on_two_servers_creates_once() -> None:
+    schedule = await _failed()
+    now = _SEND_AT + timedelta(hours=1)
+
+    await asyncio.gather(
+        _service().retry_failed_schedules(now), _service().retry_failed_schedules(now)
+    )
+
+    assert len(await _rows(schedule)) == 2
+
+
+async def test_retry_restores_row_found_in_msghub() -> None:
+    schedule = await _failed()
+    # 없다고 본 뒤에 들어갔다. 다시 넣으면 두 번 나간다
+    await _msghub_row(schedule, "request")
+
+    await _service().run_cycle(_SEND_AT + timedelta(hours=1))
+
+    (saved,) = await _rows(schedule)
+    assert (saved.status, saved.msghub_registered_at) == (SendState.WAIT, _SEND_AT)
+    assert await _keys() == [_key(schedule)]
+    assert await _state(schedule) == (SendState.WAIT, _SEND_DATE)
+    assert await _logs() == [("SEND", "WAIT", None)]
+
+
+async def test_retry_and_expire_read_error_do_nothing(mocker: MockerFixture) -> None:
+    schedule = await _failed()
+    mocker.patch.object(
+        MsgHubClient, "find_registered_client_keys", side_effect=MsgHubRequestError("read")
+    )
+
+    await _service().retry_failed_schedules(_SEND_AT + timedelta(hours=1))
+    await _service().expire_schedules(_SEND_AT + timedelta(days=5))
+
+    assert [row.status for row in await _rows(schedule)] == [SendState.FAIL_RETRY]
+
+
+async def test_retry_one_error_does_not_stop_others(mocker: MockerFixture) -> None:
+    first, second = await _failed(), await _failed()
+    change = FollowUpReportRepository.change_send_state_by_system
+
+    async def _fail_first(
+        repository: FollowUpReportRepository,
+        dispatch_id: int,
+        send_state: SendState,
+        send_date: date | None = None,
+    ) -> None:
+        if dispatch_id == first.dispatch_id:
+            raise RuntimeError("DB 오류")
+        await change(repository, dispatch_id, send_state, send_date)
+
+    mocker.patch.object(FollowUpReportRepository, "change_send_state_by_system", _fail_first)
+
+    await _service().retry_failed_schedules(_SEND_AT + timedelta(hours=1))
+
+    # 새 예약과 진행 상태는 함께 바뀌거나 함께 그대로다
+    assert (len(await _rows(first)), len(await _rows(second))) == (1, 2)
+
+
+async def test_expire_fails_unsent_after_last_attempt() -> None:
+    failed = await _failed()
+    # 서버가 꺼져 있어 한 번도 집지 못한 예약
+    missed = await _given()
+    waiting = await _registered()
+    last_attempt = _SEND_AT + timedelta(days=2, hours=2)
+
+    await _service().expire_schedules(last_attempt)
+    assert (await _saved(failed)).status == SendState.FAIL_RETRY
+
+    await _service().expire_schedules(last_attempt + timedelta(minutes=10))
+    # 넣은 예약은 결과를 기다린다
+    expected = [SendState.FAIL, SendState.FAIL, SendState.WAIT]
+    rows = (failed, missed, waiting)
+    assert [(await _saved(row)).status for row in rows] == expected
+    assert [await _state(row) for row in rows] == [(state, _SEND_DATE) for state in expected]
+    assert await _logs() == [("SEND", "FAIL", None)] * 2
+
+
+async def test_expire_restores_unclaimed_row_found_in_msghub() -> None:
+    schedule = await _given()
+    await _msghub_row(schedule, "request")
+
+    await _service().expire_schedules(_SEND_AT + timedelta(days=5))
+
+    saved = await _saved(schedule)
+    assert saved.status == SendState.WAIT
+    assert saved.msghub_registered_at is not None
+    # 발송예약 그대로라 이력을 남기지 않는다
+    assert await _logs() == []
+
+
+async def test_expire_leaves_row_claimed_while_reading(mocker: MockerFixture) -> None:
+    schedule = await _given()
+    find = MsgHubClient.find_registered_client_keys
+
+    async def _claim_while_reading(
+        client: MsgHubClient, client_keys: list[str], months: list[date]
+    ) -> set[str]:
+        await FollowUpReportSendSchedule.filter(id=schedule.id).update(claimed_at=_SEND_AT)
+        return await find(client, client_keys, months)
+
+    mocker.patch.object(MsgHubClient, "find_registered_client_keys", _claim_while_reading)
+
+    await _service().expire_schedules(_SEND_AT + timedelta(days=5))
+
+    assert (await _saved(schedule)).status == SendState.WAIT
+    assert await _logs() == []
+
+
+async def test_run_cycle_without_template_tries_nine_times_then_fails() -> None:
+    schedule = await _given()
+    await Notification.all().delete()
+
+    for day in range(3):
+        for hour in range(3):
+            attempt = _SEND_AT + timedelta(days=day, hours=hour)
+            await _service().run_cycle(attempt)
+            # 실패 시각은 실제 시계로 남아, 시험에서는 넣은 시각으로 맞춘다
+            await FollowUpReportSendSchedule.filter(status=SendState.FAIL_RETRY).update(
+                updated_at=attempt
+            )
+            await _service().run_cycle(attempt + timedelta(minutes=10))
+
+    statuses = [row.status for row in await _rows(schedule)]
+    assert statuses == [SendState.FAIL_RETRY] * 8 + [SendState.FAIL]
+    assert await _state(schedule) == (SendState.FAIL, _SEND_DATE)
+    assert await _keys() == []
+
+
+async def test_run_cycle_step_error_does_not_stop_next_steps(mocker: MockerFixture) -> None:
+    schedule = await _given()
+    mocker.patch.object(
+        FollowUpReportRepository,
+        "find_unconfirmed_send_schedules",
+        side_effect=RuntimeError("DB 오류"),
+    )
+
+    await _service().run_cycle(_SEND_AT)
+
+    assert await _keys() == [_key(schedule)]
+
+
+async def test_run_cycle_disabled_does_nothing() -> None:
+    failed, registered = await _failed(), await _registered()
+
+    await _service(enabled=False).run_cycle(_SEND_AT + timedelta(days=5))
+
+    assert (await _saved(failed)).status == SendState.FAIL_RETRY
+    assert (await _saved(registered)).status == SendState.WAIT
+
+
 def test_client_key_with_largest_number_fits_msghub_column() -> None:
     # 가장 긴 환경 이름과 id 칸(BIGINT)의 가장 큰 값. UMS_MSG.CLIENT_KEY 는 40자까지다
     assert len(follow_up_alimtalk_client_key("local", 2**63 - 1)) <= 40

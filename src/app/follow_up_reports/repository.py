@@ -1,4 +1,5 @@
 from datetime import UTC, date, datetime
+from typing import Any
 
 from fastapi_pagination import Page
 from tortoise.expressions import Case, Q, When
@@ -258,6 +259,76 @@ class FollowUpReportRepository:
             .order_by("id")
         )
 
+    async def find_registered_send_schedules(self) -> list[FollowUpReportSendSchedule]:
+        """메시지허브에 넣고 결과를 기다리는 예약 줄."""
+        return (
+            await FollowUpReportSendSchedule.filter(
+                status=SendState.WAIT, msghub_registered_at__isnull=False
+            )
+            .select_related("dispatch")
+            .order_by("id")
+        )
+
+    async def find_retryable_send_schedules(
+        self, oldest: date, failed_before: datetime
+    ) -> list[FollowUpReportSendSchedule]:
+        """발송일이 oldest 부터이고 이 시각 전에 넣지 못한 줄.
+
+        지금도 발송실패(재시도)인 결과만 본다. 그 안에 이미 다시 시도한 줄이 섞일 수 있다.
+        """
+        return (
+            await FollowUpReportSendSchedule.filter(
+                status=SendState.FAIL_RETRY,
+                dispatch__send_state=SendState.FAIL_RETRY,
+                send_date__gte=oldest,
+                updated_at__lt=failed_before,
+            )
+            .select_related("dispatch")
+            .order_by("id")
+        )
+
+    async def find_expired_send_schedules(self, oldest: date) -> list[FollowUpReportSendSchedule]:
+        """발송일이 oldest 보다 앞인데 넣지 못한 줄.
+
+        지금도 같은 상태인 결과만 본다. 그 안에 이미 다시 시도한 줄이 섞일 수 있다.
+        """
+        return (
+            await FollowUpReportSendSchedule.filter(
+                Q(
+                    status=SendState.WAIT,
+                    claimed_at__isnull=True,
+                    dispatch__send_state=SendState.WAIT,
+                )
+                | Q(status=SendState.FAIL_RETRY, dispatch__send_state=SendState.FAIL_RETRY),
+                send_date__lt=oldest,
+            )
+            .select_related("dispatch")
+            .order_by("id")
+        )
+
+    async def create_retry_send_schedule(
+        self, dispatch_id: int, send_date: date
+    ) -> FollowUpReportSendSchedule:
+        """다시 시도할 새 예약 줄. 예약한 사람이 없는 시스템 예약이다."""
+        return await FollowUpReportSendSchedule.create(dispatch_id=dispatch_id, send_date=send_date)
+
+    async def expire_send_schedule(self, schedule_id: int) -> bool:
+        """기한 안에 넣지 못한 줄을 발송실패로 끝낸다. 그사이 집었거나 끝난 줄이면 False."""
+        updated = await _unsent_schedules(id=schedule_id).update(
+            status=SendState.FAIL, updated_at=datetime.now(UTC)
+        )
+        return updated > 0
+
+    async def restore_send_schedule(self, schedule_id: int, registered_at: datetime) -> bool:
+        """넣지 못한 줄이 메시지허브에 들어가 있으면 넣은 예약으로 되돌린다. 결과는 따로 읽는다."""
+        updated = await _unsent_schedules(id=schedule_id).update(
+            status=SendState.WAIT,
+            claimed_at=registered_at,
+            msghub_registered_at=registered_at,
+            updated_at=datetime.now(UTC),
+        )
+        return updated > 0
+
     async def finish_send_schedule(self, schedule_id: int, status: SendState) -> bool:
         """예약 중인 줄을 끝낸다. 이미 끝난 줄은 건드리지 않는다 (False)."""
         updated = await FollowUpReportSendSchedule.filter(
@@ -265,9 +336,12 @@ class FollowUpReportRepository:
         ).update(status=status, updated_at=datetime.now(UTC))
         return updated > 0
 
-    async def change_send_state_by_system(self, dispatch_id: int, send_state: SendState) -> None:
+    async def change_send_state_by_system(
+        self, dispatch_id: int, send_state: SendState, send_date: date | None = None
+    ) -> None:
         """발송 작업이 발송 상태를 바꾸고 상태 이력을 남긴다. 취소면 발송일을 비운다.
 
+        다시 예약하는 경우에만 이력에 남길 발송일을 넘긴다.
         사람이 한 일이 아니라 작성자와 등록(수정)일시는 그대로 둔다.
         """
         dispatches = CheckupResultDispatch.filter(id=dispatch_id)
@@ -276,8 +350,19 @@ class FollowUpReportRepository:
         else:
             await dispatches.update(send_state=send_state)
         await CheckupResultDispatchStateLog.create(
-            dispatch_id=dispatch_id, state_type=DispatchStateType.SEND, state=send_state
+            dispatch_id=dispatch_id,
+            state_type=DispatchStateType.SEND,
+            state=send_state,
+            send_date=send_date,
         )
+
+
+def _unsent_schedules(**conditions: Any) -> QuerySet[FollowUpReportSendSchedule]:
+    """메시지허브에 넣지 않은 줄. 아직 집지 않은 예약과 다시 시도할 실패다."""
+    return FollowUpReportSendSchedule.filter(
+        Q(status=SendState.WAIT, claimed_at__isnull=True) | Q(status=SendState.FAIL_RETRY),
+        **conditions,
+    )
 
 
 def _filtered_dispatches(list_filter: FollowUpReportListFilter) -> QuerySet[CheckupResultDispatch]:
