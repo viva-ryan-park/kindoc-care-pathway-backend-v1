@@ -1,8 +1,9 @@
 from datetime import date
+from typing import Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
-from app.core.schemas import KstDatetime, Schema
+from app.core.schemas import KstDatetime, RequestSchema, Schema
 from app.enums.checkup_results import (
     CheckupType,
     EvaluationCancelReason,
@@ -193,3 +194,48 @@ class EvaluationDetailResponse(Schema):
     items: list[EvaluationDetailItem] = Field(
         description="판정 대상 검사들. 분류중이거나 AI 처리에 실패했으면 빈 목록"
     )
+
+
+class EvaluationReviewItem(RequestSchema):
+    """확정하거나 판정을 바꿀 검사 하나."""
+
+    evaluation_id: int = Field(description="판정 번호. 상세의 items[].id")
+    current_level: EvaluationLevel | None = Field(
+        description="화면이 본 판정 등급. 상세의 items[].level 을 그대로 보낸다. "
+        "지금 등급과 다르면 409"
+    )
+    level: EvaluationLevel | None = Field(
+        description="확정할 판정 등급. 검토만 하면 currentLevel 과 같은 값. "
+        "null 은 확인불가로 닫는 것이고 분류 보류인 검사에만 쓴다"
+    )
+    current_active_schedule_id: int | None = Field(
+        default=None,
+        description="화면이 본 예약 번호. 상세의 items[].activeScheduleId. "
+        "판정을 바꿀 때 지금 예약과 다르면 409. 빼면 대조하지 않는다",
+    )
+    current_default_text_id: int | None = Field(
+        default=None,
+        description="화면이 본 시스템 기본 문구. 상세의 items[].guide.defaultTextId. "
+        "문구 내용이 바뀌었으면 409. 빼면 대조하지 않는다. 판정을 바꿀 때는 뺀다",
+    )
+    current_center_default_text_id: int | None = Field(
+        default=None,
+        description="화면이 본 병원 기본 문구. 상세의 items[].guide.centerDefaultTextId. "
+        "대조하는 방법은 currentDefaultTextId 와 같다",
+    )
+
+
+class EvaluationReviewRequest(RequestSchema):
+    items: list[EvaluationReviewItem] = Field(
+        min_length=1, description="확정할 검사들. 같은 검사를 두 번 넣을 수 없다"
+    )
+
+    @model_validator(mode="after")
+    def _check_duplicates(self) -> Self:
+        if len({item.evaluation_id for item in self.items}) != len(self.items):
+            raise ValueError("같은 판정을 두 번 보낼 수 없습니다.")
+        return self
+
+
+class EvaluationReviewResponse(Schema):
+    items: list[EvaluationDetailItem] = Field(description="바뀐 검사들. 상세의 items 와 같은 모양")

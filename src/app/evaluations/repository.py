@@ -45,23 +45,30 @@ class EvaluationRepository:
             .get_or_none(checkup_result_id=checkup_result_id)
         )
 
+    async def find_managed_evaluations(
+        self, dispatch_id: int, evaluation_ids: list[int]
+    ) -> dict[int, CheckupResultEvaluation]:
+        """번호 → 이 진행 상태의 판정 대상 검사. 판정하지 못한 검사도 넣는다. 소분류를 함께 읽는다.
+
+        다른 결과의 번호, 재분류로 바뀐 옛 번호, 판정 대상이 아닌 검사는 빠진다.
+        """
+        evaluations = await CheckupResultEvaluation.filter(
+            id__in=evaluation_ids, dispatch_id=dispatch_id, small_checkup__is_evaluation_use=True
+        ).select_related("small_checkup")
+        return {evaluation.id: evaluation for evaluation in evaluations}
+
+    async def find_judged_small_checkup_ids(self, dispatch_id: int) -> set[int]:
+        """판정 등급이 있는 판정 대상 검사들의 소분류 번호."""
+        rows = await CheckupResultEvaluation.filter(
+            dispatch_id=dispatch_id, level__isnull=False, small_checkup__is_evaluation_use=True
+        ).only("id", "small_checkup_id")
+        return {row.small_checkup_id for row in rows}
+
     async def update_evaluation_level(self, evaluation_id: int, level: EvaluationLevel) -> None:
         """판정 등급만 고친다. 결과 값·참고치는 고치지 않는다."""
         await CheckupResultEvaluation.filter(id=evaluation_id).update(
             level=level, updated_at=datetime.now(UTC)
         )
-
-    async def confirm_evaluation(self, dispatch_id: int, account_id: int) -> None:
-        """검토 확정. 확정한 계정이 작성자가 되고 유소견 수정 시각을 채운다.
-
-        트랜잭션 안에서 부른다. 이력은 change_evaluation_state 처럼 함께 남긴다.
-        """
-        await CheckupResultDispatch.filter(id=dispatch_id).update(
-            evaluation_state=EvaluationState.AI_CONFIRM,
-            account_id=account_id,
-            evaluation_edited_at=datetime.now(UTC),
-        )
-        await self._create_state_log(dispatch_id, EvaluationState.AI_CONFIRM, account_id)
 
     async def change_evaluation_state(
         self, dispatch_id: int, state: EvaluationState, account_id: int | None
@@ -78,33 +85,6 @@ class EvaluationRepository:
             account_id=account_id,
             state_type=DispatchStateType.EVALUATION,
             state=state,
-        )
-
-    async def find_latest_evaluation_state_log(
-        self, dispatch_id: int
-    ) -> CheckupResultDispatchStateLog | None:
-        """유소견 상태 이력의 가장 나중 줄."""
-        return (
-            await CheckupResultDispatchStateLog.filter(
-                dispatch_id=dispatch_id, state_type=DispatchStateType.EVALUATION
-            )
-            .order_by("-id")
-            .first()
-        )
-
-    async def find_judged_evaluations(
-        self, dispatch_ids: list[int]
-    ) -> list[CheckupResultEvaluation]:
-        """진행 상태들의 판정 결과 가운데 AI 가 판정한 것. 소분류와 그 분류를 함께 읽는다.
-
-        판정하지 못한 항목(등급 없음)은 AI 응답에 없었던 것처럼 뺀다.
-        """
-        if not dispatch_ids:
-            return []
-        return (
-            await CheckupResultEvaluation.filter(dispatch_id__in=dispatch_ids, level__isnull=False)
-            .select_related("small_checkup__middle_checkup", "small_checkup__large_checkup")
-            .order_by("id")
         )
 
     async def find_judged_evaluation(

@@ -30,6 +30,8 @@ from app.enums.checkup_results import (
 from app.evaluation_classifications.repository import EvaluationClassificationRepository
 from app.evaluation_classifications.schemas import EvaluationRowData
 from app.evaluation_classifications.service import EvaluationClassificationService
+from app.evaluation_followups.repository import EvaluationFollowupRepository
+from app.evaluation_followups.service import EvaluationFollowupService
 from app.evaluation_states.repository import EvaluationStateRepository
 from app.evaluation_states.service import EvaluationStateService
 from app.evaluations.repository import EvaluationRepository
@@ -55,6 +57,7 @@ def service() -> EvaluationClassificationService:
         EvaluationClassificationRepository(),
         state_service,
         EvaluationReservationService(EvaluationRepository(), state_service),
+        EvaluationFollowupService(EvaluationFollowupRepository()),
     )
 
 

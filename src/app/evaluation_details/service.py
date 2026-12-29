@@ -19,9 +19,6 @@ from app.db.models import (
     CheckupResultEvaluationGuide,
     CheckupResultEvaluationSendSchedule,
     CheckupResultEvaluationState,
-    EvaluationCenterDefaultText,
-    EvaluationCycle,
-    EvaluationDefaultText,
     SmallCheckup,
     SmallCheckupCriteria,
 )
@@ -50,9 +47,14 @@ from app.evaluation_details.schemas import (
     EvaluationItemCategory,
     EvaluationLatestStateChange,
     EvaluationPatient,
+    EvaluationReviewItem,
+    EvaluationReviewRequest,
+    EvaluationReviewResponse,
     EvaluationSendDatePresets,
 )
 from app.evaluation_followups.service import (
+    EvaluationFollowupService,
+    EvaluationStandards,
     find_schedule_block_reason,
     get_cycle_preset,
     get_earliest_send_date,
@@ -63,7 +65,12 @@ from app.evaluation_followups.service import (
     select_guide,
 )
 from app.evaluation_states.service import EvaluationStateService, ItemStatus, derive_patient_status
-from app.evaluations.service import CONFIRMABLE_EVALUATION_STATES, find_visible_account
+from app.evaluations.schemas import EvaluationReviewData
+from app.evaluations.service import (
+    CONFIRMABLE_EVALUATION_STATES,
+    EvaluationReviewService,
+    find_visible_account,
+)
 from app.lib.normal_ranges import get_normal_range
 from app.lib.timezones import KST, to_kst
 
@@ -81,9 +88,7 @@ class _Context:
     earliest_send_date: date
     # 관리자는 None
     accessible_center_ids: list[int] | None
-    default_texts: list[EvaluationDefaultText]
-    center_default_texts: list[EvaluationCenterDefaultText]
-    cycles: dict[tuple[int, EvaluationLevel], EvaluationCycle]
+    standards: EvaluationStandards
 
 
 @dataclass(frozen=True)
@@ -107,6 +112,8 @@ class EvaluationDetailService:
         center_service: CheckupCenterService,
         access_log_service: AccessLogService,
         evaluation_state_service: EvaluationStateService,
+        followup_service: EvaluationFollowupService,
+        review_service: EvaluationReviewService,
         *,
         allows_same_day_send: bool = False,
     ) -> None:
@@ -114,6 +121,8 @@ class EvaluationDetailService:
         self.center_service = center_service
         self.access_log_service = access_log_service
         self.evaluation_state_service = evaluation_state_service
+        self.followup_service = followup_service
+        self.review_service = review_service
         # 운영은 내일부터 발송일을 고른다. 다른 환경은 오늘도 고른다
         self.allows_same_day_send = allows_same_day_send
 
@@ -141,6 +150,44 @@ class EvaluationDetailService:
             )
         )
         return response
+
+    async def review_evaluations(
+        self, checkup_result_id: int, request: EvaluationReviewRequest, account: CurrentAccount
+    ) -> EvaluationReviewResponse:
+        """검사들을 확정하거나 판정을 바꾸고, 바뀐 검사를 상세와 같은 모양으로 준다.
+
+        하나라도 확정할 수 없으면 아무것도 저장하지 않는다. 거절하는 경우는
+        EvaluationReviewService.review_evaluations 와 같다.
+        """
+        accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
+        async with in_transaction(DEFAULT_CONNECTION):
+            await self.review_service.review_evaluations(
+                checkup_result_id,
+                [_to_review_data(item) for item in request.items],
+                account_id=account.id,
+                accessible_center_ids=accessible_center_ids,
+            )
+            # 잠금을 풀고 읽으면 뒤이은 요청의 판정이 이 응답에 섞인다
+            dispatch = await self._find_dispatch(checkup_result_id, accessible_center_ids)
+            reviewed_ids = {item.evaluation_id for item in request.items}
+            items = await self._build_items(
+                dispatch,
+                [
+                    evaluation
+                    for evaluation in await self.repository.find_managed_evaluations(dispatch.id)
+                    if evaluation.id in reviewed_ids
+                ],
+                accessible_center_ids,
+                to_kst(dispatch.checkup_result.checkup_date).date(),
+                datetime.now(KST).date(),
+            )
+        logger.info(
+            "evaluation_reviewed",
+            checkup_result_id=checkup_result_id,
+            evaluation_ids=sorted(reviewed_ids),
+            account_id=account.id,
+        )
+        return EvaluationReviewResponse(items=items)
 
     async def _find_dispatch(
         self, checkup_result_id: int, accessible_center_ids: list[int] | None
@@ -225,11 +272,7 @@ class EvaluationDetailService:
                 today, allows_same_day=self.allows_same_day_send
             ),
             accessible_center_ids=accessible_center_ids,
-            default_texts=await self.repository.find_default_texts(ids),
-            center_default_texts=await self.repository.find_center_default_texts(
-                checkup_result.center_id, ids
-            ),
-            cycles=await self.repository.find_cycles(ids),
+            standards=await self.followup_service.find_standards(checkup_result.center_id, ids),
         )
         states = await self.repository.find_states(dispatch.id)
         guides = await self.repository.find_guides(dispatch.id)
@@ -266,6 +309,18 @@ class EvaluationDetailService:
         if missing:
             logger.error("evaluation_standard_missing", small_checkup_codes=missing)
         return items
+
+
+def _to_review_data(item: EvaluationReviewItem) -> EvaluationReviewData:
+    return EvaluationReviewData(
+        evaluation_id=item.evaluation_id,
+        current_level=item.current_level,
+        level=item.level,
+        current_active_schedule_id=item.current_active_schedule_id,
+        current_default_text_id=item.current_default_text_id,
+        current_center_default_text_id=item.current_center_default_text_id,
+        provided_fields=frozenset(item.model_fields_set),
+    )
 
 
 def _to_patient(
@@ -403,12 +458,14 @@ def _to_guide(
 ) -> EvaluationGuide | None:
     """확정한 안내(saved)가 없으면 지금 확정할 때 쓰일 문구. 시스템 기본 문구가 없으면 None."""
     key = evaluation.small_checkup_id
-    default = select_guide(key, level, context.default_texts, [])
-    preview = select_guide(key, level, context.default_texts, context.center_default_texts)
+    default = select_guide(key, level, context.standards.default_texts, [])
+    preview = select_guide(
+        key, level, context.standards.default_texts, context.standards.center_default_texts
+    )
     if default is None or preview is None:
         return None
     # 해제한 줄의 번호도 줘야 해서 고른 문구와 따로 찾는다
-    center = latest_center_default_text(key, level, context.center_default_texts)
+    center = latest_center_default_text(key, level, context.standards.center_default_texts)
     return EvaluationGuide(
         required_text=preview.text if saved is None else saved.required_text,
         required_text_source=preview.source if saved is None else saved.required_text_source,
@@ -429,7 +486,7 @@ def _to_followup(
     saved: CheckupResultEvaluationFollowup | None,
 ) -> EvaluationFollowup | None:
     """확정한 추적 설정(saved)이 없으면 기준 주기로 계산한다. 기준 주기가 없으면 None."""
-    default = context.cycles.get((evaluation.small_checkup_id, level))
+    default = context.standards.cycles.get((evaluation.small_checkup_id, level))
     if default is None:
         return None
     cycle_months = default.cycle_months if saved is None else saved.cycle_months

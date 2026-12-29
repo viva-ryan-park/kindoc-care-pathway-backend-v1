@@ -5,11 +5,14 @@ from fastapi import Depends
 from app.checkup_centers.dependencies import get_checkup_center_service
 from app.checkup_centers.service import CheckupCenterService
 from app.core.config import Settings, get_settings
+from app.evaluation_followups.dependencies import get_evaluation_followup_service
+from app.evaluation_followups.service import EvaluationFollowupService
 from app.evaluation_states.dependencies import get_evaluation_state_service
 from app.evaluation_states.service import EvaluationStateService
 from app.evaluations.repository import EvaluationRepository
 from app.evaluations.service import (
     EvaluationReservationService,
+    EvaluationReviewService,
     EvaluationSendService,
     EvaluationService,
 )
@@ -39,6 +42,18 @@ def get_evaluation_reservation_service(
     ],
 ) -> EvaluationReservationService:
     return EvaluationReservationService(repository, evaluation_state_service)
+
+
+def get_evaluation_review_service(
+    repository: Annotated[EvaluationRepository, Depends(get_evaluation_repository)],
+    evaluation_state_service: Annotated[
+        EvaluationStateService, Depends(get_evaluation_state_service)
+    ],
+    followup_service: Annotated[
+        EvaluationFollowupService, Depends(get_evaluation_followup_service)
+    ],
+) -> EvaluationReviewService:
+    return EvaluationReviewService(repository, evaluation_state_service, followup_service)
 
 
 def build_evaluation_send_service(settings: Settings) -> EvaluationSendService:

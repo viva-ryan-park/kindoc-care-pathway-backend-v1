@@ -336,7 +336,7 @@ class SmallCheckupListItem(Schema):
   |---|---|
   | 동사 경로 | 인증 동작(`/auth/login`·`refresh`·`restore`·`logout`, `/auth/totp/setup`·`confirm`), 예약 취소(`…/send-schedule/cancel`, `…/send-reservation/cancel`) |
   | 단수 이름 | 하나에 하나만 딸린 것: 검진 결과의 `evaluation`, 판정의 `send-schedule`, 추적관찰 보고서의 `send-reservation`, 소분류의 `criteria`, 계정의 `status`·`password`·`totp`·`lock`. 그 밖에 `/small-checkups/result-input` |
-  | 두 단계 중첩 | 유소견 발송일 지정과 취소(`/checkup-results/{checkupResultId}/evaluations/{evaluationId}/send-schedule`), 유소견의 발송 예약 이력과 재판정(`/checkup-results/{checkupResultId}/evaluation/send-schedule-logs`·`regeneration`), 수검자 보고서(`/examinee-reports/follow-up/{reportKey}/report`) |
+  | 두 단계 중첩 | 유소견 검사별 확정(`/checkup-results/{checkupResultId}/evaluations/review`), 유소견 발송일 지정과 취소(`/checkup-results/{checkupResultId}/evaluations/{evaluationId}/send-schedule`), 유소견의 발송 예약 이력과 재판정(`/checkup-results/{checkupResultId}/evaluation/send-schedule-logs`·`regeneration`), 수검자 보고서(`/examinee-reports/follow-up/{reportKey}/report`) |
   | AI 서버 콜백 | `/result/evaluation/callback/success`·`failure`. AI 서버와 맞춘 경로다 (ADR 0022) |
 
 - 경로·쿼리 파라미터 이름은 camelCase (`/checkup-centers/{centerId}`, `?page=1&size=20&isOperation=true`).
@@ -778,7 +778,7 @@ except InnerpinkRequestError as error:
 
 
 # ✅ 이벤트 이름 + 필드, 번호만
-logger.info("evaluation_confirmed", checkup_result_id=checkup_result_id, account_id=account.id)
+logger.info("evaluation_reviewed", checkup_result_id=checkup_result_id, account_id=account.id)
 
 # ✅ 예외는 스택과 함께 — loguru 는 opt(exception=True) 또는 logger.exception()
 except Exception:

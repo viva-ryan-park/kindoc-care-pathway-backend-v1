@@ -1,22 +1,33 @@
-"""유소견 검사별 안내 문구 고르기와 추적 주기·발송일 계산.
+"""유소견 검사별 안내 문구와 추적 주기·발송일.
 
-DB 를 읽지 않고 받은 값만으로 계산한다. today 는 모두 KST 날짜다.
+EvaluationFollowupService 가 확정한 검사의 안내와 추적 설정을 저장한다. 나머지 함수는 DB 를 읽지
+않고 받은 값만으로 계산한다. today 는 모두 KST 날짜다.
 """
 
 from calendar import monthrange
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
-from app.db.models import EvaluationCenterDefaultText, EvaluationDefaultText
+from app.db.models import (
+    CheckupResultEvaluationFollowup,
+    CheckupResultEvaluationGuide,
+    EvaluationCenterDefaultText,
+    EvaluationCycle,
+    EvaluationDefaultText,
+)
 from app.enums.checkup_results import (
     EvaluationCycleSource,
+    EvaluationEventType,
     EvaluationLevel,
     EvaluationRequiredTextSource,
     EvaluationScheduleBlockReason,
     EvaluationSendDatePreset,
     EvaluationSendDateSource,
 )
+from app.evaluation_followups.repository import EvaluationFollowupRepository
+from app.evaluation_states.schemas import EvaluationEventData
 
 # 고를 수 있는 추적 주기(개월)와 다시 검사할 날보다 먼저 보내는 일수. 0 은 즉시다
 LEAD_DAYS_BY_CYCLE_MONTHS = {0: 0, 1: 0, 3: 14, 6: 14, 9: 14, 12: 45}
@@ -50,6 +61,203 @@ class CyclePreset(NamedTuple):
 
     visit_date: date | None
     send_date: date
+
+
+@dataclass(frozen=True)
+class EvaluationStandards:
+    """안내 문구와 추적 주기의 지금 기준."""
+
+    # 쓰고 있는 한 버전
+    default_texts: list[EvaluationDefaultText]
+    # 한 센터가 검사와 등급마다 마지막으로 저장한 줄
+    center_default_texts: list[EvaluationCenterDefaultText]
+    cycles: dict[tuple[int, EvaluationLevel], EvaluationCycle]
+
+    def has_standard(self, small_checkup_id: int, level: EvaluationLevel) -> bool:
+        """이 검사와 등급을 확정할 때 쓸 시스템 기본 문구와 주기가 모두 있는지."""
+        return (small_checkup_id, level) in self.cycles and select_guide(
+            small_checkup_id, level, self.default_texts, []
+        ) is not None
+
+
+@dataclass(frozen=True)
+class SeenTexts:
+    """화면이 본 문구. 번호로 찾은 줄이다."""
+
+    default_texts: dict[int, EvaluationDefaultText]
+    center_default_texts: dict[int, EvaluationCenterDefaultText]
+
+
+class EvaluationFollowupService:
+    """안내·추적 기준을 읽고, 확정한 검사의 안내·추적 설정을 저장한다."""
+
+    def __init__(self, repository: EvaluationFollowupRepository) -> None:
+        self.repository = repository
+
+    async def find_standards(
+        self, center_id: int, small_checkup_ids: list[int]
+    ) -> EvaluationStandards:
+        """이 센터가 이 검사들을 지금 확정할 때 쓸 기준."""
+        return EvaluationStandards(
+            default_texts=await self.repository.find_default_texts(small_checkup_ids),
+            center_default_texts=await self.repository.find_center_default_texts(
+                center_id, small_checkup_ids
+            ),
+            cycles=await self.repository.find_cycles(small_checkup_ids),
+        )
+
+    async def find_seen_texts(
+        self, center_id: int, default_text_ids: list[int], center_default_text_ids: list[int]
+    ) -> SeenTexts:
+        """화면이 본 번호로 찾은 문구. 다른 센터의 문구와 아직 쓰지 않는 버전은 빠진다."""
+        return SeenTexts(
+            default_texts=await self.repository.find_published_texts(default_text_ids),
+            center_default_texts=await self.repository.find_center_texts(
+                center_id, center_default_text_ids
+            ),
+        )
+
+    async def save_confirmed_settings(
+        self,
+        dispatch_id: int,
+        levels: Mapping[int, EvaluationLevel],
+        standards: EvaluationStandards,
+        account_id: int,
+    ) -> list[EvaluationEventData]:
+        """새로 확정하거나 판정을 바꾼 검사의 안내와 추적 설정을 새 등급의 기준으로 저장한다.
+
+        직접 고친 필수 문구와 추가 문구는 그대로 둔다. 고른 주기와 직접 지정한 발송일은 기준으로
+        되돌린다. 있던 값이 바뀐 검사의 이벤트를 돌려준다. 저장은 부른 쪽이 한다.
+
+        진행 상태를 잠근 트랜잭션 안에서, 기준이 모두 있는 검사(has_standard)만 넘긴다.
+        판정이 그대로인 확정 검사를 넘기면 병원이 고른 주기와 날짜가 지워진다.
+        """
+        guides = await self.repository.find_guides(dispatch_id)
+        followups = await self.repository.find_followups(dispatch_id)
+        events = []
+        for small_checkup_id, level in levels.items():
+            old_guide = guides.get(small_checkup_id)
+            if (
+                old_guide is None
+                or old_guide.required_text_source != EvaluationRequiredTextSource.CUSTOM
+            ):
+                guide = _build_guide(dispatch_id, small_checkup_id, level, standards)
+                guide.updated_by_id = account_id
+                if old_guide is not None:
+                    guide.id = old_guide.id
+                    events += _build_change_events(
+                        EvaluationEventType.REQUIRED_TEXT_CHANGED,
+                        small_checkup_id,
+                        account_id,
+                        # 문구 번호로 원문을 찾을 수 있어 원문은 남기지 않는다
+                        (_describe_guide(old_guide), _describe_guide(guide)),
+                    )
+                await self.repository.save_guide(guide)
+
+            cycle = standards.cycles[small_checkup_id, level]
+            followup = CheckupResultEvaluationFollowup(
+                dispatch_id=dispatch_id,
+                small_checkup_id=small_checkup_id,
+                cycle_months=cycle.cycle_months,
+                lead_days=cycle.lead_days,
+                cycle_source=EvaluationCycleSource.DEFAULT,
+                updated_by_id=account_id,
+            )
+            old_followup = followups.get(small_checkup_id)
+            if old_followup is not None:
+                followup.id = old_followup.id
+                events += _build_change_events(
+                    EvaluationEventType.FOLLOWUP_CHANGED,
+                    small_checkup_id,
+                    account_id,
+                    (_describe_followup(old_followup), _describe_followup(followup)),
+                )
+            await self.repository.save_followup(followup)
+        return events
+
+    async def delete_settings(self, dispatch_id: int) -> None:
+        """다시 분류한 결과의 안내·추적 설정·의료진 소견을 지운다. 트랜잭션 안에서 부른다."""
+        await self.repository.delete_settings(dispatch_id)
+
+
+def _build_guide(
+    dispatch_id: int, small_checkup_id: int, level: EvaluationLevel, standards: EvaluationStandards
+) -> CheckupResultEvaluationGuide:
+    selected = select_guide(
+        small_checkup_id, level, standards.default_texts, standards.center_default_texts
+    )
+    if selected is None:
+        raise ValueError(f"기본 안내 문구가 없습니다: {small_checkup_id} {level}")
+    return CheckupResultEvaluationGuide(
+        dispatch_id=dispatch_id,
+        small_checkup_id=small_checkup_id,
+        applied_default_text_id=selected.default_text_id,
+        applied_center_default_text_id=selected.center_default_text_id,
+        required_text=selected.text,
+        required_text_source=selected.source,
+    )
+
+
+def _build_change_events(
+    event_type: EvaluationEventType,
+    small_checkup_id: int,
+    account_id: int,
+    values: tuple[dict[str, Any], dict[str, Any]],
+) -> list[EvaluationEventData]:
+    """바뀌기 전과 뒤 값이 다르면 이벤트 하나, 같으면 빈 목록."""
+    before, after = values
+    if before == after:
+        return []
+    return [
+        EvaluationEventData(
+            event_type,
+            small_checkup_id=small_checkup_id,
+            account_id=account_id,
+            detail={"from": before, "to": after},
+        )
+    ]
+
+
+def _describe_guide(guide: CheckupResultEvaluationGuide) -> dict[str, Any]:
+    return {
+        "default_text_id": guide.applied_default_text_id,
+        "center_default_text_id": guide.applied_center_default_text_id,
+        "required_text_source": guide.required_text_source,
+    }
+
+
+def _describe_followup(followup: CheckupResultEvaluationFollowup) -> dict[str, Any]:
+    send_date = followup.custom_send_date
+    return {
+        "cycle_months": followup.cycle_months,
+        "lead_days": followup.lead_days,
+        "cycle_source": followup.cycle_source,
+        "custom_send_date": None if send_date is None else send_date.isoformat(),
+    }
+
+
+def is_text_changed(
+    seen_id: int | None,
+    seen_rows: Mapping[int, EvaluationDefaultText | EvaluationCenterDefaultText],
+    *,
+    small_checkup_id: int,
+    level: EvaluationLevel,
+    current_text: str | None,
+) -> bool:
+    """화면이 본 문구의 내용이 지금 문구와 다른지. seen_id 가 None 이면 문구가 없던 화면이다.
+
+    줄이 새로 생겨도 내용이 같으면 바뀌지 않은 것이다. 이 검사와 등급의 문구가 아니면 내용이
+    같아도 다르다고 본다.
+    """
+    if seen_id is None:
+        return current_text is not None
+    seen = seen_rows.get(seen_id)
+    return (
+        seen is None
+        or seen.small_checkup_id not in (small_checkup_id, None)
+        or seen.level != level
+        or seen.text != current_text
+    )
 
 
 def select_guide(

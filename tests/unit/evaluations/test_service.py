@@ -46,7 +46,6 @@ _HOSPITAL_USER = CurrentAccount(
 def repository(mocker: MockerFixture) -> AsyncMock:
     # autospec: 실제 repository 에 없는 메서드를 부르거나 인자를 틀리면 테스트가 실패한다.
     mock: AsyncMock = mocker.create_autospec(EvaluationRepository, instance=True)
-    mock.find_judged_evaluations.return_value = []
     mock.find_send_schedules.return_value = []
     return mock
 

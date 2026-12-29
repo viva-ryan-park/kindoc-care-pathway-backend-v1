@@ -15,6 +15,7 @@ from app.enums.checkup_results import (
 )
 from app.evaluation_classifications.repository import EvaluationClassificationRepository
 from app.evaluation_classifications.schemas import FAIL_REASON_AI_UNRESOLVED, EvaluationRowData
+from app.evaluation_followups.service import EvaluationFollowupService
 from app.evaluation_states.service import EvaluationStateService
 from app.evaluations.service import EvaluationReservationService
 
@@ -25,10 +26,12 @@ class EvaluationClassificationService:
         repository: EvaluationClassificationRepository,
         evaluation_state_service: EvaluationStateService,
         reservation_service: EvaluationReservationService,
+        followup_service: EvaluationFollowupService,
     ) -> None:
         self.repository = repository
         self.evaluation_state_service = evaluation_state_service
         self.reservation_service = reservation_service
+        self.followup_service = followup_service
 
     async def is_judgment_protected(self, dispatch: CheckupResultDispatch) -> bool:
         """사람이 확정한 검사가 있어 AI 판정으로 덮으면 안 되는지.
@@ -154,6 +157,7 @@ class EvaluationClassificationService:
         }
         # 앞 판정의 검토 완료가 새 판정에 붙지 않게 한다
         await self.evaluation_state_service.reset_states(dispatch_id, list(managed_levels))
+        await self.followup_service.delete_settings(dispatch_id)
         return managed_levels
 
     async def _finish(

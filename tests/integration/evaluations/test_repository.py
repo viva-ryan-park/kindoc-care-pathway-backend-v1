@@ -28,20 +28,6 @@ from tests.factories.checkup_results import (
 _repository = EvaluationRepository()
 
 
-async def test_find_judged_evaluations_leaves_out_unjudged_and_other_dispatches() -> None:
-    dispatch = await create_checkup_result_dispatch()
-    judged = await create_checkup_result_evaluation(dispatch=dispatch, level=EvaluationLevel.LOW)
-    await create_checkup_result_evaluation(dispatch=dispatch, level=None)
-    await create_checkup_result_evaluation(level=EvaluationLevel.HIGH)
-
-    rows = await _repository.find_judged_evaluations([dispatch.id])
-
-    assert [row.id for row in rows] == [judged.id]
-    # 소분류와 그 분류를 함께 읽는다
-    assert rows[0].small_checkup.middle_checkup.name == "지질"
-    assert rows[0].small_checkup.large_checkup.name == "혈액"
-
-
 async def test_find_send_schedules_returns_rows_in_created_order() -> None:
     dispatch = await create_checkup_result_dispatch()
     small_checkup = await create_small_checkup()
@@ -58,11 +44,9 @@ async def test_find_send_schedules_returns_rows_in_created_order() -> None:
     assert [row.id for row in rows] == [first.id, second.id]
 
 
-async def test_find_rows_with_no_dispatch_returns_empty() -> None:
-    await create_checkup_result_evaluation()
+async def test_find_send_schedules_with_no_dispatch_returns_empty() -> None:
     await create_checkup_result_evaluation_send_schedule()
 
-    assert await _repository.find_judged_evaluations([]) == []
     assert await _repository.find_send_schedules([]) == []
 
 
@@ -77,26 +61,6 @@ async def test_find_dispatch_reads_checkup_result() -> None:
     assert missing is None
 
 
-async def test_find_latest_evaluation_state_log_reads_evaluation_only() -> None:
-    dispatch = await create_checkup_result_dispatch()
-    await CheckupResultDispatchStateLog.create(
-        dispatch=dispatch, state_type=DispatchStateType.EVALUATION, state=EvaluationState.AI_SUCCESS
-    )
-    latest = await CheckupResultDispatchStateLog.create(
-        dispatch=dispatch, state_type=DispatchStateType.EVALUATION, state=EvaluationState.AI_CONFIRM
-    )
-    await CheckupResultDispatchStateLog.create(
-        dispatch=dispatch, state_type=DispatchStateType.SEND, state="WAIT"
-    )
-    other = await create_checkup_result_dispatch()
-
-    found = await _repository.find_latest_evaluation_state_log(dispatch.id)
-
-    assert found is not None
-    assert found.id == latest.id
-    assert await _repository.find_latest_evaluation_state_log(other.id) is None
-
-
 async def test_change_evaluation_state_keeps_writer_and_logs() -> None:
     dispatch = await create_checkup_result_dispatch()
     account = await create_account()
@@ -104,7 +68,7 @@ async def test_change_evaluation_state_keeps_writer_and_logs() -> None:
     await _repository.change_evaluation_state(dispatch.id, EvaluationState.SENDING, account.id)
 
     saved = await CheckupResultDispatch.get(id=dispatch.id)
-    # 상태만 바꾼다. 작성자·유소견 수정 시각은 확정이 정한다
+    # 상태만 바꾼다. 작성자·유소견 수정 시각은 그대로다
     assert (saved.evaluation_state, saved.account_id, saved.evaluation_edited_at) == (
         EvaluationState.SENDING,
         None,

@@ -1,4 +1,6 @@
+import uuid
 from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 
 from loguru import logger
@@ -12,36 +14,47 @@ from app.db.models import (
     CheckupResultDispatch,
     CheckupResultEvaluation,
     CheckupResultEvaluationSendSchedule,
+    CheckupResultEvaluationState,
     SmallCheckup,
 )
 from app.enums.accounts import AccountRole
 from app.enums.checkup_results import (
+    CONFIRMED_EVALUATION_STATES,
     EvaluationCancelReason,
+    EvaluationEventType,
     EvaluationLevel,
+    EvaluationReviewBlockReason,
+    EvaluationReviewStatus,
     EvaluationSendAction,
     EvaluationSendStatus,
     EvaluationState,
 )
-from app.evaluation_followups.service import get_earliest_send_date
+from app.evaluation_followups.service import (
+    EvaluationFollowupService,
+    EvaluationStandards,
+    SeenTexts,
+    get_earliest_send_date,
+    is_text_changed,
+    latest_center_default_text,
+    select_guide,
+)
+from app.evaluation_states.schemas import EvaluationEventData
 from app.evaluation_states.service import EvaluationStateService
 from app.evaluations.exceptions import (
     CheckupResultAccessDeniedError,
     CheckupResultNotFoundError,
-    EvaluationItemNotFoundError,
     EvaluationNotConfirmableError,
     EvaluationNotFoundError,
     EvaluationNotSchedulableError,
+    EvaluationReviewRejectedError,
     EvaluationSendAlreadyProcessingError,
     EvaluationSendDateError,
     EvaluationSendNotReservedError,
 )
 from app.evaluations.repository import EvaluationRepository
 from app.evaluations.schemas import (
-    EvaluationConfirmItem,
-    EvaluationConfirmRequest,
-    EvaluationConfirmResponse,
-    EvaluationItemSendInfo,
     EvaluationRegistrant,
+    EvaluationReviewData,
     EvaluationSendScheduleLogItem,
     EvaluationSendScheduleRequest,
     EvaluationSendScheduleResponse,
@@ -57,7 +70,7 @@ from app.lib.send_times import (
 )
 from app.lib.timezones import KST, to_kst
 
-# 검토 확정할 수 있는 상태. 확정한 뒤 다시 확정해도 된다.
+# 검사를 확정하거나 판정을 바꿀 수 있는 상태
 CONFIRMABLE_EVALUATION_STATES = frozenset(
     {
         EvaluationState.AI_SUCCESS,
@@ -96,56 +109,6 @@ class EvaluationService:
         self.center_service = center_service
         # 운영은 내일부터 발송일을 고른다. 다른 환경은 오늘도 고른다
         self.allows_same_day_send = allows_same_day_send
-
-    async def confirm_evaluation(
-        self, checkup_result_id: int, request: EvaluationConfirmRequest, account: CurrentAccount
-    ) -> EvaluationConfirmResponse:
-        """판정 등급을 고치고 검토 확정한다. 한 트랜잭션이다.
-
-        보낸 항목의 등급만 고친다. 확정한 계정이 작성자가 되고 유소견 수정 시각을 채운다.
-        확정할 때마다 검토 확정 이력을 남긴다. 그 뒤 발송 예약을 보고 상태를 다시 정해,
-        바뀌면 이력을 한 줄 더 남긴다.
-
-        - 없는 결과: CheckupResultNotFoundError (404)
-        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
-        - 확정할 수 없는 상태: EvaluationNotConfirmableError (409). 잠근 뒤 보므로
-          그 사이 재분류로 바뀐 상태도 여기서 막는다.
-        - 판정 항목에 없는 소분류 코드: EvaluationItemNotFoundError (400)
-        """
-        async with in_transaction(DEFAULT_CONNECTION):
-            dispatch = await self.repository.find_dispatch_for_update(checkup_result_id)
-            dispatch, _ = await self._check_access_of(dispatch, account)
-            if dispatch.evaluation_state not in CONFIRMABLE_EVALUATION_STATES:
-                raise EvaluationNotConfirmableError(
-                    details=[{"evaluationState": dispatch.evaluation_state}]
-                )
-            evaluations = await self.repository.find_judged_evaluations([dispatch.id])
-            by_code = {evaluation.small_checkup.code: evaluation for evaluation in evaluations}
-            unknown = [
-                {"smallCheckupCode": value.small_checkup_code}
-                for value in request.edit_values
-                if value.small_checkup_code not in by_code
-            ]
-            if unknown:
-                raise EvaluationItemNotFoundError(details=unknown)
-            for value in request.edit_values:
-                await self.repository.update_evaluation_level(
-                    by_code[value.small_checkup_code].id, value.level
-                )
-            await self.repository.confirm_evaluation(dispatch.id, account.id)
-            schedules = await self.repository.find_send_schedules([dispatch.id])
-            evaluation_state = derive_evaluation_state(latest_send_schedules(schedules))
-            if evaluation_state != EvaluationState.AI_CONFIRM:
-                await self.repository.change_evaluation_state(
-                    dispatch.id, evaluation_state, account.id
-                )
-        logger.info(
-            "evaluation_confirmed",
-            checkup_result_id=checkup_result_id,
-            account_id=account.id,
-            evaluation_state=evaluation_state,
-        )
-        return await self._confirm_response(dispatch.id, evaluation_state)
 
     async def set_send_schedule(
         self,
@@ -268,35 +231,6 @@ class EvaluationService:
         await _change_derived_state(self.repository, dispatch, account.id)
         await self.repository.mark_evaluation_edited(dispatch.id)
 
-    async def _confirm_response(
-        self, dispatch_id: int, evaluation_state: EvaluationState
-    ) -> EvaluationConfirmResponse:
-        evaluations = await self.repository.find_judged_evaluations([dispatch_id])
-        latest = latest_send_schedules(await self.repository.find_send_schedules([dispatch_id]))
-        last_log = await self.repository.find_latest_evaluation_state_log(dispatch_id)
-        return EvaluationConfirmResponse(
-            items=[
-                EvaluationConfirmItem(
-                    id=evaluation.id,
-                    small_checkup_code=evaluation.small_checkup.code,
-                    small_checkup_name=evaluation.small_checkup.name,
-                    middle_checkup_code=evaluation.small_checkup.middle_checkup.code,
-                    middle_checkup_name=evaluation.small_checkup.middle_checkup.name,
-                    large_checkup_code=evaluation.small_checkup.large_checkup.code,
-                    large_checkup_name=evaluation.small_checkup.large_checkup.name,
-                    # 저장소가 등급 있는 판정만 읽는다
-                    level=EvaluationLevel(evaluation.level),
-                    origin_value=evaluation.origin_value,
-                    ai_ref_value=evaluation.ai_ref_value,
-                    ai_ref_unit=evaluation.ai_ref_unit,
-                    send_info=_to_item_send_info(latest.get(evaluation.small_checkup_id)),
-                )
-                for evaluation in evaluations
-            ],
-            evaluation_state=evaluation_state,
-            state_last_edited_at=None if last_log is None else last_log.created_at,
-        )
-
     async def list_send_schedule_logs(
         self, checkup_result_id: int, account: CurrentAccount
     ) -> list[EvaluationSendScheduleLogItem]:
@@ -331,15 +265,315 @@ class EvaluationService:
     async def _check_access_of(
         self, dispatch: CheckupResultDispatch | None, account: CurrentAccount
     ) -> tuple[CheckupResultDispatch, list[int] | None]:
-        if dispatch is None:
-            raise CheckupResultNotFoundError()
         accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
-        if (
-            accessible_center_ids is not None
-            and dispatch.checkup_result.center_id not in accessible_center_ids
+        return _check_dispatch_access(dispatch, accessible_center_ids), accessible_center_ids
+
+
+@dataclass(frozen=True)
+class _ReviewContext:
+    """확정할 검사들이 함께 쓰는 지금 값."""
+
+    # 소분류 번호 → 검사별 상태
+    states: dict[int, CheckupResultEvaluationState]
+    # 소분류 번호 → 지금 분류에서 만든 예약 중인 줄
+    reserved: dict[int, CheckupResultEvaluationSendSchedule]
+    standards: EvaluationStandards
+    seen_texts: SeenTexts
+
+
+class EvaluationReviewService:
+    """검사별로 확정하거나 판정을 바꾼다."""
+
+    def __init__(
+        self,
+        repository: EvaluationRepository,
+        evaluation_state_service: EvaluationStateService,
+        followup_service: EvaluationFollowupService,
+    ) -> None:
+        self.repository = repository
+        self.evaluation_state_service = evaluation_state_service
+        self.followup_service = followup_service
+
+    async def review_evaluations(
+        self,
+        checkup_result_id: int,
+        items: list[EvaluationReviewData],
+        *,
+        account_id: int,
+        accessible_center_ids: list[int] | None,
+    ) -> None:
+        """보낸 검사를 모두 확정하거나 하나도 확정하지 않는다. 트랜잭션 안에서 부른다.
+
+        - 검토 전 검사는 검토 완료가 되고, 그 등급의 안내와 추적 설정을 저장한다
+        - 검토한 검사의 판정이 바뀌면 안내와 추적 설정을 새 등급의 기준으로 바꾸고 예약을 취소한다
+        - AI 가 판정하지 못한 검사는 직접 분류하거나 확인불가(level None)로 닫는다. 확인불가는
+          안내와 추적 설정을 만들지 않고 유소견 상태도 바꾸지 않는다. 나중에 다시 분류할 수 있다
+        - 확정할 판정이 남지 않으면 유소견 상태를 확정 이후로 올린다
+
+        거절하는 경우
+        - 없는 결과: CheckupResultNotFoundError (404)
+        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
+        - 분류가 끝나지 않음: EvaluationNotConfirmableError (409)
+        - 이 결과에 없는 판정: EvaluationNotFoundError (404)
+        - 확정할 수 없는 검사가 있음: EvaluationReviewRejectedError (409)
+        """
+        dispatch = _check_dispatch_access(
+            await self.repository.find_dispatch_for_update(checkup_result_id),
+            accessible_center_ids,
+        )
+        await self._check_confirmable(dispatch)
+        evaluations = await self._find_evaluations(dispatch.id, items)
+        context = await self._build_context(dispatch, items, evaluations)
+        for item in items:
+            evaluation = evaluations[item.evaluation_id]
+            reason = _find_review_block_reason(item, evaluation, context)
+            if reason is not None:
+                raise EvaluationReviewRejectedError(
+                    evaluation.id, evaluation.small_checkup.name, reason
+                )
+
+        request_id = str(uuid.uuid4())
+        events: list[EvaluationEventData] = []
+        for item in items:
+            evaluation = evaluations[item.evaluation_id]
+            state = context.states[evaluation.small_checkup_id]
+            events += _build_review_events(item, evaluation, state, account_id)
+            if item.level is not None and item.level != evaluation.level:
+                await self.repository.update_evaluation_level(evaluation.id, item.level)
+        levels = {
+            evaluations[item.evaluation_id].small_checkup_id: item.level
+            for item in items
+            if item.level is not None
+        }
+        events += await self.followup_service.save_confirmed_settings(
+            dispatch.id, levels, context.standards, account_id
+        )
+        await self.evaluation_state_service.mark_reviewed(
+            dispatch.id,
+            [evaluation.small_checkup_id for evaluation in evaluations.values()],
+            account_id,
+        )
+        await self.evaluation_state_service.record_events(
+            dispatch.id, events, request_id=request_id
+        )
+        changed = [
+            evaluations[item.evaluation_id]
+            for item in items
+            if item.level != evaluations[item.evaluation_id].level
+        ]
+        is_cancelled = await self._cancel_schedules(dispatch.id, changed)
+        if is_cancelled:
+            await self.evaluation_state_service.sync_send_states(
+                dispatch.id,
+                account_id=account_id,
+                cancel_reason=EvaluationCancelReason.JUDGMENT_CHANGE,
+                request_id=request_id,
+            )
+        if levels:
+            await self._change_state(dispatch, account_id, is_cancelled=is_cancelled)
+        await self.repository.mark_evaluation_edited(dispatch.id)
+
+    async def _check_confirmable(self, dispatch: CheckupResultDispatch) -> None:
+        """AI 처리가 실패한 결과에 남은 판정은 앞 분류의 것이라 받지 않는다."""
+        if dispatch.evaluation_state in CONFIRMABLE_EVALUATION_STATES or (
+            dispatch.evaluation_state == EvaluationState.AI_FAILURE
+            and await self.evaluation_state_service.is_all_unresolved(dispatch.id)
         ):
-            raise CheckupResultAccessDeniedError()
-        return dispatch, accessible_center_ids
+            return
+        raise EvaluationNotConfirmableError(
+            details=[{"evaluationState": dispatch.evaluation_state}]
+        )
+
+    async def _find_evaluations(
+        self, dispatch_id: int, items: list[EvaluationReviewData]
+    ) -> dict[int, CheckupResultEvaluation]:
+        ids = [item.evaluation_id for item in items]
+        evaluations = await self.repository.find_managed_evaluations(dispatch_id, ids)
+        missing = [{"evaluationId": id_} for id_ in ids if id_ not in evaluations]
+        if missing:
+            raise EvaluationNotFoundError(details=missing)
+        return evaluations
+
+    async def _build_context(
+        self,
+        dispatch: CheckupResultDispatch,
+        items: list[EvaluationReviewData],
+        evaluations: dict[int, CheckupResultEvaluation],
+    ) -> _ReviewContext:
+        center_id = dispatch.checkup_result.center_id
+        current = await self.evaluation_state_service.find_current_schedules(dispatch.id)
+        return _ReviewContext(
+            states=await self.evaluation_state_service.find_states(dispatch.id),
+            reserved={
+                schedule.small_checkup_id: schedule
+                for schedule in current
+                if schedule.status == EvaluationSendStatus.RESERVED
+            },
+            standards=await self.followup_service.find_standards(
+                center_id, [evaluation.small_checkup_id for evaluation in evaluations.values()]
+            ),
+            seen_texts=await self.followup_service.find_seen_texts(
+                center_id,
+                [item.current_default_text_id for item in items if item.current_default_text_id],
+                [
+                    item.current_center_default_text_id
+                    for item in items
+                    if item.current_center_default_text_id
+                ],
+            ),
+        )
+
+    async def _cancel_schedules(
+        self, dispatch_id: int, evaluations: list[CheckupResultEvaluation]
+    ) -> bool:
+        """판정이 바뀐 검사의 예약을 취소하고, 취소한 것이 있는지 돌려준다.
+
+        메시지허브에 넣으려고 집은 예약은 이미 나갔을 수 있다. 다시 분류하기 전의 것이라도 하나
+        있으면 거절해 모두 되돌린다.
+        """
+        by_checkup = {evaluation.small_checkup_id: evaluation for evaluation in evaluations}
+        targets = [
+            schedule
+            for schedule in await self.repository.find_send_schedules([dispatch_id])
+            if schedule.small_checkup_id in by_checkup
+            and schedule.status == EvaluationSendStatus.RESERVED
+        ]
+        for schedule in targets:
+            if not await self.repository.cancel_send_schedule(schedule.id):
+                evaluation = by_checkup[schedule.small_checkup_id]
+                raise EvaluationReviewRejectedError(
+                    evaluation.id,
+                    evaluation.small_checkup.name,
+                    EvaluationReviewBlockReason.SEND_RESULT_PENDING,
+                )
+        return bool(targets)
+
+    async def _change_state(
+        self, dispatch: CheckupResultDispatch, account_id: int, *, is_cancelled: bool
+    ) -> None:
+        """확정한 결과로 유소견 상태를 다시 정한다. 바뀔 때마다 이력을 남긴다.
+
+        먼저 예약해 둔 검사가 있을 수 있어, 확정 이후가 되면 예약에 맞춰 한 번 더 정한다.
+        """
+        state = dispatch.evaluation_state
+        if state not in CONFIRMED_EVALUATION_STATES:
+            state = (
+                EvaluationState.AI_SUCCESS
+                if await self._exists_pending_judgment(dispatch.id)
+                else EvaluationState.AI_CONFIRM
+            )
+        is_changed = state != dispatch.evaluation_state
+        if is_changed:
+            await self.repository.change_evaluation_state(dispatch.id, state, account_id)
+        if state not in CONFIRMED_EVALUATION_STATES or not (is_changed or is_cancelled):
+            return
+        schedules = await self.evaluation_state_service.find_current_schedules(dispatch.id)
+        send_state = derive_evaluation_state(latest_send_schedules(schedules))
+        if send_state != state:
+            await self.repository.change_evaluation_state(dispatch.id, send_state, account_id)
+
+    async def _exists_pending_judgment(self, dispatch_id: int) -> bool:
+        """판정이 있는데 검토하지 않은 검사가 남았는지. 분류 보류는 세지 않는다."""
+        judged_ids = await self.repository.find_judged_small_checkup_ids(dispatch_id)
+        states = await self.evaluation_state_service.find_states(dispatch_id)
+        return any(
+            key in judged_ids and state.review_status == EvaluationReviewStatus.PENDING
+            for key, state in states.items()
+        )
+
+
+def _find_review_block_reason(
+    item: EvaluationReviewData, evaluation: CheckupResultEvaluation, context: _ReviewContext
+) -> EvaluationReviewBlockReason | None:
+    """이 검사를 확정하거나 판정을 바꿀 수 없는 까닭. 할 수 있으면 None."""
+    state = context.states.get(evaluation.small_checkup_id)
+    if state is None:
+        return EvaluationReviewBlockReason.STATE_NOT_READY
+    if item.current_level != evaluation.level:
+        return EvaluationReviewBlockReason.LEVEL_CHANGED
+    if item.level == evaluation.level:
+        if state.review_status == EvaluationReviewStatus.CONFIRMED:
+            return EvaluationReviewBlockReason.ALREADY_REVIEWED
+    elif item.level is None:
+        return EvaluationReviewBlockReason.LEVEL_EXISTS
+    elif "current_active_schedule_id" in item.provided_fields:
+        reserved = context.reserved.get(evaluation.small_checkup_id)
+        if item.current_active_schedule_id != (None if reserved is None else reserved.id):
+            return EvaluationReviewBlockReason.SCHEDULE_CHANGED
+    # 확인불가는 안내와 추적 설정을 저장하지 않는다
+    if item.level is None:
+        return None
+    return _find_guide_block_reason(item, evaluation.small_checkup_id, item.level, context)
+
+
+def _find_guide_block_reason(
+    item: EvaluationReviewData,
+    small_checkup_id: int,
+    level: EvaluationLevel,
+    context: _ReviewContext,
+) -> EvaluationReviewBlockReason | None:
+    """화면이 본 안내 문구가 그사이 바뀌었거나, 저장할 기준이 없는지."""
+    standards, seen_texts = context.standards, context.seen_texts
+    default = select_guide(small_checkup_id, level, standards.default_texts, [])
+    center = latest_center_default_text(small_checkup_id, level, standards.center_default_texts)
+    is_default_changed = "current_default_text_id" in item.provided_fields and is_text_changed(
+        item.current_default_text_id,
+        seen_texts.default_texts,
+        small_checkup_id=small_checkup_id,
+        level=level,
+        current_text=None if default is None else default.text,
+    )
+    is_center_changed = (
+        "current_center_default_text_id" in item.provided_fields
+        and is_text_changed(
+            item.current_center_default_text_id,
+            seen_texts.center_default_texts,
+            small_checkup_id=small_checkup_id,
+            level=level,
+            current_text=None if center is None else center.text,
+        )
+    )
+    if is_default_changed or is_center_changed:
+        return EvaluationReviewBlockReason.GUIDE_TEXT_CHANGED
+    if not standards.has_standard(small_checkup_id, level):
+        logger.error("evaluation_standard_missing", small_checkup_id=small_checkup_id, level=level)
+        return EvaluationReviewBlockReason.STANDARD_MISSING
+    return None
+
+
+def _build_review_events(
+    item: EvaluationReviewData,
+    evaluation: CheckupResultEvaluation,
+    state: CheckupResultEvaluationState,
+    account_id: int,
+) -> list[EvaluationEventData]:
+    """검토와 판정 변경 이벤트. 검토하면서 판정도 바꾸면 둘 다 남긴다.
+
+    검토 이벤트에 from_level 이 있으면(값은 None) 직접 분류했거나 확인불가로 닫은 것이다.
+    """
+    events = []
+    is_unclassified = evaluation.level is None
+    if is_unclassified or state.review_status == EvaluationReviewStatus.PENDING:
+        detail: dict[str, EvaluationLevel | None] = {"level": item.level}
+        if is_unclassified:
+            detail["from_level"] = None
+        events.append((EvaluationEventType.REVIEWED, detail))
+    if not is_unclassified and item.level != evaluation.level:
+        events.append(
+            (
+                EvaluationEventType.JUDGMENT_CHANGED,
+                {"from_level": evaluation.level, "to_level": item.level},
+            )
+        )
+    return [
+        EvaluationEventData(
+            event_type,
+            small_checkup_id=evaluation.small_checkup_id,
+            account_id=account_id,
+            detail=detail,
+        )
+        for event_type, detail in events
+    ]
 
 
 class EvaluationReservationService:
@@ -670,6 +904,20 @@ class EvaluationSendService:
         logger.info("evaluation_send_finished", schedule_id=schedule.id, status=status)
 
 
+def _check_dispatch_access(
+    dispatch: CheckupResultDispatch | None, accessible_center_ids: list[int] | None
+) -> CheckupResultDispatch:
+    """없으면 404, 다룰 수 없는 센터면 403. 다룰 수 있는 센터 번호는 관리자면 None 이다."""
+    if dispatch is None:
+        raise CheckupResultNotFoundError()
+    if (
+        accessible_center_ids is not None
+        and dispatch.checkup_result.center_id not in accessible_center_ids
+    ):
+        raise CheckupResultAccessDeniedError()
+    return dispatch
+
+
 async def _change_derived_state(
     repository: EvaluationRepository, dispatch: CheckupResultDispatch, account_id: int | None
 ) -> bool:
@@ -716,19 +964,6 @@ def latest_send_schedules(
     먼저 만든 줄부터 받아야 한다. 뒤 줄이 앞 줄을 덮는다.
     """
     return {schedule.small_checkup_id: schedule for schedule in schedules}
-
-
-def _to_item_send_info(
-    schedule: CheckupResultEvaluationSendSchedule | None,
-) -> EvaluationItemSendInfo | None:
-    """가장 나중 예약 줄을 발송 정보로. 줄이 없으면 미지정(null)이다."""
-    if schedule is None:
-        return None
-    return EvaluationItemSendInfo(
-        state=schedule.status,
-        send_date=schedule.send_date,
-        state_changed_at=schedule.updated_at,
-    )
 
 
 def find_visible_account(

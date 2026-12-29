@@ -4,6 +4,7 @@ from app.core.exceptions import (
     ForbiddenError,
     NotFoundError,
 )
+from app.enums.checkup_results import EvaluationReviewBlockReason
 
 
 class CheckupResultNotFoundError(NotFoundError):
@@ -21,20 +22,55 @@ class CheckupResultAccessDeniedError(ForbiddenError):
 
 
 class EvaluationNotConfirmableError(ConflictError):
-    """분류 성공·검토 확정·발송 중·모두 발송에서만 확정한다.
+    """분류가 끝난 유소견만 확정한다. AI 가 모든 검사를 판정하지 못한 분류실패도 받는다.
 
     details 에 지금 유소견 상태를 담는다.
     """
 
     code = "EVALUATION_NOT_CONFIRMABLE"
-    message = "분류 성공 이후의 유소견만 검토 확정할 수 있습니다."
+    message = "분류가 끝난 유소견만 확정할 수 있습니다."
 
 
-class EvaluationItemNotFoundError(BadRequestError):
-    """판정 항목에 없는 소분류 코드다. details 에 그 코드를 담는다."""
+_REVIEW_BLOCK_MESSAGES = {
+    EvaluationReviewBlockReason.STATE_NOT_READY: (
+        "검사 상태가 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요."
+    ),
+    EvaluationReviewBlockReason.LEVEL_CHANGED: (
+        "다른 사람이 먼저 판정을 바꿨습니다. 새로고침 후 다시 시도해 주세요."
+    ),
+    EvaluationReviewBlockReason.ALREADY_REVIEWED: "이미 검토를 마친 검사입니다.",
+    EvaluationReviewBlockReason.LEVEL_EXISTS: ("판정이 있는 검사는 확인불가로 처리할 수 없습니다."),
+    EvaluationReviewBlockReason.SEND_RESULT_PENDING: (
+        "발송 결과를 확인하는 중이라 판정을 바꿀 수 없습니다."
+    ),
+    EvaluationReviewBlockReason.SCHEDULE_CHANGED: (
+        "다른 사람이 먼저 예약을 바꿨습니다. 새로고침 후 다시 시도해 주세요."
+    ),
+    EvaluationReviewBlockReason.GUIDE_TEXT_CHANGED: (
+        "안내 문구가 바뀌었습니다. 새로고침 후 다시 시도해 주세요."
+    ),
+    EvaluationReviewBlockReason.STANDARD_MISSING: (
+        "안내 문구나 추적 주기 기준이 없습니다. 관리자에게 문의해 주세요."
+    ),
+}
 
-    code = "EVALUATION_ITEM_NOT_FOUND"
-    message = "판정 항목에 없는 검사항목 코드입니다."
+
+class EvaluationReviewRejectedError(ConflictError):
+    """확정하거나 판정을 바꿀 수 없는 검사가 있다. 보낸 순서로 첫 검사를 알린다.
+
+    메시지에 검사 이름과 까닭을, details 에 판정 번호와 까닭 코드를 담는다.
+    """
+
+    code = "EVALUATION_REVIEW_REJECTED"
+    message = "확정할 수 없는 검사가 있습니다."
+
+    def __init__(
+        self, evaluation_id: int, small_checkup_name: str, reason: EvaluationReviewBlockReason
+    ) -> None:
+        super().__init__(
+            f"{small_checkup_name}: {_REVIEW_BLOCK_MESSAGES[reason]}",
+            details=[{"evaluationId": evaluation_id, "reason": reason}],
+        )
 
 
 class EvaluationNotFoundError(NotFoundError):

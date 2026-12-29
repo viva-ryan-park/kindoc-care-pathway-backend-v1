@@ -72,6 +72,19 @@ class EvaluationStateService:
             if state.review_status == EvaluationReviewStatus.CONFIRMED
         }
 
+    async def find_states(self, dispatch_id: int) -> dict[int, CheckupResultEvaluationState]:
+        """소분류 번호 → 검사별 상태."""
+        return {
+            state.small_checkup_id: state
+            for state in await self.repository.find_states(dispatch_id)
+        }
+
+    async def mark_reviewed(
+        self, dispatch_id: int, small_checkup_ids: list[int], account_id: int
+    ) -> None:
+        """검사들을 검토 완료로 바꾼다."""
+        await self.repository.mark_reviewed(dispatch_id, small_checkup_ids, account_id)
+
     async def is_all_unresolved(self, dispatch_id: int) -> bool:
         """마지막 분류가 "AI 가 모든 검사를 판정하지 못함"으로 끝났는지."""
         return dispatch_id in await self.find_all_unresolved_ids([dispatch_id])
@@ -131,10 +144,12 @@ class EvaluationStateService:
         *,
         account_id: int | None,
         cancel_reason: EvaluationCancelReason | None = None,
+        request_id: str | None = None,
     ) -> None:
         """예약 줄에 맞춰 검사별 발송 상태를 고치고, 달라진 검사마다 이벤트를 남긴다.
 
         cancel_reason 은 이번에 예약이 취소된 검사에만 넣는다. 계정이 없으면 시스템 처리다.
+        request_id 는 같은 요청에서 다른 이벤트도 남길 때 준다.
         """
         states = await self.repository.find_states(dispatch_id)
         if not states:
@@ -157,13 +172,13 @@ class EvaluationStateService:
             event = build_send_event(state, fields, account_id)
             if event is not None:
                 events.append(event)
-        await self._record(dispatch_id, events)
+        await self.record_events(dispatch_id, events, request_id=request_id)
 
     async def record_registered(
         self, dispatch_id: int, account_id: int, *, is_re_registered: bool
     ) -> None:
         """결과 등록 이벤트. 수정·덮어쓰기는 다시 등록한 것으로 남긴다."""
-        await self._record(
+        await self.record_events(
             dispatch_id,
             [
                 EvaluationEventData(
@@ -176,7 +191,7 @@ class EvaluationStateService:
 
     async def record_classified(self, dispatch_id: int, item_count: int) -> None:
         """분류 성공 이벤트. item_count 는 판정 대상 검사 수다."""
-        await self._record(
+        await self.record_events(
             dispatch_id,
             [EvaluationEventData(EvaluationEventType.CLASSIFIED, detail={"count": item_count})],
         )
@@ -185,14 +200,23 @@ class EvaluationStateService:
         self, dispatch_id: int, reason: EvaluationClassifyFailReason
     ) -> None:
         """분류실패 이벤트."""
-        await self._record(
+        await self.record_events(
             dispatch_id,
             [EvaluationEventData(EvaluationEventType.CLASSIFY_FAILED, detail={"reason": reason})],
         )
 
-    async def _record(self, dispatch_id: int, events: list[EvaluationEventData]) -> None:
+    async def record_events(
+        self,
+        dispatch_id: int,
+        events: list[EvaluationEventData],
+        *,
+        request_id: str | None = None,
+    ) -> None:
+        """이벤트들을 남긴다. 한 요청에서 나눠 남기면 같은 request_id 를 준다."""
         if events:
-            await self.repository.create_events(dispatch_id, str(uuid.uuid4()), events)
+            await self.repository.create_events(
+                dispatch_id, request_id or str(uuid.uuid4()), events
+            )
 
     async def _find_classified_at(self, dispatch_id: int) -> datetime | None:
         event = await self.repository.find_latest_event(dispatch_id, _CLASSIFY_EVENT_TYPES)

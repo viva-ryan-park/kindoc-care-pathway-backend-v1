@@ -9,8 +9,12 @@ from app.checkup_centers.service import CheckupCenterService
 from app.core.config import Settings, get_settings
 from app.evaluation_details.repository import EvaluationDetailRepository
 from app.evaluation_details.service import EvaluationDetailService
+from app.evaluation_followups.dependencies import get_evaluation_followup_service
+from app.evaluation_followups.service import EvaluationFollowupService
 from app.evaluation_states.dependencies import get_evaluation_state_service
 from app.evaluation_states.service import EvaluationStateService
+from app.evaluations.dependencies import get_evaluation_review_service
+from app.evaluations.service import EvaluationReviewService
 
 
 def get_evaluation_detail_repository() -> EvaluationDetailRepository:
@@ -24,6 +28,10 @@ def get_evaluation_detail_service(
     evaluation_state_service: Annotated[
         EvaluationStateService, Depends(get_evaluation_state_service)
     ],
+    followup_service: Annotated[
+        EvaluationFollowupService, Depends(get_evaluation_followup_service)
+    ],
+    review_service: Annotated[EvaluationReviewService, Depends(get_evaluation_review_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> EvaluationDetailService:
     return EvaluationDetailService(
@@ -31,5 +39,7 @@ def get_evaluation_detail_service(
         center_service,
         access_log_service,
         evaluation_state_service,
+        followup_service,
+        review_service,
         allows_same_day_send=settings.environment != "prod",
     )

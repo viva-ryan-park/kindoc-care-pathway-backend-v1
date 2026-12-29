@@ -4,10 +4,7 @@ from tortoise.functions import Max
 
 from app.db.models import (
     CheckupResultEvaluation,
-    CheckupResultEvaluationDoctorNote,
     CheckupResultEvaluationEvent,
-    CheckupResultEvaluationFollowup,
-    CheckupResultEvaluationGuide,
     CheckupResultEvaluationSendSchedule,
     CheckupResultEvaluationState,
 )
@@ -34,12 +31,8 @@ class EvaluationStateRepository:
     async def reset_states(self, dispatch_id: int, small_checkup_ids: list[int]) -> None:
         """검사별 상태를 검토 전으로 되돌린다. 발송 차수와 마지막으로 보낸 등급은 남긴다.
 
-        이번 판정에 없는 검사의 줄은 지운다. 안내·추적 설정·의료진 소견도 모두 지운다.
-        트랜잭션 안에서 부른다.
+        이번 판정에 없는 검사의 줄은 지운다. 트랜잭션 안에서 부른다.
         """
-        await CheckupResultEvaluationDoctorNote.filter(dispatch_id=dispatch_id).delete()
-        await CheckupResultEvaluationGuide.filter(dispatch_id=dispatch_id).delete()
-        await CheckupResultEvaluationFollowup.filter(dispatch_id=dispatch_id).delete()
         states = CheckupResultEvaluationState.filter(dispatch_id=dispatch_id)
         if small_checkup_ids:
             await states.exclude(small_checkup_id__in=small_checkup_ids).delete()
@@ -53,6 +46,20 @@ class EvaluationStateRepository:
             send_date=None,
             cancel_reason=None,
             updated_at=datetime.now(UTC),
+        )
+
+    async def mark_reviewed(
+        self, dispatch_id: int, small_checkup_ids: list[int], account_id: int
+    ) -> None:
+        """검사들을 검토 완료로 바꾼다. 이미 검토한 검사도 검토한 사람과 시각을 바꾼다."""
+        now = datetime.now(UTC)
+        await CheckupResultEvaluationState.filter(
+            dispatch_id=dispatch_id, small_checkup_id__in=small_checkup_ids
+        ).update(
+            review_status=EvaluationReviewStatus.CONFIRMED,
+            reviewed_at=now,
+            reviewed_by_id=account_id,
+            updated_at=now,
         )
 
     async def create_states(self, states: list[CheckupResultEvaluationState]) -> None:

@@ -1,6 +1,3 @@
-from tortoise.expressions import Q
-from tortoise.functions import Max
-
 from app.db.models import (
     CheckupResultDetail,
     CheckupResultDispatch,
@@ -11,13 +8,9 @@ from app.db.models import (
     CheckupResultEvaluationGuide,
     CheckupResultEvaluationSendSchedule,
     CheckupResultEvaluationState,
-    EvaluationCenterDefaultText,
-    EvaluationCycle,
-    EvaluationDefaultText,
-    EvaluationDefaultTextVersion,
     SmallCheckupCriteria,
 )
-from app.enums.checkup_results import DispatchStateType, EvaluationLevel, EvaluationSendStatus
+from app.enums.checkup_results import DispatchStateType, EvaluationSendStatus
 
 
 class EvaluationDetailRepository:
@@ -112,40 +105,3 @@ class EvaluationDetailRepository:
             for detail in details
             if detail.small_checkup_id is not None and detail.small_checkup_criteria is not None
         }
-
-    async def find_default_texts(self, small_checkup_ids: list[int]) -> list[EvaluationDefaultText]:
-        """쓰기 시작한 가장 큰 버전의 시스템 기본 문구. 이 검사들의 전용 문구와 공통 문구다."""
-        version = (
-            await EvaluationDefaultTextVersion.filter(published_at__isnull=False)
-            .order_by("-version")
-            .first()
-        )
-        if version is None:
-            return []
-        return await EvaluationDefaultText.filter(
-            Q(small_checkup_id__in=small_checkup_ids) | Q(small_checkup_id__isnull=True),
-            version_id=version.id,
-        )
-
-    async def find_center_default_texts(
-        self, center_id: int, small_checkup_ids: list[int]
-    ) -> list[EvaluationCenterDefaultText]:
-        """이 센터가 검사와 등급마다 마지막으로 저장한 문구. 해제한 줄(문구가 빔)도 준다."""
-        rows = (
-            await EvaluationCenterDefaultText.filter(
-                center_id=center_id, small_checkup_id__in=small_checkup_ids
-            )
-            .annotate(latest_id=Max("id"))
-            .group_by("small_checkup_id", "level")
-            .values_list("latest_id", "small_checkup_id")
-        )
-        if not rows:
-            return []
-        return await EvaluationCenterDefaultText.filter(id__in=[latest_id for latest_id, _ in rows])
-
-    async def find_cycles(
-        self, small_checkup_ids: list[int]
-    ) -> dict[tuple[int, EvaluationLevel], EvaluationCycle]:
-        """(소분류 번호, 판정 등급) → 기준 추적 주기."""
-        cycles = await EvaluationCycle.filter(small_checkup_id__in=small_checkup_ids)
-        return {(cycle.small_checkup_id, cycle.level): cycle for cycle in cycles}

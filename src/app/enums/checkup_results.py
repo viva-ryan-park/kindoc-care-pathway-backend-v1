@@ -246,6 +246,27 @@ class EvaluationSendDatePreset(StrEnum):
     ONE_MONTH = "ONE_MONTH"
 
 
+class EvaluationReviewBlockReason(StrEnum):
+    """유소견 검사 하나를 확정하거나 판정을 바꿀 수 없는 까닭."""
+
+    # 검사별 상태가 만들어지지 않음
+    STATE_NOT_READY = "STATE_NOT_READY"
+    # 화면이 본 판정과 지금 판정이 다름
+    LEVEL_CHANGED = "LEVEL_CHANGED"
+    # 이미 같은 판정으로 검토했거나 확인불가로 닫음
+    ALREADY_REVIEWED = "ALREADY_REVIEWED"
+    # 판정이 있어 확인불가로 닫을 수 없음
+    LEVEL_EXISTS = "LEVEL_EXISTS"
+    # 메시지허브에 넣으려고 집은 예약의 발송 결과를 기다림
+    SEND_RESULT_PENDING = "SEND_RESULT_PENDING"
+    # 화면이 본 예약과 지금 예약이 다름
+    SCHEDULE_CHANGED = "SCHEDULE_CHANGED"
+    # 화면이 본 안내 문구와 지금 문구의 내용이 다름
+    GUIDE_TEXT_CHANGED = "GUIDE_TEXT_CHANGED"
+    # 확정할 때 쓸 안내 문구나 추적 주기 기준이 없음
+    STANDARD_MISSING = "STANDARD_MISSING"
+
+
 class EvaluationScheduleBlockReason(StrEnum):
     """유소견 검사 하나의 발송을 예약하거나 바꿀 수 없는 까닭."""
 
