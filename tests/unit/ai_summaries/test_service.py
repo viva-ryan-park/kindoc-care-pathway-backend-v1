@@ -124,6 +124,9 @@ def _detail(mocker: MockerFixture) -> Mock:
         spec=SmallCheckup,
         code="CH131",
         is_evaluation_use=True,
+        evaluation_name="HDL콜레스테롤",
+        evaluation_group="이상지질혈증",
+        evaluation_sub_group="HDL 콜레스테롤",
         large_checkup=_named(mocker.Mock(spec=LargeCheckup, code="L01"), "혈액"),
         middle_checkup=_named(mocker.Mock(spec=MiddleCheckup, code="M01"), "지질"),
     )
@@ -232,6 +235,9 @@ async def test_request_summary_builds_body_like_legacy(
                 detail_graph_type=None,
                 is_warning=True,
                 is_evaluation_use=True,
+                evaluation_name="HDL콜레스테롤",
+                evaluation_group="이상지질혈증",
+                evaluation_sub_group="HDL 콜레스테롤",
                 evaluation_ranges=[],
             )
         ],
@@ -255,6 +261,11 @@ async def test_request_summary_detail_without_item_and_criteria_sends_blanks(
     assert (sent_detail.small_checkup_code, sent_detail.large_checkup_code) == ("", "")
     assert (sent_detail.male_min, sent_detail.basic_graph_type) == (None, None)
     assert (sent_detail.is_evaluation_use, sent_detail.evaluation_ranges) == (False, [])
+    assert (
+        sent_detail.evaluation_name,
+        sent_detail.evaluation_group,
+        sent_detail.evaluation_sub_group,
+    ) == (None, None, None)
 
 
 @pytest.mark.parametrize(

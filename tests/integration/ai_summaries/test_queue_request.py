@@ -1,4 +1,4 @@
-"""AI 서버로 보내는 큐 등록·재등록 본문의 판정 항목 여부와 판정 범위 통합 테스트."""
+"""AI 서버로 보내는 큐 등록·재등록 본문의 유소견 판정 값 통합 테스트."""
 
 from typing import Any
 
@@ -54,11 +54,18 @@ async def _create_ranges(criteria: SmallCheckupCriteria, *, borderline_max: floa
         )
 
 
-async def test_queue_request_has_evaluation_ranges_of_saved_criteria(
+async def test_queue_request_has_evaluation_values_and_ranges_of_saved_criteria(
     client: AsyncClient, innerpink: FakeInnerpink
 ) -> None:
     center = await create_checkup_center(code="H00007")
-    glucose = await create_small_checkup(code="CH164", is_evaluation_use=True)
+    glucose = await create_small_checkup(
+        code="CH164",
+        name="공복 혈당",
+        is_evaluation_use=True,
+        evaluation_name="공복혈당(FBS)",
+        evaluation_group="당뇨병",
+        evaluation_sub_group="공복혈당",
+    )
     old_criteria = await create_small_checkup_criteria(small_checkup=glucose, is_active=False)
     await _create_ranges(old_criteria, borderline_max=120)
     criteria = await create_small_checkup_criteria(small_checkup=glucose)
@@ -107,6 +114,16 @@ async def test_queue_request_has_evaluation_ranges_of_saved_criteria(
         assert {
             detail["small_checkup_code"]: detail["is_evaluation_use"] for detail in details
         } == {"CH164": True, "CH230": True, "CH262": True, "CH500": False}
+        glucose_detail, *_, not_evaluated_detail = details
+        assert glucose_detail["small_checkup_name"] == "공복 혈당"
+        value_names = ("evaluation_name", "evaluation_group", "evaluation_sub_group")
+        assert [glucose_detail[name] for name in value_names] == [
+            "공복혈당(FBS)",
+            "당뇨병",
+            "공복혈당",
+        ]
+        # 판정하지 않는 항목도 칸은 있고 비어 있다
+        assert [not_evaluated_detail[name] for name in value_names] == [None, None, None]
         ranges = {detail["small_checkup_code"]: detail["evaluation_ranges"] for detail in details}
         assert ranges == {
             "CH164": [dict(zip(names, values, strict=True)) for values in expected],

@@ -408,7 +408,7 @@ def new_transaction_id(prefix: str) -> str:
 
 
 def to_queue_detail(detail: CheckupResultDetail) -> QueueCheckupDetail:
-    """AI 서버에 보내는 결과 값 하나. 큐 등록은 여기에 판정 항목 여부와 판정 범위를 붙인다."""
+    """AI 서버에 보내는 결과 값 하나. 큐 등록은 여기에 유소견 판정에 쓰는 값을 붙인다."""
     small_checkup = detail.small_checkup
     large = None if small_checkup is None else small_checkup.large_checkup
     middle = None if small_checkup is None else small_checkup.middle_checkup
@@ -436,11 +436,14 @@ def to_queue_detail(detail: CheckupResultDetail) -> QueueCheckupDetail:
 def _to_evaluation_detail(
     detail: CheckupResultDetail, ranges: dict[int, list[SmallCheckupEvaluationRange]]
 ) -> QueueEvaluationCheckupDetail:
+    small_checkup = detail.small_checkup
     criteria = detail.small_checkup_criteria
     return QueueEvaluationCheckupDetail(
         **to_queue_detail(detail).model_dump(),
-        is_evaluation_use=detail.small_checkup is not None
-        and detail.small_checkup.is_evaluation_use,
+        is_evaluation_use=small_checkup is not None and small_checkup.is_evaluation_use,
+        evaluation_name=None if small_checkup is None else small_checkup.evaluation_name,
+        evaluation_group=None if small_checkup is None else small_checkup.evaluation_group,
+        evaluation_sub_group=None if small_checkup is None else small_checkup.evaluation_sub_group,
         evaluation_ranges=[
             QueueEvaluationRange(
                 level=_QUEUE_LEVEL_BY_LEVEL[evaluation_range.evaluation_level],

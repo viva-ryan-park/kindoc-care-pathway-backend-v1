@@ -37,7 +37,9 @@ async def create_small_checkup(
     is_result_use: bool = True,
     is_evaluation_use: bool = False,
     value_type: SmallCheckupValueType = SmallCheckupValueType.STRING,
+    evaluation_name: str | None = None,
     evaluation_group: str | None = None,
+    evaluation_sub_group: str | None = None,
 ) -> SmallCheckup:
     """DB 에 저장한다 (통합 테스트용). 중분류를 주지 않으면 새로 만든다.
 
@@ -57,7 +59,9 @@ async def create_small_checkup(
         is_result_use=is_result_use,
         is_evaluation_use=is_evaluation_use,
         value_type=value_type,
+        evaluation_name=evaluation_name,
         evaluation_group=evaluation_group,
+        evaluation_sub_group=evaluation_sub_group,
     )
 
 

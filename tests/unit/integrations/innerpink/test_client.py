@@ -79,6 +79,9 @@ def _request() -> QueueRequest:
                 detail_graph_type=1,
                 is_warning=True,
                 is_evaluation_use=False,
+                evaluation_name=None,
+                evaluation_group=None,
+                evaluation_sub_group=None,
                 evaluation_ranges=[],
             )
         ],

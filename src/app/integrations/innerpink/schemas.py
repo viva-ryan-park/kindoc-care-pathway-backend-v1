@@ -44,6 +44,11 @@ class QueueEvaluationCheckupDetail(QueueCheckupDetail):
     is_evaluation_use: bool = Field(
         description="유소견 판정 항목 여부. 글자로 판정하는 항목은 참이어도 판정 범위가 비어 있다"
     )
+    evaluation_name: str | None = Field(description="유소견 판정용 이름. 판정 항목이 아니면 null")
+    evaluation_group: str | None = Field(description="유소견 판정 분류. 없으면 null")
+    evaluation_sub_group: str | None = Field(
+        description="유소견 판정 중분류. 판정 항목이 아니면 null"
+    )
     evaluation_ranges: list[QueueEvaluationRange] = Field(
         description="유소견 판정 범위. 범위가 없는 항목은 빈 목록"
     )

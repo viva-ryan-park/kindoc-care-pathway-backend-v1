@@ -128,7 +128,13 @@ async def test_health_age_request_has_values_without_identity(
     sent = FakeInnerpink(requests=[request]).body()
     # 결과 값은 큐 등록에 보낸 것에서 판정에 쓰는 값만 뺀 것이고, 이름·센터·검진 결과 키는 없다
     queue_details = innerpink.body()["checkup_details"]
-    evaluation_names = {"is_evaluation_use", "evaluation_ranges"}
+    evaluation_names = {
+        "is_evaluation_use",
+        "evaluation_name",
+        "evaluation_group",
+        "evaluation_sub_group",
+        "evaluation_ranges",
+    }
     assert all(evaluation_names <= set(detail) for detail in queue_details)
     assert sent == {
         "birthday": "1980-01-02",
