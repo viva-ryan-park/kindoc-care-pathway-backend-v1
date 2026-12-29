@@ -7,7 +7,12 @@ from app.auth.schemas import ClientInfo, CurrentAccount
 from app.core.responses import ApiResponse, ok
 from app.evaluation_details.dependencies import get_evaluation_detail_service
 from app.evaluation_details.schemas import (
+    EvaluationAlimtalkPreviewResponse,
     EvaluationDetailResponse,
+    EvaluationDoctorNoteRequest,
+    EvaluationDoctorNoteResponse,
+    EvaluationGuideRequest,
+    EvaluationGuideResponse,
     EvaluationReviewRequest,
     EvaluationReviewResponse,
     EvaluationSendScheduleRequest,
@@ -111,3 +116,99 @@ async def schedule_evaluation_sends(
       아님, SEND_RESULT_PENDING 발송 결과를 기다림
     """
     return ok(await service.schedule_sends(checkup_result_id, request, current_account))
+
+
+@router.put(
+    "/{checkupResultId}/evaluations/{evaluationId}/doctor-note",
+    response_model=ApiResponse[EvaluationDoctorNoteResponse],
+    status_code=status.HTTP_200_OK,
+    summary="유소견 의료진 소견 저장",
+)
+async def save_evaluation_doctor_note(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId", description="검진 결과 번호")],
+    evaluation_id: Annotated[int, Path(alias="evaluationId", description="판정 번호")],
+    request: EvaluationDoctorNoteRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[EvaluationDetailService, Depends(get_evaluation_detail_service)],
+) -> ApiResponse[EvaluationDoctorNoteResponse]:
+    """검사 하나의 의료진 소견을 덮어쓴다. 비우면 지운다. 수검자에게 보내지 않는다.
+
+    검토와 발송 상태에 상관없이 쓴다. 바뀌면 감사 기록을 남긴다. 소견 글은 기록에 넣지 않는다.
+
+    - 400 VALIDATION_ERROR: 너무 긴 소견
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
+    - 404 EVALUATION_NOT_FOUND: 이 결과에 없는 판정 (재분류로 바뀐 옛 번호 포함), 분류가 끝나지
+      않았는데 판정이 없는 검사
+    - 409 EVALUATION_STATE_NOT_READY: 검사별 상태가 없음
+    """
+    return ok(
+        await service.save_doctor_note(
+            checkup_result_id, evaluation_id, request, current_account, client
+        )
+    )
+
+
+@router.put(
+    "/{checkupResultId}/evaluations/{evaluationId}/guide",
+    response_model=ApiResponse[EvaluationGuideResponse],
+    status_code=status.HTTP_200_OK,
+    summary="유소견 방문 전 안내 수정",
+)
+async def update_evaluation_guide(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId", description="검진 결과 번호")],
+    evaluation_id: Annotated[int, Path(alias="evaluationId", description="판정 번호")],
+    request: EvaluationGuideRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[EvaluationDetailService, Depends(get_evaluation_detail_service)],
+) -> ApiResponse[EvaluationGuideResponse]:
+    """검토를 마친 검사의 필수 안내와 추가 안내를 고친다. 예약·발송 상태에 상관없이 고친다.
+
+    isCenterDefault 면 필수 안내를 병원 기본 문구로도 저장한다. 경계와 질환의심은 두 등급에 함께
+    저장한다. 이미 확정한 다른 검사의 안내는 바뀌지 않는다.
+
+    - 400 VALIDATION_ERROR: 필수 안내가 비었거나 문구가 너무 김, isCenterDefault 인데
+      currentCenterDefaultTextId 가 없음
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
+    - 404 EVALUATION_NOT_FOUND: 이 결과에 없는 판정 (재분류로 바뀐 옛 번호 포함)
+    - 409 EVALUATION_GUIDE_REJECTED: 고칠 수 없음. details 에 판정 번호와 까닭(reason)을 준다.
+      LEVEL_CHANGED 다른 사람이 판정을 바꿈, NOT_REVIEWED 분류나 검토가 끝나지 않음,
+      GUIDE_NOT_READY 확정한 안내가 없음, GUIDE_CHANGED 다른 사람이 안내를 고침,
+      CENTER_DEFAULT_CHANGED 다른 사람이 병원 기본 문구를 바꿈,
+      STANDARD_MISSING 시스템 기본 문구가 없음
+    """
+    return ok(
+        await service.update_guide(checkup_result_id, evaluation_id, request, current_account)
+    )
+
+
+@router.get(
+    "/{checkupResultId}/evaluations/{evaluationId}/alimtalk-preview",
+    response_model=ApiResponse[EvaluationAlimtalkPreviewResponse],
+    status_code=status.HTTP_200_OK,
+    summary="유소견 알림톡 미리보기",
+)
+async def get_evaluation_alimtalk_preview(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId", description="검진 결과 번호")],
+    evaluation_id: Annotated[int, Path(alias="evaluationId", description="판정 번호")],
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    client: Annotated[ClientInfo, Depends(get_client_info)],
+    service: Annotated[EvaluationDetailService, Depends(get_evaluation_detail_service)],
+) -> ApiResponse[EvaluationAlimtalkPreviewResponse]:
+    """확정한 판정으로 만든 알림톡 문구와 버튼 이름. 보내지 않는다.
+
+    볼 때마다 열람 기록(VIEW)을 남긴다.
+
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
+    - 403 ACCESS_REASON_REQUIRED: 관리자가 열람 사유를 적지 않음
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
+    - 404 EVALUATION_NOT_FOUND: 이 결과에 없는 판정 (재분류로 바뀐 옛 번호 포함)
+    - 409 EVALUATION_NOT_REVIEWED: 분류나 검토가 끝나지 않았거나 확인불가
+    """
+    return ok(
+        await service.get_alimtalk_preview(
+            checkup_result_id, evaluation_id, current_account, client
+        )
+    )

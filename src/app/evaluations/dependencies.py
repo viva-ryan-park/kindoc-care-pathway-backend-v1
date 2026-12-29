@@ -19,6 +19,7 @@ from app.evaluations.service import (
     EvaluationScheduleService,
     EvaluationSendService,
     EvaluationService,
+    EvaluationSettingService,
 )
 from app.integrations.msghub.dependencies import get_msghub_client
 
@@ -56,6 +57,18 @@ def get_evaluation_review_service(
     ],
 ) -> EvaluationReviewService:
     return EvaluationReviewService(repository, evaluation_state_service, followup_service)
+
+
+def get_evaluation_setting_service(
+    repository: Annotated[EvaluationRepository, Depends(get_evaluation_repository)],
+    evaluation_state_service: Annotated[
+        EvaluationStateService, Depends(get_evaluation_state_service)
+    ],
+    followup_service: Annotated[
+        EvaluationFollowupService, Depends(get_evaluation_followup_service)
+    ],
+) -> EvaluationSettingService:
+    return EvaluationSettingService(repository, evaluation_state_service, followup_service)
 
 
 def get_evaluation_schedule_service(

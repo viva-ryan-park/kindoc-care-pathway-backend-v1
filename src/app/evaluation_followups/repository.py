@@ -80,7 +80,7 @@ class EvaluationFollowupRepository:
         return {followup.small_checkup_id: followup for followup in followups}
 
     async def save_guide(self, guide: CheckupResultEvaluationGuide) -> None:
-        """안내를 새로 넣거나, 있던 줄의 필수 문구를 바꾼다. 추가 문구는 그대로 둔다."""
+        """안내를 새로 넣거나, 있던 줄의 필수 문구와 추가 문구를 바꾼다."""
         if guide.id is None:
             await guide.save()
             return
@@ -89,6 +89,7 @@ class EvaluationFollowupRepository:
             applied_center_default_text_id=guide.applied_center_default_text_id,
             required_text=guide.required_text,
             required_text_source=guide.required_text_source,
+            additional_text=guide.additional_text,
             updated_by_id=guide.updated_by_id,
             updated_at=datetime.now(UTC),
         )
@@ -106,6 +107,30 @@ class EvaluationFollowupRepository:
             updated_by_id=followup.updated_by_id,
             updated_at=datetime.now(UTC),
         )
+
+    async def create_center_default_texts(
+        self, rows: list[EvaluationCenterDefaultText]
+    ) -> list[EvaluationCenterDefaultText]:
+        """병원 기본 문구를 새 줄로 쌓는다. 번호가 채워진 줄을 돌려준다."""
+        for row in rows:
+            await row.save()
+        return rows
+
+    async def find_doctor_note(
+        self, dispatch_id: int, small_checkup_id: int
+    ) -> CheckupResultEvaluationDoctorNote | None:
+        return await CheckupResultEvaluationDoctorNote.get_or_none(
+            dispatch_id=dispatch_id, small_checkup_id=small_checkup_id
+        )
+
+    async def save_doctor_note(self, note: CheckupResultEvaluationDoctorNote) -> None:
+        """의료진 소견을 새로 넣거나 고친다."""
+        await note.save()
+
+    async def delete_doctor_note(self, dispatch_id: int, small_checkup_id: int) -> None:
+        await CheckupResultEvaluationDoctorNote.filter(
+            dispatch_id=dispatch_id, small_checkup_id=small_checkup_id
+        ).delete()
 
     async def delete_settings(self, dispatch_id: int) -> None:
         """검사별 안내·추적 설정·의료진 소견을 모두 지운다. 트랜잭션 안에서 부른다."""

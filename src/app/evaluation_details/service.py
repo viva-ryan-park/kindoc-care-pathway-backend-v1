@@ -8,6 +8,8 @@ from tortoise.transactions import in_transaction
 
 from app.access_logs.schemas import AccessEntry
 from app.access_logs.service import AccessLogService
+from app.audit_logs.schemas import AuditEntry, account_actor
+from app.audit_logs.service import AuditLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
 from app.db.config import DEFAULT_CONNECTION
@@ -23,6 +25,7 @@ from app.db.models import (
     SmallCheckupCriteria,
 )
 from app.enums.access_logs import AccessAction
+from app.enums.audit_logs import AuditAction, AuditTargetType
 from app.enums.checkup_results import (
     EvaluationCycleSource,
     EvaluationItemSendStatus,
@@ -34,16 +37,23 @@ from app.enums.checkup_results import (
 from app.evaluation_details.exceptions import (
     CheckupResultAccessDeniedError,
     CheckupResultNotFoundError,
+    EvaluationNotFoundError,
+    EvaluationNotReviewedError,
 )
 from app.evaluation_details.repository import EvaluationDetailRepository
 from app.evaluation_details.schemas import (
+    EvaluationAlimtalkPreviewResponse,
     EvaluationChanger,
     EvaluationCyclePreset,
     EvaluationDetailItem,
     EvaluationDetailResponse,
+    EvaluationDoctorNoteRequest,
+    EvaluationDoctorNoteResponse,
     EvaluationFollowup,
     EvaluationFromTodayPreset,
     EvaluationGuide,
+    EvaluationGuideRequest,
+    EvaluationGuideResponse,
     EvaluationItemCategory,
     EvaluationLatestStateChange,
     EvaluationPatient,
@@ -68,12 +78,20 @@ from app.evaluation_followups.service import (
     select_guide,
 )
 from app.evaluation_states.service import EvaluationStateService, ItemStatus, derive_patient_status
-from app.evaluations.schemas import EvaluationReviewData, EvaluationSendScheduleData
+from app.evaluations.schemas import (
+    DoctorNoteChange,
+    EvaluationGuideData,
+    EvaluationReviewData,
+    EvaluationSendScheduleData,
+)
 from app.evaluations.service import (
     CONFIRMABLE_EVALUATION_STATES,
     EvaluationReviewService,
     EvaluationScheduleService,
+    EvaluationSettingService,
     find_visible_account,
+    get_alimtalk_guide,
+    is_confirmable,
 )
 from app.lib.normal_ranges import get_normal_range
 from app.lib.timezones import KST, to_kst
@@ -119,6 +137,8 @@ class EvaluationDetailService:
         followup_service: EvaluationFollowupService,
         review_service: EvaluationReviewService,
         schedule_service: EvaluationScheduleService,
+        setting_service: EvaluationSettingService,
+        audit_service: AuditLogService,
         *,
         allows_same_day_send: bool = False,
     ) -> None:
@@ -129,6 +149,8 @@ class EvaluationDetailService:
         self.followup_service = followup_service
         self.review_service = review_service
         self.schedule_service = schedule_service
+        self.setting_service = setting_service
+        self.audit_service = audit_service
         # 운영은 내일부터 발송일을 고른다. 다른 환경은 오늘도 고른다
         self.allows_same_day_send = allows_same_day_send
 
@@ -146,15 +168,7 @@ class EvaluationDetailService:
         async with in_transaction(DEFAULT_CONNECTION):
             dispatch = await self._find_dispatch(checkup_result_id, accessible_center_ids)
             response = await self._build_detail(dispatch, accessible_center_ids)
-        await self.access_log_service.record(
-            AccessEntry(
-                action=AccessAction.VIEW,
-                account=account,
-                checkup_result_id=checkup_result_id,
-                ip_address=client.ip_address,
-                user_agent=client.user_agent,
-            )
-        )
+        await self._record_view(checkup_result_id, account, client)
         return response
 
     async def review_evaluations(
@@ -217,6 +231,145 @@ class EvaluationDetailService:
             account_id=account.id,
         )
         return EvaluationSendScheduleResponse(items=items)
+
+    async def save_doctor_note(
+        self,
+        checkup_result_id: int,
+        evaluation_id: int,
+        request: EvaluationDoctorNoteRequest,
+        account: CurrentAccount,
+        client: ClientInfo,
+    ) -> EvaluationDoctorNoteResponse:
+        """검사 하나의 의료진 소견을 덮어쓴다. 바뀌었으면 감사 기록을 같은 트랜잭션에 남긴다.
+
+        거절하는 경우는 EvaluationSettingService.save_doctor_note 와 같다.
+        """
+        accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
+        async with in_transaction(DEFAULT_CONNECTION):
+            change = await self.setting_service.save_doctor_note(
+                checkup_result_id,
+                evaluation_id,
+                request.doctor_note,
+                account_id=account.id,
+                accessible_center_ids=accessible_center_ids,
+            )
+            if change.old_note != change.new_note:
+                await self._record_doctor_note(checkup_result_id, change, account, client)
+        logger.info(
+            "evaluation_doctor_note_saved",
+            checkup_result_id=checkup_result_id,
+            evaluation_id=evaluation_id,
+            account_id=account.id,
+        )
+        return EvaluationDoctorNoteResponse(
+            evaluation_id=evaluation_id, doctor_note=change.new_note
+        )
+
+    async def update_guide(
+        self,
+        checkup_result_id: int,
+        evaluation_id: int,
+        request: EvaluationGuideRequest,
+        account: CurrentAccount,
+    ) -> EvaluationGuideResponse:
+        """검사 하나의 방문 전 안내를 고치고, 그 검사를 상세와 같은 모양으로 준다.
+
+        거절하는 경우는 EvaluationSettingService.update_guide 와 같다.
+        """
+        accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
+        async with in_transaction(DEFAULT_CONNECTION):
+            await self.setting_service.update_guide(
+                checkup_result_id,
+                evaluation_id,
+                _to_guide_data(request),
+                account_id=account.id,
+                accessible_center_ids=accessible_center_ids,
+            )
+            [item] = await self._build_changed_items(
+                checkup_result_id, {evaluation_id}, accessible_center_ids, datetime.now(KST).date()
+            )
+        logger.info(
+            "evaluation_guide_updated",
+            checkup_result_id=checkup_result_id,
+            evaluation_id=evaluation_id,
+            account_id=account.id,
+        )
+        return EvaluationGuideResponse(item=item)
+
+    async def get_alimtalk_preview(
+        self,
+        checkup_result_id: int,
+        evaluation_id: int,
+        account: CurrentAccount,
+        client: ClientInfo,
+    ) -> EvaluationAlimtalkPreviewResponse:
+        """확정한 판정으로 만든 알림톡. 보내지 않는다.
+
+        수검자 이름과 검사 이름이 들어 있어 상세처럼 열람 기록에 VIEW 를 남긴다.
+
+        - 없는 결과: CheckupResultNotFoundError (404)
+        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
+        - 이 결과에 없는 판정: EvaluationNotFoundError (404)
+        - 분류나 검토가 끝나지 않았거나 확인불가: EvaluationNotReviewedError (409)
+        - 관리자가 열람 사유를 적지 않음: AccessReasonRequiredError (403)
+        """
+        accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
+        details = [{"evaluationId": evaluation_id}]
+        async with in_transaction(DEFAULT_CONNECTION):
+            dispatch = await self._find_dispatch(checkup_result_id, accessible_center_ids)
+            if not await is_confirmable(self.evaluation_state_service, dispatch):
+                raise EvaluationNotReviewedError(details=details)
+            evaluations = await self.repository.find_managed_evaluations(dispatch.id)
+            evaluation = next((row for row in evaluations if row.id == evaluation_id), None)
+            if evaluation is None:
+                raise EvaluationNotFoundError(details=details)
+            confirmed_ids = await self.evaluation_state_service.find_confirmed_small_checkup_ids(
+                dispatch.id
+            )
+        if evaluation.level is None or evaluation.small_checkup_id not in confirmed_ids:
+            raise EvaluationNotReviewedError(details=details)
+        await self._record_view(checkup_result_id, account, client)
+        return _to_alimtalk_preview(dispatch, evaluation.small_checkup.name, evaluation.level)
+
+    async def _record_view(
+        self, checkup_result_id: int, account: CurrentAccount, client: ClientInfo
+    ) -> None:
+        await self.access_log_service.record(
+            AccessEntry(
+                action=AccessAction.VIEW,
+                account=account,
+                checkup_result_id=checkup_result_id,
+                ip_address=client.ip_address,
+                user_agent=client.user_agent,
+            )
+        )
+
+    async def _record_doctor_note(
+        self,
+        checkup_result_id: int,
+        change: DoctorNoteChange,
+        account: CurrentAccount,
+        client: ClientInfo,
+    ) -> None:
+        """소견 글은 건강정보라 넣지 않고, 어느 검사에 소견이 있었는지만 남긴다."""
+        await self.audit_service.record(
+            AuditEntry(
+                action=AuditAction.EVALUATION_DOCTOR_NOTE_UPDATED,
+                actor=account_actor(account),
+                target_type=AuditTargetType.CHECKUP_RESULT,
+                target_id=str(checkup_result_id),
+                before_value={
+                    "small_checkup_code": change.small_checkup_code,
+                    "has_doctor_note": change.old_note is not None,
+                },
+                after_value={
+                    "small_checkup_code": change.small_checkup_code,
+                    "has_doctor_note": change.new_note is not None,
+                },
+                ip_address=client.ip_address,
+                user_agent=client.user_agent,
+            )
+        )
 
     async def _build_changed_items(
         self,
@@ -382,6 +535,46 @@ def _to_schedule_data(item: EvaluationSendScheduleItem) -> EvaluationSendSchedul
         current_followup_updated_at=item.current_followup_updated_at,
         send_date=item.send_date,
         cycle_months=item.cycle_months,
+    )
+
+
+def _to_guide_data(request: EvaluationGuideRequest) -> EvaluationGuideData:
+    return EvaluationGuideData(
+        current_level=request.current_level,
+        current_guide_updated_at=request.current_guide_updated_at,
+        required_text=request.required_text,
+        additional_text=request.additional_text,
+        is_center_default=request.is_center_default,
+        current_center_default_text_id=request.current_center_default_text_id,
+    )
+
+
+def _to_alimtalk_preview(
+    dispatch: CheckupResultDispatch, small_checkup_name: str, level: EvaluationLevel
+) -> EvaluationAlimtalkPreviewResponse:
+    """병원 대표번호가 없으면 문의 줄을 뺀다."""
+    checkup_result = dispatch.checkup_result
+    center = checkup_result.center
+    checkup_date = to_kst(checkup_result.checkup_date).date().isoformat()
+    guide = get_alimtalk_guide(level)
+    tel = (center.tel or "").strip()
+    lines = [
+        f"{checkup_result.target_name}님, 안녕하세요.",
+        f"{checkup_date} {center.name_kor} 검진 결과에 따라 {guide.guide_type} 시기를 안내드려요.",
+        "",
+        f"■ 검사항목 : {small_checkup_name}",
+        f"■ 방문 전 준비 : {guide.preparation}",
+        *([f"■ 문의 : {tel}"] if tel else []),
+        "",
+        "※ 방문 시 신분증을 지참해 주세요.",
+        "▶ 아래 3D 유소견 보고서 보기를 통해, 유소견 확인과 추가로 필요한 검사를 "
+        "확인 할 수 있어요.",
+    ]
+    return EvaluationAlimtalkPreviewResponse(
+        emphasis_subtitle="건강검진 결과 안내",
+        emphasis_title=f"{guide.guide_type} 안내",
+        body="\n".join(lines),
+        buttons=["3D 유소견 보고서 보기", "권장 검사 확인하기"],
     )
 
 

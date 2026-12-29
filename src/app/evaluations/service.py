@@ -3,6 +3,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from typing import NamedTuple
 
 from loguru import logger
 from tortoise.transactions import in_transaction
@@ -16,6 +17,7 @@ from app.db.models import (
     CheckupResultDispatch,
     CheckupResultEvaluation,
     CheckupResultEvaluationFollowup,
+    CheckupResultEvaluationGuide,
     CheckupResultEvaluationSendSchedule,
     CheckupResultEvaluationState,
     EvaluationCycle,
@@ -26,6 +28,7 @@ from app.enums.checkup_results import (
     CONFIRMED_EVALUATION_STATES,
     EvaluationCancelReason,
     EvaluationEventType,
+    EvaluationGuideRejectReason,
     EvaluationItemSendStatus,
     EvaluationLevel,
     EvaluationReviewBlockReason,
@@ -36,8 +39,10 @@ from app.enums.checkup_results import (
     EvaluationState,
 )
 from app.evaluation_followups.service import (
+    Editor,
     EvaluationFollowupService,
     EvaluationStandards,
+    GuideEdit,
     ScheduleChoice,
     SeenTexts,
     find_cycle_reject_reason,
@@ -52,6 +57,7 @@ from app.evaluation_states.service import EvaluationStateService
 from app.evaluations.exceptions import (
     CheckupResultAccessDeniedError,
     CheckupResultNotFoundError,
+    EvaluationGuideRejectedError,
     EvaluationNotConfirmableError,
     EvaluationNotFoundError,
     EvaluationNotSchedulableError,
@@ -61,9 +67,12 @@ from app.evaluations.exceptions import (
     EvaluationSendDateError,
     EvaluationSendNotReservedError,
     EvaluationSendScheduleChangedError,
+    EvaluationStateNotReadyError,
 )
 from app.evaluations.repository import EvaluationRepository
 from app.evaluations.schemas import (
+    DoctorNoteChange,
+    EvaluationGuideData,
     EvaluationRegistrant,
     EvaluationReviewData,
     EvaluationSendScheduleCancelRequest,
@@ -331,10 +340,7 @@ class EvaluationReviewService:
 
     async def _check_confirmable(self, dispatch: CheckupResultDispatch) -> None:
         """AI 처리가 실패한 결과에 남은 판정은 앞 분류의 것이라 받지 않는다."""
-        if dispatch.evaluation_state in CONFIRMABLE_EVALUATION_STATES or (
-            dispatch.evaluation_state == EvaluationState.AI_FAILURE
-            and await self.evaluation_state_service.is_all_unresolved(dispatch.id)
-        ):
+        if await is_confirmable(self.evaluation_state_service, dispatch):
             return
         raise EvaluationNotConfirmableError(
             details=[{"evaluationState": dispatch.evaluation_state}]
@@ -407,6 +413,162 @@ class EvaluationReviewService:
             key in judged_ids and state.review_status == EvaluationReviewStatus.PENDING
             for key, state in states.items()
         )
+
+
+async def is_confirmable(
+    evaluation_state_service: EvaluationStateService, dispatch: CheckupResultDispatch
+) -> bool:
+    """분류가 끝났는지. AI 가 모든 검사를 판정하지 못한 분류실패도 끝난 것이다."""
+    return dispatch.evaluation_state in CONFIRMABLE_EVALUATION_STATES or (
+        dispatch.evaluation_state == EvaluationState.AI_FAILURE
+        and await evaluation_state_service.is_all_unresolved(dispatch.id)
+    )
+
+
+class EvaluationSettingService:
+    """검사 하나의 의료진 소견과 방문 전 안내를 고친다. 트랜잭션 안에서 부른다."""
+
+    def __init__(
+        self,
+        repository: EvaluationRepository,
+        evaluation_state_service: EvaluationStateService,
+        followup_service: EvaluationFollowupService,
+    ) -> None:
+        self.repository = repository
+        self.evaluation_state_service = evaluation_state_service
+        self.followup_service = followup_service
+
+    async def save_doctor_note(
+        self,
+        checkup_result_id: int,
+        evaluation_id: int,
+        doctor_note: str | None,
+        *,
+        account_id: int,
+        accessible_center_ids: list[int] | None,
+    ) -> DoctorNoteChange:
+        """의료진 소견을 덮어쓴다. 검토·발송 상태와 상관없이 쓴다. None 이면 지운다.
+
+        거절하는 경우
+        - 없는 결과: CheckupResultNotFoundError (404)
+        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
+        - 이 결과에 없는 판정: EvaluationNotFoundError (404)
+        - 분류가 끝나지 않았는데 판정이 없는 검사: EvaluationNotFoundError (404)
+        - 검사별 상태가 없음: EvaluationStateNotReadyError (409)
+        """
+        dispatch, evaluation = await self._find_locked(
+            checkup_result_id, evaluation_id, accessible_center_ids
+        )
+        details = [{"evaluationId": evaluation_id}]
+        if evaluation.level is None and not await is_confirmable(
+            self.evaluation_state_service, dispatch
+        ):
+            raise EvaluationNotFoundError(details=details)
+        key = evaluation.small_checkup_id
+        if key not in await self.evaluation_state_service.find_states(dispatch.id):
+            raise EvaluationStateNotReadyError(details=details)
+        old_note = await self.followup_service.save_doctor_note(
+            dispatch.id, key, doctor_note, account_id
+        )
+        return DoctorNoteChange(evaluation.small_checkup.code, old_note, doctor_note)
+
+    async def update_guide(
+        self,
+        checkup_result_id: int,
+        evaluation_id: int,
+        data: EvaluationGuideData,
+        *,
+        account_id: int,
+        accessible_center_ids: list[int] | None,
+    ) -> None:
+        """검토를 마친 검사의 안내를 고친다. 예약·발송 상태와 상관없이 고친다.
+
+        거절하는 경우
+        - 없는 결과: CheckupResultNotFoundError (404)
+        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
+        - 이 결과에 없는 판정: EvaluationNotFoundError (404)
+        - 고칠 수 없음: EvaluationGuideRejectedError (409)
+        """
+        dispatch, evaluation = await self._find_locked(
+            checkup_result_id, evaluation_id, accessible_center_ids
+        )
+        key, level = evaluation.small_checkup_id, evaluation.level
+        if level is None or level != data.current_level:
+            raise EvaluationGuideRejectedError(
+                evaluation_id, EvaluationGuideRejectReason.LEVEL_CHANGED
+            )
+        # 다시 분류하는 중에는 검토 완료 기록이 남아 있어도 안내가 곧 지워진다
+        if not await is_confirmable(
+            self.evaluation_state_service, dispatch
+        ) or key not in await self.evaluation_state_service.find_confirmed_small_checkup_ids(
+            dispatch.id
+        ):
+            raise EvaluationGuideRejectedError(
+                evaluation_id, EvaluationGuideRejectReason.NOT_REVIEWED
+            )
+        guide = await self.followup_service.find_guide(dispatch.id, key)
+        center_id = dispatch.checkup_result.center_id
+        standards = await self.followup_service.find_standards(center_id, [key])
+        reason = _find_guide_reject_reason(data, guide, key, level, standards)
+        if guide is None or reason is not None:
+            raise EvaluationGuideRejectedError(
+                evaluation_id, reason or EvaluationGuideRejectReason.GUIDE_NOT_READY
+            )
+        editor = Editor(account_id, str(uuid.uuid4()))
+        events = await self.followup_service.save_guide_edit(
+            guide,
+            GuideEdit(data.required_text, data.additional_text, data.is_center_default),
+            level,
+            center_id=center_id,
+            standards=standards,
+            editor=editor,
+        )
+        await self.evaluation_state_service.record_events(
+            dispatch.id, events, request_id=editor.request_id
+        )
+
+    async def _find_locked(
+        self,
+        checkup_result_id: int,
+        evaluation_id: int,
+        accessible_center_ids: list[int] | None,
+    ) -> tuple[CheckupResultDispatch, CheckupResultEvaluation]:
+        """진행 상태를 잠그고 판정을 읽는다.
+
+        센터 줄도 함께 잠겨, 같은 센터의 병원 기본 문구는 한 번에 하나씩 저장된다.
+        """
+        dispatch = _check_dispatch_access(
+            await self.repository.find_dispatch_for_update(checkup_result_id),
+            accessible_center_ids,
+        )
+        evaluations = await self.repository.find_managed_evaluations(dispatch.id, [evaluation_id])
+        if evaluation_id not in evaluations:
+            raise EvaluationNotFoundError(details=[{"evaluationId": evaluation_id}])
+        return dispatch, evaluations[evaluation_id]
+
+
+def _find_guide_reject_reason(
+    data: EvaluationGuideData,
+    guide: CheckupResultEvaluationGuide | None,
+    small_checkup_id: int,
+    level: EvaluationLevel,
+    standards: EvaluationStandards,
+) -> EvaluationGuideRejectReason | None:
+    """검토를 마친 검사의 안내를 고칠 수 없는 까닭. 할 수 있으면 None."""
+    if guide is None:
+        return EvaluationGuideRejectReason.GUIDE_NOT_READY
+    # 화면은 초까지만 받는다
+    if guide.updated_at.replace(microsecond=0) != data.current_guide_updated_at:
+        return EvaluationGuideRejectReason.GUIDE_CHANGED
+    if select_guide(small_checkup_id, level, standards.default_texts, []) is None:
+        logger.error("evaluation_standard_missing", small_checkup_id=small_checkup_id, level=level)
+        return EvaluationGuideRejectReason.STANDARD_MISSING
+    center = latest_center_default_text(small_checkup_id, level, standards.center_default_texts)
+    if data.is_center_default and data.current_center_default_text_id != (
+        None if center is None else center.id
+    ):
+        return EvaluationGuideRejectReason.CENTER_DEFAULT_CHANGED
+    return None
 
 
 def _find_review_block_reason(
@@ -1233,6 +1395,21 @@ def _expand_send_schedule_events(
     return events
 
 
+class AlimtalkGuide(NamedTuple):
+    """판정으로 정하는 알림톡 문구."""
+
+    # 검사 구분
+    guide_type: str
+    # 방문 전 준비 안내
+    preparation: str
+
+
+def get_alimtalk_guide(level: EvaluationLevel) -> AlimtalkGuide:
+    if level == EvaluationLevel.LOW:
+        return AlimtalkGuide("정기검사", "다음 정기 검진 때 함께 확인해요")
+    return AlimtalkGuide("추적검사", "병원의 검사 준비 안내가 있어요. 보고서에서 꼭 확인해 주세요")
+
+
 def build_alimtalk_kv(
     schedule: CheckupResultEvaluationSendSchedule, adoc_web_url: str | None
 ) -> dict[str, str]:
@@ -1244,7 +1421,7 @@ def build_alimtalk_kv(
     checkup_result = schedule.dispatch.checkup_result
     center = checkup_result.center
     host = (adoc_web_url or "").split("://", 1)[-1].rstrip("/")
-    is_normal = schedule.level == EvaluationLevel.LOW
+    guide = get_alimtalk_guide(schedule.level)
     return {
         "name": checkup_result.target_name,
         "confirm_date": to_kst(checkup_result.checkup_date).date().isoformat(),
@@ -1252,10 +1429,6 @@ def build_alimtalk_kv(
         "center_tel": center.tel,
         "evaluation_checkup": schedule.small_checkup.name,
         "hospital_additional_list": f"{host}/hospital/list/{center.code}?",
-        "guide_type": "정기검사" if is_normal else "추적검사",
-        "preparation": (
-            "다음 정기 검진 때 함께 확인해요"
-            if is_normal
-            else "병원의 검사 준비 안내가 있어요. 보고서에서 꼭 확인해 주세요"
-        ),
+        "guide_type": guide.guide_type,
+        "preparation": guide.preparation,
     }

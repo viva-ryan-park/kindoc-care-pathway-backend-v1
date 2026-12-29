@@ -6,11 +6,12 @@ EvaluationFollowupService 가 확정한 검사의 안내와 추적 설정을 저
 
 from calendar import monthrange
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Any, NamedTuple
 
 from app.db.models import (
+    CheckupResultEvaluationDoctorNote,
     CheckupResultEvaluationFollowup,
     CheckupResultEvaluationGuide,
     EvaluationCenterDefaultText,
@@ -29,6 +30,7 @@ from app.enums.checkup_results import (
 )
 from app.evaluation_followups.repository import EvaluationFollowupRepository
 from app.evaluation_states.schemas import EvaluationEventData
+from app.lib.texts import normalize_text
 
 # 고를 수 있는 추적 주기(개월)와 다시 검사할 날보다 먼저 보내는 일수. 0 은 즉시다
 LEAD_DAYS_BY_CYCLE_MONTHS = {0: 0, 1: 0, 3: 14, 6: 14, 9: 14, 12: 45}
@@ -48,6 +50,30 @@ class SelectedGuide(NamedTuple):
         if self.center_default_text_id is None:
             return EvaluationRequiredTextSource.DEFAULT
         return EvaluationRequiredTextSource.CENTER_DEFAULT
+
+
+class TextOrigin(NamedTuple):
+    """필수 문구의 원본과 출처."""
+
+    default_text_id: int
+    center_default_text_id: int | None
+    source: EvaluationRequiredTextSource
+
+
+class GuideEdit(NamedTuple):
+    """담당자가 고친 안내. 문구는 모두 normalize_text 를 거친 값이다."""
+
+    required_text: str
+    additional_text: str | None
+    # 필수 문구를 병원 기본 문구로도 저장하는지
+    is_center_default: bool
+
+
+class Editor(NamedTuple):
+    """고친 사람과 요청 번호. 이벤트와 병원 기본 문구에 함께 남긴다."""
+
+    account_id: int
+    request_id: str
 
 
 class SendPlan(NamedTuple):
@@ -153,6 +179,7 @@ class EvaluationFollowupService:
                 guide.updated_by_id = account_id
                 if old_guide is not None:
                     guide.id = old_guide.id
+                    guide.additional_text = old_guide.additional_text
                     events += _build_change_events(
                         EvaluationEventType.REQUIRED_TEXT_CHANGED,
                         small_checkup_id,
@@ -182,6 +209,127 @@ class EvaluationFollowupService:
                 )
             await self.repository.save_followup(followup)
         return events
+
+    async def find_guide(
+        self, dispatch_id: int, small_checkup_id: int
+    ) -> CheckupResultEvaluationGuide | None:
+        """확정한 안내. 없으면 None."""
+        return (await self.repository.find_guides(dispatch_id)).get(small_checkup_id)
+
+    async def save_guide_edit(
+        self,
+        guide: CheckupResultEvaluationGuide,
+        edit: GuideEdit,
+        level: EvaluationLevel,
+        *,
+        center_id: int,
+        standards: EvaluationStandards,
+        editor: Editor,
+    ) -> list[EvaluationEventData]:
+        """고친 안내를 저장하고, 고르면 필수 문구를 병원 기본 문구로도 저장한다.
+
+        달라진 값만 저장한다. 바뀐 것의 이벤트를 돌려준다. 이벤트 저장은 부른 쪽이 한다.
+        진행 상태를 잠근 트랜잭션 안에서, 시스템 기본 문구가 있는 검사와 등급만 넘긴다.
+        """
+        key = guide.small_checkup_id
+        events = []
+        if edit.is_center_default:
+            rows = await self._save_center_default_texts(
+                center_id, key, level, edit.required_text, standards, editor
+            )
+            if rows:
+                standards = replace(standards, center_default_texts=rows)
+                events.append(
+                    EvaluationEventData(
+                        EvaluationEventType.CENTER_DEFAULT_TEXT_SAVED,
+                        small_checkup_id=key,
+                        account_id=editor.account_id,
+                        detail={"center_default_text_ids": [row.id for row in rows]},
+                    )
+                )
+
+        old_required = _describe_guide(guide) | {"required_text": guide.required_text}
+        old_additional = guide.additional_text
+        origin = find_text_origin(edit, guide, level, standards)
+        guide.applied_default_text_id = origin.default_text_id
+        guide.applied_center_default_text_id = origin.center_default_text_id
+        guide.required_text_source = origin.source
+        # 저장된 문구에 공백이나 CRLF 가 남아 있어도 내용이 같으면 고친 것으로 보지 않는다
+        if normalize_text(guide.required_text) != edit.required_text:
+            guide.required_text = edit.required_text
+        if (normalize_text(old_additional or "") or None) != edit.additional_text:
+            guide.additional_text = edit.additional_text
+        changes = _build_change_events(
+            EvaluationEventType.REQUIRED_TEXT_CHANGED,
+            key,
+            editor.account_id,
+            (old_required, _describe_guide(guide) | {"required_text": guide.required_text}),
+        ) + _build_change_events(
+            EvaluationEventType.ADDITIONAL_TEXT_CHANGED,
+            key,
+            editor.account_id,
+            (old_additional, guide.additional_text),
+        )
+        if changes:
+            guide.updated_by_id = editor.account_id
+            await self.repository.save_guide(guide)
+        return events + changes
+
+    async def _save_center_default_texts(
+        self,
+        center_id: int,
+        small_checkup_id: int,
+        level: EvaluationLevel,
+        text: str,
+        standards: EvaluationStandards,
+        editor: Editor,
+    ) -> list[EvaluationCenterDefaultText]:
+        """문구를 함께 쓰는 등급에 새 줄을 쌓고 돌려준다. 모두 이미 같은 문구면 쌓지 않는다."""
+        levels = _find_shared_levels(level)
+        current = [
+            latest_center_default_text(small_checkup_id, row_level, standards.center_default_texts)
+            for row_level in levels
+        ]
+        if all(
+            row is not None and row.text is not None and normalize_text(row.text) == text
+            for row in current
+        ):
+            return []
+        return await self.repository.create_center_default_texts(
+            [
+                EvaluationCenterDefaultText(
+                    center_id=center_id,
+                    small_checkup_id=small_checkup_id,
+                    level=row_level,
+                    text=text,
+                    created_by_id=editor.account_id,
+                    request_id=editor.request_id,
+                )
+                for row_level in levels
+            ]
+        )
+
+    async def save_doctor_note(
+        self, dispatch_id: int, small_checkup_id: int, doctor_note: str | None, account_id: int
+    ) -> str | None:
+        """의료진 소견을 덮어쓰고 앞 소견을 돌려준다. None 이면 지운다. 같으면 저장하지 않는다.
+
+        진행 상태를 잠근 트랜잭션 안에서 부른다.
+        """
+        saved = await self.repository.find_doctor_note(dispatch_id, small_checkup_id)
+        old_note = None if saved is None else saved.doctor_note
+        if doctor_note == old_note:
+            return old_note
+        if doctor_note is None:
+            await self.repository.delete_doctor_note(dispatch_id, small_checkup_id)
+            return old_note
+        note = saved or CheckupResultEvaluationDoctorNote(
+            dispatch_id=dispatch_id, small_checkup_id=small_checkup_id
+        )
+        note.doctor_note = doctor_note
+        note.updated_by_id = account_id
+        await self.repository.save_doctor_note(note)
+        return old_note
 
     async def find_followups(self, dispatch_id: int) -> dict[int, CheckupResultEvaluationFollowup]:
         """소분류 번호 → 확정한 추적 설정."""
@@ -256,7 +404,7 @@ def _build_change_events(
     event_type: EvaluationEventType,
     small_checkup_id: int,
     account_id: int,
-    values: tuple[dict[str, Any], dict[str, Any]],
+    values: tuple[Any, Any],
 ) -> list[EvaluationEventData]:
     """바뀌기 전과 뒤 값이 다르면 이벤트 하나, 같으면 빈 목록."""
     before, after = values
@@ -288,6 +436,51 @@ def _describe_followup(followup: CheckupResultEvaluationFollowup) -> dict[str, A
         "cycle_source": followup.cycle_source,
         "custom_send_date": None if send_date is None else send_date.isoformat(),
     }
+
+
+def find_text_origin(
+    edit: GuideEdit,
+    guide: CheckupResultEvaluationGuide,
+    level: EvaluationLevel,
+    standards: EvaluationStandards,
+) -> TextOrigin:
+    """고친 필수 문구의 원본과 출처. guide 는 고치기 전 안내다.
+
+    저장된 문구 그대로면 출처도 그대로다. 아니면 병원 기본 문구 → 시스템 기본 문구 → 직접 고친
+    문구 순으로 본다. 직접 고친 문구는 앞 원본을 남긴다. 병원 기본 문구로도 저장했으면 standards
+    에 그 줄이 있어야 한다.
+    """
+    saved = TextOrigin(
+        guide.applied_default_text_id,
+        guide.applied_center_default_text_id,
+        guide.required_text_source,
+    )
+    if not edit.is_center_default and edit.required_text == normalize_text(guide.required_text):
+        return saved
+    default = select_guide(guide.small_checkup_id, level, standards.default_texts, [])
+    if default is None:
+        raise ValueError(f"기본 안내 문구가 없습니다: {guide.small_checkup_id} {level}")
+    center = latest_center_default_text(
+        guide.small_checkup_id, level, standards.center_default_texts
+    )
+    if (
+        center is not None
+        and center.text is not None
+        and edit.required_text == normalize_text(center.text)
+    ):
+        return TextOrigin(
+            default.default_text_id, center.id, EvaluationRequiredTextSource.CENTER_DEFAULT
+        )
+    if edit.required_text == normalize_text(default.text):
+        return TextOrigin(default.default_text_id, None, EvaluationRequiredTextSource.DEFAULT)
+    return saved._replace(source=EvaluationRequiredTextSource.CUSTOM)
+
+
+def _find_shared_levels(level: EvaluationLevel) -> list[EvaluationLevel]:
+    """병원 기본 문구를 함께 저장하는 등급. 경계와 질환의심은 같은 문구를 쓴다."""
+    if level == EvaluationLevel.LOW:
+        return [level]
+    return [EvaluationLevel.MEDIUM, EvaluationLevel.HIGH]
 
 
 def is_text_changed(

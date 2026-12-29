@@ -304,6 +304,23 @@ class EvaluationScheduleRejectReason(StrEnum):
     SEND_RESULT_PENDING = "SEND_RESULT_PENDING"
 
 
+class EvaluationGuideRejectReason(StrEnum):
+    """유소견 검사 하나의 안내 수정을 받지 않은 까닭."""
+
+    # 화면이 본 판정과 지금 판정이 다름
+    LEVEL_CHANGED = "LEVEL_CHANGED"
+    # 분류나 검토가 끝나지 않음
+    NOT_REVIEWED = "NOT_REVIEWED"
+    # 확정한 안내가 저장돼 있지 않음
+    GUIDE_NOT_READY = "GUIDE_NOT_READY"
+    # 화면이 본 안내가 그사이 바뀜
+    GUIDE_CHANGED = "GUIDE_CHANGED"
+    # 화면이 본 병원 기본 문구가 그사이 바뀜
+    CENTER_DEFAULT_CHANGED = "CENTER_DEFAULT_CHANGED"
+    # 시스템 기본 문구가 없음
+    STANDARD_MISSING = "STANDARD_MISSING"
+
+
 class EvaluationPatientState(StrEnum):
     """유소견 현황에 보이는 수검자 한 명의 상태. 저장하지 않고 계산한다."""
 

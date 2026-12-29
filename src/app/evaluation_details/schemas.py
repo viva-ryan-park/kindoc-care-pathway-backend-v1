@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from app.core.schemas import KstDatetime, RequestSchema, Schema
 from app.enums.checkup_results import (
@@ -17,6 +17,11 @@ from app.enums.checkup_results import (
     EvaluationSendDateSource,
     ReservationType,
 )
+from app.lib.texts import normalize_text
+
+# DB 의 TEXT 칸에 들어가는 길이
+_TEXT_MAX_BYTES = 65_535
+_ADDITIONAL_TEXT_MAX_LENGTH = 200
 
 
 class EvaluationCyclePreset(Schema):
@@ -282,6 +287,94 @@ class EvaluationSendScheduleResponse(Schema):
     items: list[EvaluationDetailItem] = Field(
         description="발송일을 지정한 검사들. 상세의 items 와 같은 모양"
     )
+
+
+class EvaluationDoctorNoteRequest(RequestSchema):
+    doctor_note: str | None = Field(
+        description="의료진 소견. 앞뒤 공백은 지운다. null 이거나 공백뿐이면 소견을 지운다. "
+        "UTF-8 65,535바이트까지"
+    )
+
+    @field_validator("doctor_note")
+    @classmethod
+    def _normalize_doctor_note(cls, value: str | None) -> str | None:
+        note = (value or "").strip()
+        _check_text_bytes(note, "의료진 소견은")
+        return note or None
+
+
+class EvaluationDoctorNoteResponse(Schema):
+    evaluation_id: int = Field(description="판정 번호")
+    doctor_note: str | None = Field(description="저장한 의료진 소견. 지웠으면 null")
+
+
+class EvaluationGuideRequest(RequestSchema):
+    """검사 하나의 방문 전 안내. 필수 안내와 추가 안내를 함께 바꾼다."""
+
+    current_level: EvaluationLevel = Field(
+        description="화면이 본 판정 등급. 상세의 items[].level. 지금 등급과 다르면 409"
+    )
+    current_guide_updated_at: KstDatetime | None = Field(
+        description="화면이 본 안내의 수정 시각. 상세의 items[].guide.updatedAt. "
+        "그 뒤에 바뀌었으면 409"
+    )
+    required_text: str = Field(
+        description="필수 안내. 앞뒤 공백은 지운다. 공백뿐이면 400. UTF-8 65,535바이트까지"
+    )
+    additional_text: str | None = Field(
+        description="추가 안내. 앞뒤 공백은 지운다. null 이거나 공백뿐이면 지운다. 200자까지"
+    )
+    is_center_default: bool = Field(
+        default=False,
+        description="필수 안내를 병원 기본 문구로도 저장할지. "
+        "경계와 질환의심은 두 등급에 함께 저장한다",
+    )
+    current_center_default_text_id: int | None = Field(
+        default=None,
+        description="화면이 본 병원 기본 문구. 상세의 items[].guide.centerDefaultTextId. "
+        "isCenterDefault 가 true 면 꼭 보내고(없으면 null), 지금 번호와 다르면 409",
+    )
+
+    @field_validator("required_text")
+    @classmethod
+    def _normalize_required_text(cls, value: str) -> str:
+        text = normalize_text(value)
+        if not text:
+            raise ValueError("필수 안내를 입력해 주세요.")
+        _check_text_bytes(text, "필수 안내는")
+        return text
+
+    @field_validator("additional_text")
+    @classmethod
+    def _normalize_additional_text(cls, value: str | None) -> str | None:
+        text = normalize_text(value or "")
+        if len(text) > _ADDITIONAL_TEXT_MAX_LENGTH:
+            raise ValueError(f"추가 안내는 {_ADDITIONAL_TEXT_MAX_LENGTH}자를 넘을 수 없습니다.")
+        return text or None
+
+    @model_validator(mode="after")
+    def _check_center_default_text(self) -> Self:
+        if self.is_center_default and "current_center_default_text_id" not in self.model_fields_set:
+            raise ValueError("currentCenterDefaultTextId 가 필요합니다.")
+        return self
+
+
+class EvaluationGuideResponse(Schema):
+    item: EvaluationDetailItem = Field(description="고친 검사. 상세의 items 와 같은 모양")
+
+
+class EvaluationAlimtalkPreviewResponse(Schema):
+    """수검자가 받을 유소견 알림톡."""
+
+    emphasis_subtitle: str = Field(description="강조 표기의 보조 문구")
+    emphasis_title: str = Field(description="강조 표기의 제목")
+    body: str = Field(description="본문. 줄바꿈은 LF")
+    buttons: list[str] = Field(description="버튼 이름. 보이는 순서")
+
+
+def _check_text_bytes(text: str, label: str) -> None:
+    if len(text.encode()) > _TEXT_MAX_BYTES:
+        raise ValueError(f"{label} UTF-8 {_TEXT_MAX_BYTES:,}바이트를 넘을 수 없습니다.")
 
 
 def _check_duplicate_evaluations(evaluation_ids: list[int]) -> None:

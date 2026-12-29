@@ -5,6 +5,7 @@ from app.core.exceptions import (
     NotFoundError,
 )
 from app.enums.checkup_results import (
+    EvaluationGuideRejectReason,
     EvaluationReviewBlockReason,
     EvaluationScheduleRejectReason,
 )
@@ -180,3 +181,45 @@ class EvaluationSendAlreadyProcessingError(ConflictError):
 
     code = "EVALUATION_SEND_ALREADY_PROCESSING"
     message = "이미 발송 처리 중이라 취소할 수 없습니다."
+
+
+class EvaluationStateNotReadyError(ConflictError):
+    """검사별 상태가 만들어지지 않은 검사다. details 에 판정 번호를 담는다."""
+
+    code = "EVALUATION_STATE_NOT_READY"
+    message = "검사 상태가 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요."
+
+
+_GUIDE_REJECT_MESSAGES = {
+    EvaluationGuideRejectReason.LEVEL_CHANGED: (
+        "다른 사람이 먼저 판정을 바꿨습니다. 새로고침 후 다시 시도해 주세요."
+    ),
+    EvaluationGuideRejectReason.NOT_REVIEWED: (
+        "분류와 검토를 마친 검사만 안내를 수정할 수 있습니다."
+    ),
+    EvaluationGuideRejectReason.GUIDE_NOT_READY: (
+        "안내가 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요."
+    ),
+    EvaluationGuideRejectReason.GUIDE_CHANGED: (
+        "다른 사람이 먼저 안내를 수정했습니다. 새로고침 후 다시 시도해 주세요."
+    ),
+    EvaluationGuideRejectReason.CENTER_DEFAULT_CHANGED: (
+        "다른 사람이 먼저 병원 기본 문구를 바꿨습니다. 새로고침 후 다시 시도해 주세요."
+    ),
+    EvaluationGuideRejectReason.STANDARD_MISSING: (
+        "안내 문구 기준이 없습니다. 관리자에게 문의해 주세요."
+    ),
+}
+
+
+class EvaluationGuideRejectedError(ConflictError):
+    """안내를 고칠 수 없다. details 에 판정 번호와 까닭 코드를 담는다."""
+
+    code = "EVALUATION_GUIDE_REJECTED"
+    message = "안내를 수정할 수 없습니다."
+
+    def __init__(self, evaluation_id: int, reason: EvaluationGuideRejectReason) -> None:
+        super().__init__(
+            _GUIDE_REJECT_MESSAGES[reason],
+            details=[{"evaluationId": evaluation_id, "reason": reason}],
+        )

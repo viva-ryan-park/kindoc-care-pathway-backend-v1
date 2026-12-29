@@ -84,6 +84,10 @@ class AuditAction(StrEnum):
     CHECKUP_RESULT_MEMO_CREATED = "CHECKUP_RESULT_MEMO_CREATED"
     # before_value 에 검진 결과 번호·작성 구분. 메모 행은 지워지므로 이 기록만 남는다.
     CHECKUP_RESULT_MEMO_DELETED = "CHECKUP_RESULT_MEMO_DELETED"
+    # 유소견 검사의 의료진 소견을 쓰거나 고치거나 지웠다. 대상은 검진 결과(CHECKUP_RESULT).
+    # 소견 글은 건강정보라 남기지 않는다. before_value·after_value 에 소분류 코드와 소견이 있는지.
+    # 바뀐 것이 없으면 남기지 않는다.
+    EVALUATION_DOCTOR_NOTE_UPDATED = "EVALUATION_DOCTOR_NOTE_UPDATED"
 
 
 class AuditTargetType(StrEnum):

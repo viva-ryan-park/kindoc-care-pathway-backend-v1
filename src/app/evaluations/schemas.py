@@ -41,6 +41,28 @@ class EvaluationSendScheduleData:
     cycle_months: int | None
 
 
+@dataclass(frozen=True)
+class EvaluationGuideData:
+    """고칠 안내. current_ 로 시작하는 값은 화면이 본 값이다. 문구는 정리한 값이다."""
+
+    current_level: EvaluationLevel
+    current_guide_updated_at: datetime | None
+    required_text: str
+    additional_text: str | None
+    # 필수 안내를 병원 기본 문구로도 저장할지
+    is_center_default: bool
+    current_center_default_text_id: int | None
+
+
+@dataclass(frozen=True)
+class DoctorNoteChange:
+    """의료진 소견을 저장한 결과. 감사 기록에 쓴다."""
+
+    small_checkup_code: str
+    old_note: str | None
+    new_note: str | None
+
+
 class EvaluationRegistrant(Schema):
     id: int = Field(description="계정 번호")
     name: str = Field(description="이름")
