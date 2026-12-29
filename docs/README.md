@@ -27,8 +27,7 @@
 | [새 도메인 만들기](guide/new-domain.md) | 예시 도메인을 복사해 만드는 순서와 체크리스트 |
 | [테스트 작성](guide/testing.md) | 테스트 세 종류를 언제 쓰는지, factory 쓰는 법 |
 | [추적관찰 보고서 알림톡 발송](guide/follow-up-report-send.md) | 유소견 알림톡과 다른 점, 배포 전에 확인할 것 |
-| [보안](guide/security.md) | 식약처 의료기기 사이버보안 기준(요구사항 35개)과 템플릿 적용 현황 (초안) |
-| [보안 준수 기준](guide/security-baseline.md) | 이 서비스가 지킬 보안 기준. 로그인·계정·인증부터 적용. 설계 문서의 바탕 (초안) |
+| [보안 준수 기준](guide/security-baseline.md) | 이 서비스가 지키는 보안 기준과 식약처 요구사항 35개를 구현한 곳. 설계 문서의 바탕 |
 
 설명서는 `fastapi-template` 저장소의 예시 도메인(`product_categories`, `products`) 코드를 인용한다. 이 저장소에는 예시 도메인이 없다.
 코드를 바꾸면 인용한 설명서도 함께 고친다.
@@ -47,7 +46,7 @@
 | 이름을 어떻게 지을지 모르겠다 | 규약 §7 네이밍 |
 | 로그를 남긴다 | 규약 §11 로깅 |
 | `make lint`·`make test` 가 import 규칙 위반으로 실패했다 | [레이어와 의존 방향](guide/layers.md) 의 "도구가 지킨다", ADR 0008 의 "패키지별 import 표" |
-| 보안 요구사항·인허가 자료를 확인한다 | [보안](guide/security.md) |
+| 보안 요구사항·인허가 자료를 확인한다 | [보안 준수 기준](guide/security-baseline.md) |
 | 테스트를 쓴다 | [테스트 작성](guide/testing.md), 규약 §13 |
 | 규칙을 바꾸고 싶다 | [`decisions/README.md`](decisions/README.md) 의 작성 방식대로 새 ADR 을 쓴다 |
 
