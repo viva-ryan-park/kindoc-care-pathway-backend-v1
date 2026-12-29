@@ -1,74 +1,31 @@
-"""EvaluationService 단위 테스트 — repository·센터 service 를 mock 으로 바꿔 규칙만 본다."""
+"""유소견 발송 규칙 단위 테스트 — repository·다른 service 를 mock 으로 바꿔 규칙만 본다."""
 
-from contextlib import nullcontext
-from datetime import date, datetime, timedelta
-from unittest.mock import AsyncMock
+from datetime import UTC, date, datetime
 
 import pytest
 from pytest_mock import MockerFixture
 
-from app.auth.schemas import CurrentAccount
-from app.checkup_centers.service import CheckupCenterService
 from app.db.models import (
     CheckupResultEvaluationSendSchedule,
 )
-from app.enums.accounts import AccountRole
 from app.enums.checkup_results import (
+    EvaluationItemSendStatus,
+    EvaluationLevel,
     EvaluationSendStatus,
     EvaluationState,
 )
+from app.evaluation_followups.service import EvaluationFollowupService
+from app.evaluation_states.service import EvaluationStateService
 from app.evaluations.exceptions import EvaluationSendDateError
 from app.evaluations.repository import EvaluationRepository
 from app.evaluations.schemas import (
-    EvaluationSendScheduleRequest,
+    EvaluationSendScheduleData,
 )
 from app.evaluations.service import (
-    EvaluationService,
+    EvaluationScheduleService,
     alimtalk_client_key,
     derive_evaluation_state,
 )
-from app.lib.timezones import KST
-
-_HOSPITAL_USER = CurrentAccount(
-    id=2,
-    user_key="0b8f5c1e-3f6a-4d2b-9c7e-1a2b3c4d5e6f",
-    name="이담당",
-    account_role=AccountRole.USER,
-    center_id=7,
-    is_account_manager=False,
-    is_password_change_required=False,
-    is_totp_registered=False,
-    is_totp_setup_required=False,
-)
-
-
-@pytest.fixture
-def repository(mocker: MockerFixture) -> AsyncMock:
-    # autospec: 실제 repository 에 없는 메서드를 부르거나 인자를 틀리면 테스트가 실패한다.
-    mock: AsyncMock = mocker.create_autospec(EvaluationRepository, instance=True)
-    mock.find_send_schedules.return_value = []
-    return mock
-
-
-@pytest.fixture
-def center_service(mocker: MockerFixture) -> AsyncMock:
-    mock: AsyncMock = mocker.create_autospec(CheckupCenterService, instance=True)
-    mock.find_accessible_center_ids.return_value = [7, 8]
-    return mock
-
-
-@pytest.fixture
-def service(
-    mocker: MockerFixture,
-    repository: AsyncMock,
-    center_service: AsyncMock,
-) -> EvaluationService:
-    mocker.patch("app.evaluations.service.in_transaction", return_value=nullcontext())
-    return EvaluationService(
-        repository,
-        center_service,
-        allows_same_day_send=False,
-    )
 
 
 def _schedule(
@@ -112,17 +69,31 @@ def test_derive_evaluation_state_otherwise_is_sending(
     assert derive_evaluation_state(latest) == EvaluationState.SENDING
 
 
-async def test_set_send_schedule_in_prod_rejects_today(
-    service: EvaluationService, repository: AsyncMock
-) -> None:
+async def test_schedule_sends_in_prod_rejects_today(mocker: MockerFixture) -> None:
     # 운영(당일 지정 안 됨)은 내일부터다
-    today = datetime.now(KST).date()
-    request = EvaluationSendScheduleRequest.model_validate({"send_date": today}, by_name=True)
+    repository = mocker.create_autospec(EvaluationRepository, instance=True)
+    service = EvaluationScheduleService(
+        repository,
+        mocker.create_autospec(EvaluationStateService, instance=True),
+        mocker.create_autospec(EvaluationFollowupService, instance=True),
+        allows_same_day_send=False,
+    )
+    item = EvaluationSendScheduleData(
+        evaluation_id=1,
+        current_send_status=EvaluationItemSendStatus.NONE,
+        current_level=EvaluationLevel.LOW,
+        current_active_schedule_id=None,
+        current_followup_updated_at=datetime(2026, 12, 29, tzinfo=UTC),
+        send_date=date(2026, 12, 30),
+        cycle_months=None,
+    )
 
     with pytest.raises(EvaluationSendDateError) as raised:
-        await service.set_send_schedule(10, 1, request, _HOSPITAL_USER)
+        await service.schedule_sends(
+            10, [item], account_id=2, accessible_center_ids=None, today=date(2026, 12, 30)
+        )
 
-    assert raised.value.details == [{"earliestSendDate": (today + timedelta(days=1)).isoformat()}]
+    assert raised.value.details == [{"evaluationId": 1, "earliestSendDate": "2026-12-31"}]
     repository.find_dispatch_for_update.assert_not_awaited()
 
 

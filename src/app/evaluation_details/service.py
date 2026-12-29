@@ -51,6 +51,9 @@ from app.evaluation_details.schemas import (
     EvaluationReviewRequest,
     EvaluationReviewResponse,
     EvaluationSendDatePresets,
+    EvaluationSendScheduleItem,
+    EvaluationSendScheduleRequest,
+    EvaluationSendScheduleResponse,
 )
 from app.evaluation_followups.service import (
     EvaluationFollowupService,
@@ -65,10 +68,11 @@ from app.evaluation_followups.service import (
     select_guide,
 )
 from app.evaluation_states.service import EvaluationStateService, ItemStatus, derive_patient_status
-from app.evaluations.schemas import EvaluationReviewData
+from app.evaluations.schemas import EvaluationReviewData, EvaluationSendScheduleData
 from app.evaluations.service import (
     CONFIRMABLE_EVALUATION_STATES,
     EvaluationReviewService,
+    EvaluationScheduleService,
     find_visible_account,
 )
 from app.lib.normal_ranges import get_normal_range
@@ -114,6 +118,7 @@ class EvaluationDetailService:
         evaluation_state_service: EvaluationStateService,
         followup_service: EvaluationFollowupService,
         review_service: EvaluationReviewService,
+        schedule_service: EvaluationScheduleService,
         *,
         allows_same_day_send: bool = False,
     ) -> None:
@@ -123,6 +128,7 @@ class EvaluationDetailService:
         self.evaluation_state_service = evaluation_state_service
         self.followup_service = followup_service
         self.review_service = review_service
+        self.schedule_service = schedule_service
         # 운영은 내일부터 발송일을 고른다. 다른 환경은 오늘도 고른다
         self.allows_same_day_send = allows_same_day_send
 
@@ -167,19 +173,9 @@ class EvaluationDetailService:
                 account_id=account.id,
                 accessible_center_ids=accessible_center_ids,
             )
-            # 잠금을 풀고 읽으면 뒤이은 요청의 판정이 이 응답에 섞인다
-            dispatch = await self._find_dispatch(checkup_result_id, accessible_center_ids)
             reviewed_ids = {item.evaluation_id for item in request.items}
-            items = await self._build_items(
-                dispatch,
-                [
-                    evaluation
-                    for evaluation in await self.repository.find_managed_evaluations(dispatch.id)
-                    if evaluation.id in reviewed_ids
-                ],
-                accessible_center_ids,
-                to_kst(dispatch.checkup_result.checkup_date).date(),
-                datetime.now(KST).date(),
+            items = await self._build_changed_items(
+                checkup_result_id, reviewed_ids, accessible_center_ids, datetime.now(KST).date()
             )
         logger.info(
             "evaluation_reviewed",
@@ -188,6 +184,60 @@ class EvaluationDetailService:
             account_id=account.id,
         )
         return EvaluationReviewResponse(items=items)
+
+    async def schedule_sends(
+        self,
+        checkup_result_id: int,
+        request: EvaluationSendScheduleRequest,
+        account: CurrentAccount,
+    ) -> EvaluationSendScheduleResponse:
+        """검사들의 발송일을 지정하고, 그 검사를 상세와 같은 모양으로 준다.
+
+        하나라도 예약할 수 없으면 아무것도 저장하지 않는다. 거절하는 경우는
+        EvaluationScheduleService.schedule_sends 와 같다.
+        """
+        accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
+        today = datetime.now(KST).date()
+        async with in_transaction(DEFAULT_CONNECTION):
+            await self.schedule_service.schedule_sends(
+                checkup_result_id,
+                [_to_schedule_data(item) for item in request.items],
+                account_id=account.id,
+                accessible_center_ids=accessible_center_ids,
+                today=today,
+            )
+            scheduled_ids = {item.evaluation_id for item in request.items}
+            items = await self._build_changed_items(
+                checkup_result_id, scheduled_ids, accessible_center_ids, today
+            )
+        logger.info(
+            "evaluation_send_scheduled",
+            checkup_result_id=checkup_result_id,
+            evaluation_ids=sorted(scheduled_ids),
+            account_id=account.id,
+        )
+        return EvaluationSendScheduleResponse(items=items)
+
+    async def _build_changed_items(
+        self,
+        checkup_result_id: int,
+        evaluation_ids: set[int],
+        accessible_center_ids: list[int] | None,
+        today: date,
+    ) -> list[EvaluationDetailItem]:
+        """방금 바꾼 검사들. 바꾼 트랜잭션 안에서 부른다.
+
+        잠금을 풀고 읽으면 뒤이은 요청이 바꾼 값이 이 응답에 섞인다.
+        """
+        dispatch = await self._find_dispatch(checkup_result_id, accessible_center_ids)
+        evaluations = await self.repository.find_managed_evaluations(dispatch.id)
+        return await self._build_items(
+            dispatch,
+            [evaluation for evaluation in evaluations if evaluation.id in evaluation_ids],
+            accessible_center_ids,
+            to_kst(dispatch.checkup_result.checkup_date).date(),
+            today,
+        )
 
     async def _find_dispatch(
         self, checkup_result_id: int, accessible_center_ids: list[int] | None
@@ -320,6 +370,18 @@ def _to_review_data(item: EvaluationReviewItem) -> EvaluationReviewData:
         current_default_text_id=item.current_default_text_id,
         current_center_default_text_id=item.current_center_default_text_id,
         provided_fields=frozenset(item.model_fields_set),
+    )
+
+
+def _to_schedule_data(item: EvaluationSendScheduleItem) -> EvaluationSendScheduleData:
+    return EvaluationSendScheduleData(
+        evaluation_id=item.evaluation_id,
+        current_send_status=item.current_send_status,
+        current_level=item.current_level,
+        current_active_schedule_id=item.current_active_schedule_id,
+        current_followup_updated_at=item.current_followup_updated_at,
+        send_date=item.send_date,
+        cycle_months=item.cycle_months,
     )
 
 

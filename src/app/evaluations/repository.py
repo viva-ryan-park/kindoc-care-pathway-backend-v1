@@ -107,21 +107,12 @@ class EvaluationRepository:
             .first()
         )
 
-    async def create_send_schedule(
-        self, dispatch_id: int, small_checkup_id: int, send_date: date, account_id: int | None
-    ) -> CheckupResultEvaluationSendSchedule:
-        """새 예약 줄을 만든다. 예약 중인 줄이 있으면 먼저 취소하고 부른다.
+    async def create_send_schedule(self, schedule: CheckupResultEvaluationSendSchedule) -> None:
+        """새 예약 줄을 넣는다. 예약 중인 줄이 있으면 먼저 취소하고 부른다.
 
-        계정이 없으면 시스템이 만든 줄이다.
         한 줄이 예약 한 번이고 쌓인 줄이 곧 발송 이력이라, 날짜를 바꿔도 줄을 고치지 않는다.
         """
-        return await CheckupResultEvaluationSendSchedule.create(
-            dispatch_id=dispatch_id,
-            small_checkup_id=small_checkup_id,
-            account_id=account_id,
-            send_date=send_date,
-            status=EvaluationSendStatus.RESERVED,
-        )
+        await schedule.save()
 
     async def find_notification(self, msg_type: str, send_type: str) -> Notification | None:
         """알림 메시지 한 행. 여럿이면 마지막에 넣은 행.
@@ -263,7 +254,7 @@ class EvaluationRepository:
         )
 
     async def mark_evaluation_edited(self, dispatch_id: int) -> None:
-        """발송일을 바꾼 시각을 유소견 수정 시각에 남긴다. 작성자는 바꾸지 않는다."""
+        """지금을 유소견 수정 시각으로 남긴다. 작성자는 바꾸지 않는다."""
         await CheckupResultDispatch.filter(id=dispatch_id).update(
             evaluation_edited_at=datetime.now(UTC)
         )

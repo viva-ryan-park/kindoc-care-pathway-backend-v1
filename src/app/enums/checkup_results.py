@@ -280,6 +280,33 @@ class EvaluationScheduleBlockReason(StrEnum):
     DATE_RESELECT_REQUIRED = "DATE_RESELECT_REQUIRED"
 
 
+class EvaluationScheduleRejectReason(StrEnum):
+    """유소견 검사 하나의 발송 예약 요청을 받지 않은 까닭."""
+
+    # 검사별 상태가 만들어지지 않음
+    STATE_NOT_READY = "STATE_NOT_READY"
+    # 검토 전
+    NOT_REVIEWED = "NOT_REVIEWED"
+    # 화면이 본 발송 상태와 지금 발송 상태가 다름
+    SEND_STATUS_CHANGED = "SEND_STATUS_CHANGED"
+    # 같은 판정으로 이미 발송함
+    ALREADY_SENT = "ALREADY_SENT"
+    # 화면이 본 판정과 지금 판정이 다름
+    LEVEL_CHANGED = "LEVEL_CHANGED"
+    # 화면이 본 예약과 지금 예약이 다름
+    SCHEDULE_CHANGED = "SCHEDULE_CHANGED"
+    # 화면이 본 추적 설정이 그사이 바뀜
+    FOLLOWUP_CHANGED = "FOLLOWUP_CHANGED"
+    # 추적 주기 기준이 없음
+    STANDARD_MISSING = "STANDARD_MISSING"
+    # 즉시와 1개월은 기준 주기일 때만 고를 수 있음
+    CYCLE_NOT_ALLOWED = "CYCLE_NOT_ALLOWED"
+    # 고른 주기로 계산한 발송일과 다름
+    SEND_DATE_MISMATCH = "SEND_DATE_MISMATCH"
+    # 메시지허브에 넣으려고 집은 예약의 발송 결과를 기다림
+    SEND_RESULT_PENDING = "SEND_RESULT_PENDING"
+
+
 class EvaluationPatientState(StrEnum):
     """유소견 현황에 보이는 수검자 한 명의 상태. 저장하지 않고 계산한다."""
 

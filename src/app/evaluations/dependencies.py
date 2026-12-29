@@ -13,6 +13,7 @@ from app.evaluations.repository import EvaluationRepository
 from app.evaluations.service import (
     EvaluationReservationService,
     EvaluationReviewService,
+    EvaluationScheduleService,
     EvaluationSendService,
     EvaluationService,
 )
@@ -26,13 +27,11 @@ def get_evaluation_repository() -> EvaluationRepository:
 def get_evaluation_service(
     repository: Annotated[EvaluationRepository, Depends(get_evaluation_repository)],
     center_service: Annotated[CheckupCenterService, Depends(get_checkup_center_service)],
-    settings: Annotated[Settings, Depends(get_settings)],
+    evaluation_state_service: Annotated[
+        EvaluationStateService, Depends(get_evaluation_state_service)
+    ],
 ) -> EvaluationService:
-    return EvaluationService(
-        repository,
-        center_service,
-        allows_same_day_send=settings.environment != "prod",
-    )
+    return EvaluationService(repository, center_service, evaluation_state_service)
 
 
 def get_evaluation_reservation_service(
@@ -54,6 +53,24 @@ def get_evaluation_review_service(
     ],
 ) -> EvaluationReviewService:
     return EvaluationReviewService(repository, evaluation_state_service, followup_service)
+
+
+def get_evaluation_schedule_service(
+    repository: Annotated[EvaluationRepository, Depends(get_evaluation_repository)],
+    evaluation_state_service: Annotated[
+        EvaluationStateService, Depends(get_evaluation_state_service)
+    ],
+    followup_service: Annotated[
+        EvaluationFollowupService, Depends(get_evaluation_followup_service)
+    ],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> EvaluationScheduleService:
+    return EvaluationScheduleService(
+        repository,
+        evaluation_state_service,
+        followup_service,
+        allows_same_day_send=settings.environment != "prod",
+    )
 
 
 def build_evaluation_send_service(settings: Settings) -> EvaluationSendService:

@@ -10,6 +10,8 @@ from app.evaluation_details.schemas import (
     EvaluationDetailResponse,
     EvaluationReviewRequest,
     EvaluationReviewResponse,
+    EvaluationSendScheduleRequest,
+    EvaluationSendScheduleResponse,
 )
 from app.evaluation_details.service import EvaluationDetailService
 
@@ -74,3 +76,38 @@ async def review_evaluations(
       STANDARD_MISSING 안내 문구나 추적 주기 기준이 없음
     """
     return ok(await service.review_evaluations(checkup_result_id, request, current_account))
+
+
+@router.post(
+    "/{checkupResultId}/evaluations/send-schedules",
+    response_model=ApiResponse[EvaluationSendScheduleResponse],
+    status_code=status.HTTP_200_OK,
+    summary="유소견 발송일 지정·변경",
+)
+async def schedule_evaluation_sends(
+    checkup_result_id: Annotated[int, Path(alias="checkupResultId", description="검진 결과 번호")],
+    request: EvaluationSendScheduleRequest,
+    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
+    service: Annotated[EvaluationDetailService, Depends(get_evaluation_detail_service)],
+) -> ApiResponse[EvaluationSendScheduleResponse]:
+    """검토를 마친 검사들의 발송일을 지정하거나 바꾼다. 하나라도 안 되면 모두 저장하지 않는다.
+
+    추적 주기를 고르거나 발송일을 직접 지정한다. 고른 값은 추적 설정에도 저장한다. 예약 중이면 그
+    예약을 취소하고 새로 예약한다. 발송이 끝난 검사는 판정이 바뀐 경우에만 다시 예약한다.
+    같은 수검자에 검토 전 검사가 남아 있어도 예약할 수 있다.
+
+    - 400 VALIDATION_ERROR: 검사가 없거나 같은 검사를 두 번 보냄, 고를 수 없는 주기
+    - 400 EVALUATION_SEND_DATE_INVALID: 고를 수 없는 날 (details 에 판정 번호와 가장 이른 날)
+    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
+    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
+    - 404 EVALUATION_NOT_FOUND: 이 결과에 없거나 판정이 없는 검사 (재분류로 바뀐 옛 번호 포함)
+    - 409 EVALUATION_NOT_SCHEDULABLE: 분류가 끝나지 않음
+    - 409 EVALUATION_SCHEDULE_REJECTED: 발송일을 지정할 수 없는 검사가 있음. details 에 판정
+      번호와 까닭(reason)을 준다. STATE_NOT_READY 검사별 상태가 없음, NOT_REVIEWED 검토 전,
+      SEND_STATUS_CHANGED 다른 사람이 발송 상태를 바꿈, ALREADY_SENT 같은 판정으로 이미 발송,
+      LEVEL_CHANGED 다른 사람이 판정을 바꿈, SCHEDULE_CHANGED 다른 사람이 예약을 바꿈,
+      FOLLOWUP_CHANGED 추적 설정이 바뀜, STANDARD_MISSING 추적 주기 기준이 없음,
+      CYCLE_NOT_ALLOWED 즉시·1개월이 기준 주기가 아님, SEND_DATE_MISMATCH 고른 주기의 발송일이
+      아님, SEND_RESULT_PENDING 발송 결과를 기다림
+    """
+    return ok(await service.schedule_sends(checkup_result_id, request, current_account))

@@ -1,5 +1,5 @@
 from datetime import date
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
@@ -232,10 +232,58 @@ class EvaluationReviewRequest(RequestSchema):
 
     @model_validator(mode="after")
     def _check_duplicates(self) -> Self:
-        if len({item.evaluation_id for item in self.items}) != len(self.items):
-            raise ValueError("같은 판정을 두 번 보낼 수 없습니다.")
+        _check_duplicate_evaluations([item.evaluation_id for item in self.items])
         return self
 
 
 class EvaluationReviewResponse(Schema):
     items: list[EvaluationDetailItem] = Field(description="바뀐 검사들. 상세의 items 와 같은 모양")
+
+
+class EvaluationSendScheduleItem(RequestSchema):
+    """발송일을 지정할 검사 하나."""
+
+    evaluation_id: int = Field(description="판정 번호. 상세의 items[].id")
+    current_send_status: EvaluationItemSendStatus = Field(
+        description="화면이 본 발송 상태. 상세의 items[].sendStatus. 지금 상태와 다르면 409"
+    )
+    current_level: EvaluationLevel = Field(
+        description="화면이 본 판정 등급. 상세의 items[].level. 지금 등급과 다르면 409"
+    )
+    current_active_schedule_id: int | None = Field(
+        description="화면이 본 예약 번호. 상세의 items[].activeScheduleId. 지금 예약과 다르면 409"
+    )
+    current_followup_updated_at: KstDatetime = Field(
+        description="화면이 본 추적 설정의 수정 시각. 상세의 items[].followup.updatedAt. "
+        "그 뒤에 바뀌었으면 409"
+    )
+    send_date: date = Field(
+        description="발송일 (KST). 운영은 내일부터, 그 밖의 환경은 오늘부터. "
+        "주기를 고르면 상세의 발송일 선택지에 있는 그 주기의 발송일을 보낸다"
+    )
+    cycle_months: Literal[0, 1, 3, 6, 9, 12] | None = Field(
+        description="고른 추적 주기(개월). 0 은 즉시. 발송일을 직접 지정하면 null 이고 "
+        "앞 주기를 그대로 둔다. 0 과 1 은 기준 주기일 때만 고른다"
+    )
+
+
+class EvaluationSendScheduleRequest(RequestSchema):
+    items: list[EvaluationSendScheduleItem] = Field(
+        min_length=1, description="발송일을 지정할 검사들. 같은 검사를 두 번 넣을 수 없다"
+    )
+
+    @model_validator(mode="after")
+    def _check_duplicates(self) -> Self:
+        _check_duplicate_evaluations([item.evaluation_id for item in self.items])
+        return self
+
+
+class EvaluationSendScheduleResponse(Schema):
+    items: list[EvaluationDetailItem] = Field(
+        description="발송일을 지정한 검사들. 상세의 items 와 같은 모양"
+    )
+
+
+def _check_duplicate_evaluations(evaluation_ids: list[int]) -> None:
+    if len(set(evaluation_ids)) != len(evaluation_ids):
+        raise ValueError("같은 판정을 두 번 보낼 수 없습니다.")

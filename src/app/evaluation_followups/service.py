@@ -23,6 +23,7 @@ from app.enums.checkup_results import (
     EvaluationLevel,
     EvaluationRequiredTextSource,
     EvaluationScheduleBlockReason,
+    EvaluationScheduleRejectReason,
     EvaluationSendDatePreset,
     EvaluationSendDateSource,
 )
@@ -54,6 +55,13 @@ class SendPlan(NamedTuple):
 
     send_date: date
     source: EvaluationSendDateSource
+
+
+class ScheduleChoice(NamedTuple):
+    """예약하면서 고른 발송일. cycle_months 가 없으면 날을 직접 지정한 것이다."""
+
+    send_date: date
+    cycle_months: int | None
 
 
 class CyclePreset(NamedTuple):
@@ -172,6 +180,52 @@ class EvaluationFollowupService:
                     account_id,
                     (_describe_followup(old_followup), _describe_followup(followup)),
                 )
+            await self.repository.save_followup(followup)
+        return events
+
+    async def find_followups(self, dispatch_id: int) -> dict[int, CheckupResultEvaluationFollowup]:
+        """소분류 번호 → 확정한 추적 설정."""
+        return await self.repository.find_followups(dispatch_id)
+
+    async def find_cycles(
+        self, small_checkup_ids: list[int]
+    ) -> dict[tuple[int, EvaluationLevel], EvaluationCycle]:
+        """(소분류 번호, 판정 등급) → 기준 추적 주기."""
+        return await self.repository.find_cycles(small_checkup_ids)
+
+    async def save_schedule_choice(
+        self,
+        followup: CheckupResultEvaluationFollowup,
+        choice: ScheduleChoice,
+        default_cycle_months: int,
+        account_id: int,
+    ) -> list[EvaluationEventData]:
+        """예약하면서 고른 주기나 발송일을 추적 설정에 남긴다. followup 도 새 값으로 바꾼다.
+
+        주기를 고르면 직접 지정한 날을 지우고, 날을 직접 지정하면 주기는 그대로 둔다.
+        바뀐 값이 없으면 저장하지 않는다. 바뀌었으면 이벤트를 돌려준다. 이벤트 저장은 부른 쪽이
+        한다. 진행 상태를 잠근 트랜잭션 안에서 부른다.
+        """
+        before = _describe_followup(followup)
+        if choice.cycle_months is None:
+            followup.custom_send_date = choice.send_date
+        else:
+            followup.custom_send_date = None
+            followup.cycle_months = choice.cycle_months
+            followup.lead_days = LEAD_DAYS_BY_CYCLE_MONTHS[choice.cycle_months]
+            followup.cycle_source = (
+                EvaluationCycleSource.DEFAULT
+                if choice.cycle_months == default_cycle_months
+                else EvaluationCycleSource.SELECTED
+            )
+        events = _build_change_events(
+            EvaluationEventType.FOLLOWUP_CHANGED,
+            followup.small_checkup_id,
+            account_id,
+            (before, _describe_followup(followup)),
+        )
+        if events:
+            followup.updated_by_id = account_id
             await self.repository.save_followup(followup)
         return events
 
@@ -318,12 +372,21 @@ def plan_send_date(
     """
     if custom_send_date is not None:
         return SendPlan(custom_send_date, EvaluationSendDateSource.CUSTOM)
-    source = (
-        EvaluationSendDateSource.SELECTED_CYCLE
-        if cycle_source == EvaluationCycleSource.SELECTED
-        else EvaluationSendDateSource.DEFAULT_CYCLE
+    return SendPlan(
+        _cycle_send_date(checkup_date, cycle_months, lead_days, today),
+        get_send_date_source(cycle_source, custom_send_date),
     )
-    return SendPlan(_cycle_send_date(checkup_date, cycle_months, lead_days, today), source)
+
+
+def get_send_date_source(
+    cycle_source: EvaluationCycleSource, custom_send_date: date | None
+) -> EvaluationSendDateSource:
+    """발송일을 정한 방법. 날짜가 같아도 직접 지정과 주기를 구분한다."""
+    if custom_send_date is not None:
+        return EvaluationSendDateSource.CUSTOM
+    if cycle_source == EvaluationCycleSource.SELECTED:
+        return EvaluationSendDateSource.SELECTED_CYCLE
+    return EvaluationSendDateSource.DEFAULT_CYCLE
 
 
 def get_visit_date(checkup_date: date, cycle_months: int) -> date | None:
@@ -338,6 +401,22 @@ def get_cycle_preset(checkup_date: date, cycle_months: int, today: date) -> Cycl
         visit_date=get_visit_date(checkup_date, cycle_months),
         send_date=_cycle_send_date(checkup_date, cycle_months, lead_days, today),
     )
+
+
+def find_cycle_reject_reason(
+    choice: ScheduleChoice, default_cycle_months: int, *, checkup_date: date, today: date
+) -> EvaluationScheduleRejectReason | None:
+    """고른 추적 주기로 예약할 수 없는 까닭. 직접 지정했거나 할 수 있으면 None."""
+    if choice.cycle_months is None:
+        return None
+    if (
+        choice.cycle_months <= _NEXT_DAY_MAX_CYCLE_MONTHS
+        and choice.cycle_months != default_cycle_months
+    ):
+        return EvaluationScheduleRejectReason.CYCLE_NOT_ALLOWED
+    if choice.send_date != get_cycle_preset(checkup_date, choice.cycle_months, today).send_date:
+        return EvaluationScheduleRejectReason.SEND_DATE_MISMATCH
+    return None
 
 
 def get_from_today_presets(today: date) -> dict[EvaluationSendDatePreset, date]:

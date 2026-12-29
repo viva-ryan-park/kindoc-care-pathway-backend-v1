@@ -590,15 +590,11 @@ async def test_retry_failed_schedules_one_error_does_not_stop_others(
     create = EvaluationRepository.create_send_schedule
 
     async def _fail_first(
-        repository: EvaluationRepository,
-        dispatch_id: int,
-        small_checkup_id: int,
-        send_date: date,
-        account_id: int | None,
-    ) -> CheckupResultEvaluationSendSchedule:
-        if dispatch_id == first.dispatch_id:
+        repository: EvaluationRepository, schedule: CheckupResultEvaluationSendSchedule
+    ) -> None:
+        if schedule.dispatch_id == first.dispatch_id:
             raise RuntimeError("DB 오류")
-        return await create(repository, dispatch_id, small_checkup_id, send_date, account_id)
+        await create(repository, schedule)
 
     mocker.patch.object(EvaluationRepository, "create_send_schedule", _fail_first)
 

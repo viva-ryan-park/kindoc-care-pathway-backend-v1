@@ -1,10 +1,11 @@
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 
 from pydantic import Field
 
 from app.core.schemas import KstDatetime, RequestSchema, Schema
 from app.enums.checkup_results import (
+    EvaluationItemSendStatus,
     EvaluationLevel,
     EvaluationSendAction,
     EvaluationSendStatus,
@@ -26,23 +27,37 @@ class EvaluationReviewData:
     provided_fields: frozenset[str]
 
 
+@dataclass(frozen=True)
+class EvaluationSendScheduleData:
+    """발송일을 지정할 검사 하나. current_ 로 시작하는 값은 화면이 본 값이다."""
+
+    evaluation_id: int
+    current_send_status: EvaluationItemSendStatus
+    current_level: EvaluationLevel
+    current_active_schedule_id: int | None
+    current_followup_updated_at: datetime
+    send_date: date
+    # 고른 추적 주기(개월). None 은 발송일을 직접 지정한 것이다
+    cycle_months: int | None
+
+
 class EvaluationRegistrant(Schema):
     id: int = Field(description="계정 번호")
     name: str = Field(description="이름")
 
 
-class EvaluationSendScheduleRequest(RequestSchema):
-    send_date: date = Field(
-        description="발송일 (KST). 운영은 내일부터, 그 밖의 환경은 오늘부터. 지난 날은 안 된다"
+class EvaluationSendScheduleCancelRequest(RequestSchema):
+    current_active_schedule_id: int | None = Field(
+        default=None,
+        description="화면이 본 예약 번호. 상세의 items[].activeScheduleId. "
+        "지금 예약과 다르면 409. 빼면 대조하지 않는다",
     )
 
 
-class EvaluationSendScheduleResponse(Schema):
+class EvaluationSendScheduleCancelResponse(Schema):
     evaluation_id: int = Field(description="판정 번호")
-    send_date: date = Field(description="발송일. 취소면 취소한 예약의 발송일")
-    send_state: EvaluationSendStatus = Field(
-        description="예약 상태. 지정이면 RESERVED, 취소면 CANCEL"
-    )
+    send_date: date = Field(description="취소한 예약의 발송일 (KST)")
+    send_state: EvaluationSendStatus = Field(description="예약 상태. 언제나 CANCEL")
 
 
 class EvaluationSendScheduleLogItem(Schema):

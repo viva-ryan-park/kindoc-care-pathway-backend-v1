@@ -13,8 +13,11 @@ from app.evaluation_followups.dependencies import get_evaluation_followup_servic
 from app.evaluation_followups.service import EvaluationFollowupService
 from app.evaluation_states.dependencies import get_evaluation_state_service
 from app.evaluation_states.service import EvaluationStateService
-from app.evaluations.dependencies import get_evaluation_review_service
-from app.evaluations.service import EvaluationReviewService
+from app.evaluations.dependencies import (
+    get_evaluation_review_service,
+    get_evaluation_schedule_service,
+)
+from app.evaluations.service import EvaluationReviewService, EvaluationScheduleService
 
 
 def get_evaluation_detail_repository() -> EvaluationDetailRepository:
@@ -32,6 +35,9 @@ def get_evaluation_detail_service(
         EvaluationFollowupService, Depends(get_evaluation_followup_service)
     ],
     review_service: Annotated[EvaluationReviewService, Depends(get_evaluation_review_service)],
+    schedule_service: Annotated[
+        EvaluationScheduleService, Depends(get_evaluation_schedule_service)
+    ],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> EvaluationDetailService:
     return EvaluationDetailService(
@@ -41,5 +47,6 @@ def get_evaluation_detail_service(
         evaluation_state_service,
         followup_service,
         review_service,
+        schedule_service,
         allows_same_day_send=settings.environment != "prod",
     )

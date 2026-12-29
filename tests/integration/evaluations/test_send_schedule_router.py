@@ -1,22 +1,28 @@
-"""유소견 발송일 지정·변경·취소 API 통합 테스트 — HTTP 요청부터 DB 까지."""
+"""유소견 발송 예약 취소 API 통합 테스트 — HTTP 요청부터 DB 까지."""
 
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
-from httpx import AsyncClient, Response
+from httpx import AsyncClient
 
 from app.db.models import (
     Account,
     CheckupResultDispatch,
     CheckupResultDispatchStateLog,
     CheckupResultEvaluation,
+    CheckupResultEvaluationEvent,
     CheckupResultEvaluationSendSchedule,
+    CheckupResultEvaluationState,
 )
 from app.enums.accounts import AccountRole
 from app.enums.checkup_results import (
     DispatchStateType,
+    EvaluationCancelReason,
+    EvaluationEventType,
+    EvaluationItemSendStatus,
     EvaluationLevel,
+    EvaluationReviewStatus,
     EvaluationSendStatus,
     EvaluationState,
 )
@@ -26,18 +32,17 @@ from tests.access_reasons import register_access_reason
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
 from tests.factories.checkup_items import create_small_checkup
-from tests.factories.checkup_results import create_checkup_result, create_checkup_result_dispatch
+from tests.factories.checkup_results import create_checkup_result_dispatch
 from tests.logins import post_login
 
 _TODAY = datetime.now(KST).date()
 
 
-def _url(dispatch: CheckupResultDispatch, evaluation_id: int, *, cancel: bool = False) -> str:
-    path = (
+def _url(dispatch: CheckupResultDispatch, evaluation_id: int) -> str:
+    return (
         f"/api/v1/checkup-results/{dispatch.checkup_result_id}"
-        f"/evaluations/{evaluation_id}/send-schedule"
+        f"/evaluations/{evaluation_id}/send-schedule/cancel"
     )
-    return f"{path}/cancel" if cancel else path
 
 
 async def _headers(client: AsyncClient, account: Account) -> dict[str, str]:
@@ -69,6 +74,12 @@ async def _given(
         )
         for _ in range(items)
     ]
+    for evaluation in evaluations:
+        await CheckupResultEvaluationState.create(
+            dispatch=dispatch,
+            small_checkup_id=evaluation.small_checkup_id,
+            review_status=EvaluationReviewStatus.CONFIRMED,
+        )
     return dispatch, evaluations
 
 
@@ -78,23 +89,16 @@ async def _given_schedule(
     status: EvaluationSendStatus,
     send_date: date = date(2026, 12, 24),
 ) -> CheckupResultEvaluationSendSchedule:
+    """예약 줄과, 그 줄에 맞춘 검사별 상태."""
+    if status == EvaluationSendStatus.RESERVED:
+        await CheckupResultEvaluationState.filter(
+            dispatch_id=dispatch.id, small_checkup_id=evaluation.small_checkup_id
+        ).update(send_status=EvaluationItemSendStatus.SCHEDULED, send_date=send_date)
     return await CheckupResultEvaluationSendSchedule.create(
         dispatch=dispatch,
         small_checkup_id=evaluation.small_checkup_id,
         send_date=send_date,
         status=status,
-    )
-
-
-async def _set(
-    client: AsyncClient,
-    headers: dict[str, str],
-    dispatch: CheckupResultDispatch,
-    evaluation_id: int,
-    send_date: date,
-) -> Response:
-    return await client.post(
-        _url(dispatch, evaluation_id), headers=headers, json={"sendDate": send_date.isoformat()}
     )
 
 
@@ -110,175 +114,16 @@ async def _states(dispatch: CheckupResultDispatch) -> list[tuple[str, int | None
     return [(log.state, log.account_id) for log in logs]
 
 
-async def test_set_send_schedule_reserves_and_moves_to_sending(client: AsyncClient) -> None:
-    admin, headers = await _admin_headers(client)
-    dispatch, (first, _second) = await _given(items=2)
-
-    response = await _set(client, headers, dispatch, first.id, _TODAY)
-
-    assert response.status_code == 200, response.text
-    assert response.json()["data"] == {
-        "evaluationId": first.id,
-        "sendDate": _TODAY.isoformat(),
-        "sendState": "RESERVED",
-    }
-    assert await _schedules(dispatch) == [
-        (first.small_checkup_id, _TODAY, EvaluationSendStatus.RESERVED, admin.id)
-    ]
-    saved = await CheckupResultDispatch.get(id=dispatch.id)
-    assert saved.evaluation_state == EvaluationState.SENDING
-    # 발송일은 작성자를 바꾸지 않고 유소견 수정 시각만 채운다
-    assert (saved.account_id, saved.evaluation_edited_at is not None) == (None, True)
-    assert await _states(dispatch) == [("SENDING", admin.id)]
-
-
-async def test_set_send_schedule_again_cancels_old_and_creates_new(client: AsyncClient) -> None:
-    admin, headers = await _admin_headers(client)
-    dispatch, (evaluation,) = await _given(EvaluationState.SENDING)
-    await _given_schedule(dispatch, evaluation, EvaluationSendStatus.RESERVED, _TODAY)
-    later = _TODAY + timedelta(days=3)
-
-    response = await _set(client, headers, dispatch, evaluation.id, later)
-
-    assert response.status_code == 200
-    small_checkup_id = evaluation.small_checkup_id
-    assert await _schedules(dispatch) == [
-        (small_checkup_id, _TODAY, EvaluationSendStatus.CANCEL, None),
-        (small_checkup_id, later, EvaluationSendStatus.RESERVED, admin.id),
-    ]
-    # 상태가 그대로면 이력을 남기지 않는다
-    assert await _states(dispatch) == []
-
-
-async def test_set_send_schedule_after_success_reserves_again(client: AsyncClient) -> None:
-    _, headers = await _admin_headers(client)
-    dispatch, (evaluation,) = await _given(EvaluationState.ALL_SENT)
-    await _given_schedule(dispatch, evaluation, EvaluationSendStatus.SUCCESS)
-
-    response = await _set(client, headers, dispatch, evaluation.id, _TODAY)
-
-    assert response.status_code == 200
-    statuses = [row[2] for row in await _schedules(dispatch)]
-    # 끝난 줄은 그대로 두고 새 예약을 쌓는다
-    assert statuses == [EvaluationSendStatus.SUCCESS, EvaluationSendStatus.RESERVED]
-    assert (await CheckupResultDispatch.get(id=dispatch.id)).evaluation_state == "SENDING"
-
-
-async def test_set_send_schedule_past_date_returns_400(client: AsyncClient) -> None:
-    _, headers = await _admin_headers(client)
-    dispatch, (evaluation,) = await _given()
-
-    response = await _set(client, headers, dispatch, evaluation.id, _TODAY - timedelta(days=1))
-
-    assert response.status_code == 400
-    assert response.json()["error"]["code"] == "EVALUATION_SEND_DATE_INVALID"
-    # 운영이 아닌 환경(테스트)은 오늘부터다
-    assert response.json()["error"]["details"] == [{"earliestSendDate": _TODAY.isoformat()}]
-    assert await _schedules(dispatch) == []
-
-
-@pytest.mark.parametrize(
-    "state",
-    [
-        EvaluationState.REGISTERED,
-        EvaluationState.AI_PROCESSING,
-        EvaluationState.AI_SUCCESS,
-        EvaluationState.AI_FAILURE,
-    ],
-)
-async def test_set_send_schedule_before_confirm_returns_409(
-    client: AsyncClient, state: EvaluationState
-) -> None:
-    _, headers = await _admin_headers(client)
-    dispatch, (evaluation,) = await _given(state)
-
-    response = await _set(client, headers, dispatch, evaluation.id, _TODAY)
-
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "EVALUATION_NOT_SCHEDULABLE"
-    assert await _schedules(dispatch) == []
-
-
-async def test_set_send_schedule_other_or_unjudged_evaluation_returns_404(
-    client: AsyncClient,
-) -> None:
-    _, headers = await _admin_headers(client)
-    dispatch, _ = await _given()
-    _, (other,) = await _given()
-    unjudged = await CheckupResultEvaluation.create(
-        dispatch=dispatch, small_checkup=await create_small_checkup(), level=None
-    )
-
-    other_response = await _set(client, headers, dispatch, other.id, _TODAY)
-    unjudged_response = await _set(client, headers, dispatch, unjudged.id, _TODAY)
-
-    for response in (other_response, unjudged_response):
-        assert response.status_code == 404
-        assert response.json()["error"]["code"] == "EVALUATION_NOT_FOUND"
-    assert await _schedules(dispatch) == []
-
-
-async def test_set_send_schedule_other_center_returns_403(client: AsyncClient) -> None:
-    own = await create_checkup_center()
-    user = await create_account(account_role=AccountRole.USER, center_id=own.id)
-    dispatch, (evaluation,) = await _given()
-
-    response = await _set(client, await _headers(client, user), dispatch, evaluation.id, _TODAY)
-
-    assert response.status_code == 403
-    assert response.json()["error"]["code"] == "CENTER_ACCESS_DENIED"
-
-
-async def test_set_send_schedule_hospital_user_own_center(client: AsyncClient) -> None:
-    own = await create_checkup_center()
-    user = await create_account(account_role=AccountRole.USER, center_id=own.id)
-    dispatch = await create_checkup_result_dispatch(
-        checkup_result=await create_checkup_result(center=own)
-    )
-    await CheckupResultDispatch.filter(id=dispatch.id).update(
-        evaluation_state=EvaluationState.AI_CONFIRM
-    )
-    evaluation = await CheckupResultEvaluation.create(
-        dispatch=dispatch, small_checkup=await create_small_checkup(), level=EvaluationLevel.LOW
-    )
-
-    response = await _set(client, await _headers(client, user), dispatch, evaluation.id, _TODAY)
-
-    assert response.status_code == 200
-    assert (await _schedules(dispatch))[0][3] == user.id
-
-
-async def test_set_send_schedule_unknown_result_returns_404(client: AsyncClient) -> None:
-    _, headers = await _admin_headers(client)
-
-    response = await client.post(
-        "/api/v1/checkup-results/999999/evaluations/1/send-schedule",
-        headers=headers,
-        json={"sendDate": _TODAY.isoformat()},
-    )
-
-    assert response.status_code == 404
-    assert response.json()["error"]["code"] == "CHECKUP_RESULT_NOT_FOUND"
-
-
-async def test_set_send_schedule_invalid_body_returns_400(client: AsyncClient) -> None:
-    _, headers = await _admin_headers(client)
-    dispatch, (evaluation,) = await _given()
-
-    response = await client.post(
-        _url(dispatch, evaluation.id), headers=headers, json={"sendDate": "2026-13-01"}
-    )
-
-    assert response.status_code == 400
-    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
-
-
 async def test_cancel_send_schedule_cancels_and_keeps_sending(client: AsyncClient) -> None:
-    _, headers = await _admin_headers(client)
+    admin, headers = await _admin_headers(client)
     dispatch, (evaluation,) = await _given(EvaluationState.SENDING)
-    await _given_schedule(dispatch, evaluation, EvaluationSendStatus.RESERVED, _TODAY)
+    schedule = await _given_schedule(dispatch, evaluation, EvaluationSendStatus.RESERVED, _TODAY)
 
-    response = await client.post(_url(dispatch, evaluation.id, cancel=True), headers=headers)
+    response = await client.post(
+        _url(dispatch, evaluation.id),
+        headers=headers,
+        json={"currentActiveScheduleId": schedule.id},
+    )
 
     assert response.status_code == 200, response.text
     assert response.json()["data"] == {
@@ -292,6 +137,71 @@ async def test_cancel_send_schedule_cancels_and_keeps_sending(client: AsyncClien
     assert saved.evaluation_state == EvaluationState.SENDING
     assert saved.evaluation_edited_at is not None
     assert await _states(dispatch) == []
+    state = await CheckupResultEvaluationState.get(dispatch_id=dispatch.id)
+    assert (state.send_status, state.cancel_reason) == (
+        EvaluationItemSendStatus.CANCELED,
+        EvaluationCancelReason.DIRECT,
+    )
+    event = await CheckupResultEvaluationEvent.get(dispatch_id=dispatch.id)
+    assert (event.event_type, event.account_id, event.detail) == (
+        EvaluationEventType.CANCELED,
+        admin.id,
+        {"send_date": _TODAY.isoformat(), "reason": "DIRECT"},
+    )
+
+
+async def test_cancel_send_schedule_while_others_need_review(client: AsyncClient) -> None:
+    _, headers = await _admin_headers(client)
+    dispatch, (evaluation,) = await _given(EvaluationState.AI_SUCCESS)
+    await _given_schedule(dispatch, evaluation, EvaluationSendStatus.RESERVED)
+
+    # 본문을 빼면 예약 번호를 대조하지 않는다
+    response = await client.post(_url(dispatch, evaluation.id), headers=headers)
+
+    assert response.status_code == 200, response.text
+    saved = await CheckupResultDispatch.get(id=dispatch.id)
+    assert saved.evaluation_state == EvaluationState.AI_SUCCESS
+    assert await _states(dispatch) == []
+
+
+@pytest.mark.parametrize("seen_id", [None, 999999])
+async def test_cancel_send_schedule_changed_by_other_returns_409(
+    client: AsyncClient, seen_id: int | None
+) -> None:
+    _, headers = await _admin_headers(client)
+    dispatch, (evaluation,) = await _given(EvaluationState.SENDING)
+    await _given_schedule(dispatch, evaluation, EvaluationSendStatus.RESERVED)
+
+    response = await client.post(
+        _url(dispatch, evaluation.id), headers=headers, json={"currentActiveScheduleId": seen_id}
+    )
+
+    assert response.status_code == 409
+    error = response.json()["error"]
+    assert (error["code"], error["details"]) == (
+        "EVALUATION_SEND_SCHEDULE_CHANGED",
+        [{"evaluationId": evaluation.id}],
+    )
+    assert [row[2] for row in await _schedules(dispatch)] == [EvaluationSendStatus.RESERVED]
+
+
+async def test_cancel_send_schedule_checks_evaluation_and_center(client: AsyncClient) -> None:
+    _, headers = await _admin_headers(client)
+    dispatch, _ = await _given(EvaluationState.SENDING)
+    other_dispatch, (other,) = await _given(EvaluationState.SENDING)
+    await _given_schedule(other_dispatch, other, EvaluationSendStatus.RESERVED)
+    user = await create_account(
+        account_role=AccountRole.USER, center_id=(await create_checkup_center()).id
+    )
+
+    unknown = await client.post(_url(dispatch, other.id), headers=headers)
+    denied = await client.post(_url(other_dispatch, other.id), headers=await _headers(client, user))
+
+    assert [(r.status_code, r.json()["error"]["code"]) for r in (unknown, denied)] == [
+        (404, "EVALUATION_NOT_FOUND"),
+        (403, "CENTER_ACCESS_DENIED"),
+    ]
+    assert [row[2] for row in await _schedules(other_dispatch)] == [EvaluationSendStatus.RESERVED]
 
 
 async def test_cancel_send_schedule_moves_all_sent_to_sending(client: AsyncClient) -> None:
@@ -300,14 +210,22 @@ async def test_cancel_send_schedule_moves_all_sent_to_sending(client: AsyncClien
     await _given_schedule(dispatch, sent, EvaluationSendStatus.SUCCESS)
     await _given_schedule(dispatch, other, EvaluationSendStatus.RESERVED)
 
-    response = await client.post(_url(dispatch, other.id, cancel=True), headers=headers)
+    response = await client.post(_url(dispatch, other.id), headers=headers)
 
     assert response.status_code == 200
     assert (await CheckupResultDispatch.get(id=dispatch.id)).evaluation_state == "SENDING"
     assert await _states(dispatch) == [("SENDING", admin.id)]
 
 
-@pytest.mark.parametrize("status", [None, EvaluationSendStatus.SUCCESS, EvaluationSendStatus.FAIL])
+@pytest.mark.parametrize(
+    "status",
+    [
+        None,
+        EvaluationSendStatus.SUCCESS,
+        EvaluationSendStatus.FAIL,
+        EvaluationSendStatus.FAIL_RETRY,
+    ],
+)
 async def test_cancel_send_schedule_without_reserved_returns_409(
     client: AsyncClient, status: EvaluationSendStatus | None
 ) -> None:
@@ -316,89 +234,42 @@ async def test_cancel_send_schedule_without_reserved_returns_409(
     if status is not None:
         await _given_schedule(dispatch, evaluation, status)
 
-    response = await client.post(_url(dispatch, evaluation.id, cancel=True), headers=headers)
+    response = await client.post(_url(dispatch, evaluation.id), headers=headers)
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "EVALUATION_SEND_NOT_RESERVED"
     assert (await CheckupResultDispatch.get(id=dispatch.id)).evaluation_edited_at is None
 
 
-async def test_cancel_send_schedule_before_confirm_returns_409(client: AsyncClient) -> None:
+async def test_cancel_send_schedule_before_classification_returns_409(client: AsyncClient) -> None:
     _, headers = await _admin_headers(client)
-    dispatch, (evaluation,) = await _given(EvaluationState.AI_SUCCESS)
+    dispatch, (evaluation,) = await _given(EvaluationState.AI_PROCESSING)
 
-    response = await client.post(_url(dispatch, evaluation.id, cancel=True), headers=headers)
+    response = await client.post(_url(dispatch, evaluation.id), headers=headers)
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "EVALUATION_NOT_SCHEDULABLE"
 
 
-async def test_send_schedule_no_token_returns_401(client: AsyncClient) -> None:
-    set_response = await client.post(
-        "/api/v1/checkup-results/1/evaluations/1/send-schedule", json={"sendDate": "2026-12-24"}
-    )
-    cancel_response = await client.post(
-        "/api/v1/checkup-results/1/evaluations/1/send-schedule/cancel"
-    )
+async def test_cancel_send_schedule_no_token_returns_401(client: AsyncClient) -> None:
+    response = await client.post("/api/v1/checkup-results/1/evaluations/1/send-schedule/cancel")
 
-    assert (set_response.status_code, cancel_response.status_code) == (401, 401)
+    assert response.status_code == 401
 
 
-async def test_send_schedule_claimed_row_returns_409(client: AsyncClient) -> None:
-    # 메시지허브에 넣으려고 집은 예약은 바꾸거나 취소하지 않는다
+async def test_cancel_send_schedule_claimed_row_returns_409(client: AsyncClient) -> None:
+    # 메시지허브에 넣으려고 집은 예약은 취소하지 않는다
     _admin, headers = await _admin_headers(client)
     dispatch, (evaluation,) = await _given(EvaluationState.SENDING)
     old = await _given_schedule(dispatch, evaluation, EvaluationSendStatus.RESERVED)
     await CheckupResultEvaluationSendSchedule.filter(id=old.id).update(claimed_at=datetime.now(UTC))
 
-    changed = await _set(client, headers, dispatch, evaluation.id, _TODAY)
-    cancelled = await client.post(_url(dispatch, evaluation.id, cancel=True), headers=headers)
+    response = await client.post(_url(dispatch, evaluation.id), headers=headers)
 
-    for response in (changed, cancelled):
-        assert response.status_code == 409
-        assert response.json()["error"]["code"] == "EVALUATION_SEND_ALREADY_PROCESSING"
-        assert response.json()["error"]["details"] == [{"evaluationId": evaluation.id}]
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "EVALUATION_SEND_ALREADY_PROCESSING"
+    assert response.json()["error"]["details"] == [{"evaluationId": evaluation.id}]
     assert [row[2] for row in await _schedules(dispatch)] == [EvaluationSendStatus.RESERVED]
-
-
-async def test_set_send_schedule_after_fail_retry_keeps_failed_row(client: AsyncClient) -> None:
-    _admin, headers = await _admin_headers(client)
-    dispatch, (evaluation,) = await _given(EvaluationState.SENDING)
-    await _given_schedule(dispatch, evaluation, EvaluationSendStatus.FAIL_RETRY)
-
-    response = await _set(client, headers, dispatch, evaluation.id, _TODAY)
-
-    assert response.status_code == 200, response.text
-    # 넣지 못한 줄은 이력으로 남는다
-    assert [row[2] for row in await _schedules(dispatch)] == [
-        EvaluationSendStatus.FAIL_RETRY,
-        EvaluationSendStatus.RESERVED,
-    ]
-
-
-async def test_cancel_send_schedule_cancels_fail_retry(client: AsyncClient) -> None:
-    _admin, headers = await _admin_headers(client)
-    dispatch, (evaluation,) = await _given(EvaluationState.SENDING)
-    await _given_schedule(dispatch, evaluation, EvaluationSendStatus.FAIL_RETRY)
-
-    response = await client.post(_url(dispatch, evaluation.id, cancel=True), headers=headers)
-
-    assert response.status_code == 200, response.text
-    assert response.json()["data"]["sendState"] == "CANCEL"
-    assert [row[2] for row in await _schedules(dispatch)] == [EvaluationSendStatus.CANCEL]
-
-
-async def test_send_schedule_does_not_touch_msghub(client: AsyncClient) -> None:
-    # 알림톡은 발송일에 발송 작업이 넣는다. 템플릿이 없어도 예약을 받는다
-    _admin, headers = await _admin_headers(client)
-    dispatch, (evaluation,) = await _given()
-
-    first = await _set(client, headers, dispatch, evaluation.id, _TODAY)
-    again = await _set(client, headers, dispatch, evaluation.id, _TODAY + timedelta(days=1))
-    cancelled = await client.post(_url(dispatch, evaluation.id, cancel=True), headers=headers)
-
-    assert [response.status_code for response in (first, again, cancelled)] == [200, 200, 200]
-    assert await UmsMsg.all().count() == 0
 
 
 async def test_read_evaluations_does_not_read_send_results(client: AsyncClient) -> None:
