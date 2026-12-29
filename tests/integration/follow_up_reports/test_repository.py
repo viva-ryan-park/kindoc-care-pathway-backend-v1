@@ -3,12 +3,9 @@
 목록의 조건·정렬·건수는 test_router.py, 발송 작업의 흐름은 test_send_service.py 가 본다.
 """
 
-import asyncio
-from contextvars import Context, copy_context
+from contextvars import copy_context
 from datetime import UTC, date, datetime, timedelta
 
-from tortoise.exceptions import OperationalError
-from tortoise.models import Model
 from tortoise.transactions import in_transaction
 
 from app.db.config import DEFAULT_CONNECTION
@@ -27,12 +24,11 @@ from tests.factories.checkup_results import (
     create_checkup_result_dispatch,
     create_follow_up_report_send_schedule,
 )
+from tests.locks import is_locked
 
 _repository = FollowUpReportRepository()
 _SEND_DATE = date(2099, 1, 1)
 _NOW = datetime(2099, 1, 1, 5, tzinfo=UTC)
-# MySQL 이 NOWAIT 로 잠긴 행을 만났을 때 내는 오류 번호
-_LOCK_NOWAIT_ERROR = 3572
 
 
 async def _create_summary(
@@ -153,21 +149,6 @@ async def test_cancel_send_changes_only_given_dispatch() -> None:
     ]
 
 
-async def _is_locked(model: type[Model], row_id: int, context: Context) -> bool:
-    """다른 연결에서 기다리지 않고 잠가 본다. context 는 트랜잭션을 열기 전에 복사한 것이다."""
-
-    async def lock() -> None:
-        await model.select_for_update(nowait=True).get(id=row_id)
-
-    try:
-        await asyncio.create_task(lock(), context=context)
-    except OperationalError as error:
-        if str(_LOCK_NOWAIT_ERROR) not in str(error):
-            raise
-        return True
-    return False
-
-
 async def test_find_dispatches_for_update_locks_dispatch_and_checkup_result() -> None:
     dispatch = await create_checkup_result_dispatch()
     other = await create_checkup_result_dispatch()
@@ -177,9 +158,9 @@ async def test_find_dispatches_for_update_locks_dispatch_and_checkup_result() ->
         found = await _repository.find_dispatches_for_update([dispatch.checkup_result_id])
 
         assert [row.id for row in found] == [dispatch.id]
-        assert await _is_locked(CheckupResultDispatch, dispatch.id, context)
-        assert await _is_locked(CheckupResult, dispatch.checkup_result_id, context)
-        assert not await _is_locked(CheckupResultDispatch, other.id, context)
+        assert await is_locked(CheckupResultDispatch, dispatch.id, context)
+        assert await is_locked(CheckupResult, dispatch.checkup_result_id, context)
+        assert not await is_locked(CheckupResultDispatch, other.id, context)
 
 
 async def test_find_latest_send_schedules_for_update_returns_and_locks_latest() -> None:
@@ -197,8 +178,8 @@ async def test_find_latest_send_schedules_for_update_returns_and_locks_latest() 
         assert {dispatch_id: row.id for dispatch_id, row in found.items()} == {
             dispatch.id: latest.id
         }
-        assert await _is_locked(FollowUpReportSendSchedule, latest.id, context)
-        assert not await _is_locked(FollowUpReportSendSchedule, other.id, context)
+        assert await is_locked(FollowUpReportSendSchedule, latest.id, context)
+        assert not await is_locked(FollowUpReportSendSchedule, other.id, context)
 
 
 async def test_find_due_send_schedules_returns_first_created_first() -> None:
