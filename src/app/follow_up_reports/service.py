@@ -298,7 +298,7 @@ def _to_report(
     return FollowUpReportResponse(
         id=checkup_result.id,
         target=FollowUpReportTarget(
-            name=mask_name(checkup_result.target_name),
+            name=checkup_result.target_name,
             gender=checkup_result.target_gender,
             age=None if birthday is None else _age_on(birthday, checkup_date),
         ),

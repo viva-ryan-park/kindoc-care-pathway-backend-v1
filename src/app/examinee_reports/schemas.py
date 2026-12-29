@@ -30,9 +30,9 @@ class IdentityVerificationResponse(Schema):
 
 
 class ExamineeReportTarget(Schema):
-    """보고서의 수검자. 이름은 누구에게나 가려서 준다."""
+    """보고서의 수검자. 이름을 가리지 않는다."""
 
-    name: str = Field(description="이름. 첫 글자와 끝 글자만 보인다")
+    name: str = Field(description="이름")
     gender: int | None = Field(description="성별. 1 남, 2 여")
     age: int | None = Field(description="검진일의 만 나이. 생년월일이 없으면 null")
 

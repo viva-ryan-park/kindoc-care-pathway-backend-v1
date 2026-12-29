@@ -130,7 +130,7 @@ async def test_get_follow_up_report_returns_whole_report(client: AsyncClient) ->
     }
     assert response.json()["data"] == {
         "id": checkup_result.id,
-        "target": {"name": "홍*동", "gender": 1, "age": 46},
+        "target": {"name": "홍길동", "gender": 1, "age": 46},
         "checkup": {
             "centerName": "강남센터",
             "checkupType": "RECRUIT",
@@ -313,7 +313,7 @@ async def test_get_follow_up_report_admin_needs_access_reason_and_records_view(
     assert without_reason.json()["error"]["code"] == "ACCESS_REASON_REQUIRED"
     assert logs_without_reason == 0
     assert with_reason.status_code == 200
-    assert with_reason.json()["data"]["target"]["name"] == "홍*동"
+    assert with_reason.json()["data"]["target"]["name"] == "홍길동"
     saved = await AccessLog.get()
     assert (saved.account_id, saved.action, saved.checkup_result_id) == (
         admin.id,
