@@ -119,6 +119,77 @@ class EvaluationSendStatus(StrEnum):
     CANCEL = "CANCEL"
 
 
+class EvaluationReviewStatus(StrEnum):
+    """유소견 검사 하나의 검토 상태."""
+
+    # 검토 전
+    PENDING = "PENDING"
+    # 검토 완료. 판정이 없으면 확인불가로 닫은 것이다
+    CONFIRMED = "CONFIRMED"
+
+
+class EvaluationItemSendStatus(StrEnum):
+    """유소견 검사 하나의 지금 발송 상태.
+
+    EvaluationSendStatus 는 예약 한 줄의 상태이고, 이 값은 그 검사의 지금 상태다.
+    """
+
+    # 미예약
+    NONE = "NONE"
+    # 발송예약
+    SCHEDULED = "SCHEDULED"
+    # 발송완료
+    SENT = "SENT"
+    # 발송실패
+    FAILED = "FAILED"
+    # 발송취소
+    CANCELED = "CANCELED"
+
+
+class EvaluationCancelReason(StrEnum):
+    """유소견 발송 예약을 취소한 까닭."""
+
+    # 담당자가 직접 취소
+    DIRECT = "DIRECT"
+    # 판정을 바꿔 시스템이 취소. 발송 상태는 미예약으로 돌아간다
+    JUDGMENT_CHANGE = "JUDGMENT_CHANGE"
+    # 다시 분류해 시스템이 취소
+    RECLASSIFY = "RECLASSIFY"
+
+
+class EvaluationEventType(StrEnum):
+    """유소견 변경 이벤트의 종류."""
+
+    # 결과 등록
+    REGISTERED = "REGISTERED"
+    # 분류 성공
+    CLASSIFIED = "CLASSIFIED"
+    # 분류실패
+    CLASSIFY_FAILED = "CLASSIFY_FAILED"
+    # 검토
+    REVIEWED = "REVIEWED"
+    # 판정 변경
+    JUDGMENT_CHANGED = "JUDGMENT_CHANGED"
+    # 발송 예약
+    SCHEDULED = "SCHEDULED"
+    # 발송 예약 변경
+    RESCHEDULED = "RESCHEDULED"
+    # 발송 예약 취소
+    CANCELED = "CANCELED"
+    # 발송 성공
+    SENT = "SENT"
+    # 발송 실패
+    SEND_FAILED = "SEND_FAILED"
+    # 병원 안내 필수 문구 변경
+    REQUIRED_TEXT_CHANGED = "REQUIRED_TEXT_CHANGED"
+    # 병원 안내 추가 문구 변경
+    ADDITIONAL_TEXT_CHANGED = "ADDITIONAL_TEXT_CHANGED"
+    # 병원 기본 문구 저장
+    CENTER_DEFAULT_TEXT_SAVED = "CENTER_DEFAULT_TEXT_SAVED"
+    # 추적 주기·발송일 변경
+    FOLLOWUP_CHANGED = "FOLLOWUP_CHANGED"
+
+
 class FollowUpSendState(StrEnum):
     """추적관찰 목록의 발송 상태. 발송 상태가 없는 건은 발송가능이다."""
 

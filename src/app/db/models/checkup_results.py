@@ -1,3 +1,5 @@
+from typing import Any
+
 from tortoise import fields
 from tortoise.models import Model
 
@@ -8,7 +10,11 @@ from app.db.models.checkup_items import SmallCheckup, SmallCheckupCriteria
 from app.enums.checkup_results import (
     CheckupType,
     DispatchStateType,
+    EvaluationCancelReason,
+    EvaluationEventType,
+    EvaluationItemSendStatus,
     EvaluationLevel,
+    EvaluationReviewStatus,
     EvaluationSendStatus,
     EvaluationState,
     MemoWriterType,
@@ -215,6 +221,12 @@ class CheckupResultEvaluation(Model, BaseMixin):
         db_index=True,
         description="판정 등급. 비어 있으면 AI 가 판정하지 못한 항목",
     )
+    ai_level = fields.CharEnumField(
+        EvaluationLevel,
+        max_length=10,
+        null=True,
+        description="AI 가 낸 판정 등급. 사람이 level 을 바꿔도 그대로 둔다",
+    )
     origin_value = fields.TextField(null=True, description="검진결과 값")
     ai_ref_value = fields.TextField(null=True, description="판정 참고치")
     ai_ref_unit = fields.CharField(max_length=255, null=True, description="판정 참고치 단위")
@@ -225,6 +237,101 @@ class CheckupResultEvaluation(Model, BaseMixin):
 
     class Meta:
         table = "checkup_result_evaluations"
+
+
+class CheckupResultEvaluationState(Model, BaseMixin):
+    """유소견 검사 하나의 지금 검토·발송 상태. 진행 상태와 검사항목마다 한 줄이다.
+
+    판정 결과는 AI 콜백마다 지우고 새로 넣는다. 그래도 남아야 하는 상태라 따로 둔다.
+    """
+
+    dispatch: fields.ForeignKeyRelation[CheckupResultDispatch] = fields.ForeignKeyField(
+        "models.CheckupResultDispatch",
+        related_name="evaluation_states",
+        on_delete=fields.CASCADE,
+        description="진행 상태 한 줄",
+    )
+    dispatch_id: int
+    small_checkup: fields.ForeignKeyRelation[SmallCheckup] = fields.ForeignKeyField(
+        "models.SmallCheckup",
+        related_name="checkup_result_evaluation_states",
+        on_delete=fields.RESTRICT,
+        description="판정한 검사항목(소분류)",
+    )
+    small_checkup_id: int
+    review_status = fields.CharEnumField(
+        EvaluationReviewStatus,
+        max_length=20,
+        default=EvaluationReviewStatus.PENDING,
+        description="검토 상태",
+    )
+    reviewed_at = fields.DatetimeField(null=True, description="검토한 시각")
+    reviewed_by: fields.ForeignKeyNullableRelation[Account] = fields.ForeignKeyField(
+        "models.Account",
+        related_name="reviewed_evaluation_states",
+        null=True,
+        on_delete=fields.SET_NULL,
+        description="검토한 사람",
+    )
+    reviewed_by_id: int | None
+    send_status = fields.CharEnumField(
+        EvaluationItemSendStatus,
+        max_length=20,
+        default=EvaluationItemSendStatus.NONE,
+        description="지금 발송 상태",
+    )
+    send_date = fields.DateField(
+        null=True, description="지금 예약이나 마지막 예약의 발송일 (KST). 미예약이면 비어 있다"
+    )
+    send_round = fields.IntField(default=0, description="발송에 성공한 횟수")
+    sent_level = fields.CharEnumField(
+        EvaluationLevel, max_length=10, null=True, description="마지막으로 보낼 때의 판정 등급"
+    )
+    cancel_reason = fields.CharEnumField(
+        EvaluationCancelReason, max_length=20, null=True, description="예약을 취소한 까닭"
+    )
+
+    class Meta:
+        table = "checkup_result_evaluation_states"
+        unique_together = (("dispatch_id", "small_checkup_id"),)
+
+
+class CheckupResultEvaluationEvent(Model, BaseMixin):
+    """유소견 변경 이벤트. 더하기만 하고 고치지 않는다. created_at 이 일어난 시각이다."""
+
+    dispatch: fields.ForeignKeyRelation[CheckupResultDispatch] = fields.ForeignKeyField(
+        "models.CheckupResultDispatch",
+        related_name="evaluation_events",
+        on_delete=fields.CASCADE,
+        description="진행 상태 한 줄",
+    )
+    dispatch_id: int
+    small_checkup: fields.ForeignKeyNullableRelation[SmallCheckup] = fields.ForeignKeyField(
+        "models.SmallCheckup",
+        related_name="checkup_result_evaluation_events",
+        null=True,
+        on_delete=fields.RESTRICT,
+        description="검사항목(소분류). 등록·분류처럼 수검자 단위 이벤트면 비어 있다",
+    )
+    small_checkup_id: int | None
+    event_type = fields.CharEnumField(EvaluationEventType, max_length=30, description="이벤트 종류")
+    account: fields.ForeignKeyNullableRelation[Account] = fields.ForeignKeyField(
+        "models.Account",
+        related_name="checkup_result_evaluation_events",
+        null=True,
+        on_delete=fields.SET_NULL,
+        description="바꾼 사람. 시스템 처리면 비어 있다",
+    )
+    account_id: int | None
+    request_id = fields.CharField(
+        max_length=36, db_index=True, description="요청 번호. 한 요청에서 생긴 이벤트는 같다"
+    )
+    detail: dict[str, Any] = fields.JSONField(
+        default=dict, description="바뀌기 전·뒤 값 같은 상세 내용"
+    )
+
+    class Meta:
+        table = "checkup_result_evaluation_events"
 
 
 class CheckupResultEvaluationSendSchedule(Model, BaseMixin):
