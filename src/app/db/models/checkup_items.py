@@ -113,7 +113,14 @@ class SmallCheckup(Model, BaseMixin):
     text_img_url = fields.CharField(
         max_length=255, default="", null=True, description="배너 안 글자 이미지 링크"
     )
+    # 아래 세 값은 AI 서버가 판정할 때 쓴다. 판정 항목의 값은 마이그레이션으로만 넣는다.
+    evaluation_name = fields.CharField(
+        max_length=50, null=True, description="유소견 판정용 이름. 판정 항목이 아니면 비어 있다"
+    )
     evaluation_group = fields.CharField(max_length=255, null=True, description="유소견 묶음 이름")
+    evaluation_sub_group = fields.CharField(
+        max_length=50, null=True, description="유소견 판정 중분류. 판정 항목이 아니면 비어 있다"
+    )
     # 규칙(.claude/rules/db.md)의 max_length=20 대신 기존 칸 길이 10 을 따른다.
     value_type = fields.CharEnumField(
         SmallCheckupValueType,
