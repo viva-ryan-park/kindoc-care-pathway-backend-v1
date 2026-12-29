@@ -190,6 +190,37 @@ class EvaluationEventType(StrEnum):
     FOLLOWUP_CHANGED = "FOLLOWUP_CHANGED"
 
 
+class EvaluationRequiredTextSource(StrEnum):
+    """유소견 병원 안내의 필수 문구가 어디서 왔는지."""
+
+    # 시스템 기본 문구
+    DEFAULT = "DEFAULT"
+    # 병원 기본 문구
+    CENTER_DEFAULT = "CENTER_DEFAULT"
+    # 담당자가 직접 고친 문구
+    CUSTOM = "CUSTOM"
+
+
+class EvaluationCycleSource(StrEnum):
+    """유소견 추적 주기를 누가 정했는지."""
+
+    # 검사와 판정 등급의 기본 주기
+    DEFAULT = "DEFAULT"
+    # 담당자가 고른 주기
+    SELECTED = "SELECTED"
+
+
+class EvaluationSendDateSource(StrEnum):
+    """유소견 안내의 발송일을 어떻게 정했는지."""
+
+    # 기본 주기로 계산
+    DEFAULT_CYCLE = "DEFAULT_CYCLE"
+    # 담당자가 고른 주기로 계산
+    SELECTED_CYCLE = "SELECTED_CYCLE"
+    # 담당자가 날짜를 직접 지정
+    CUSTOM = "CUSTOM"
+
+
 class FollowUpSendState(StrEnum):
     """추적관찰 목록의 발송 상태. 발송 상태가 없는 건은 발송가능이다."""
 

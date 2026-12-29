@@ -7,14 +7,18 @@ from app.db.base import BaseMixin
 from app.db.models.accounts import Account
 from app.db.models.checkup_centers import CheckupCenter
 from app.db.models.checkup_items import SmallCheckup, SmallCheckupCriteria
+from app.db.models.evaluation_standards import EvaluationCenterDefaultText, EvaluationDefaultText
 from app.enums.checkup_results import (
     CheckupType,
     DispatchStateType,
     EvaluationCancelReason,
+    EvaluationCycleSource,
     EvaluationEventType,
     EvaluationItemSendStatus,
     EvaluationLevel,
+    EvaluationRequiredTextSource,
     EvaluationReviewStatus,
+    EvaluationSendDateSource,
     EvaluationSendStatus,
     EvaluationState,
     MemoWriterType,
@@ -334,6 +338,138 @@ class CheckupResultEvaluationEvent(Model, BaseMixin):
         table = "checkup_result_evaluation_events"
 
 
+class CheckupResultEvaluationGuide(Model, BaseMixin):
+    """유소견 검사 하나의 병원 안내. 검토를 확정할 때 만든다.
+
+    시스템 문구나 병원 기본 문구가 나중에 바뀌어도 확정한 안내는 그대로다.
+    """
+
+    dispatch: fields.ForeignKeyRelation[CheckupResultDispatch] = fields.ForeignKeyField(
+        "models.CheckupResultDispatch",
+        related_name="evaluation_guides",
+        on_delete=fields.CASCADE,
+        description="진행 상태 한 줄",
+    )
+    dispatch_id: int
+    small_checkup: fields.ForeignKeyRelation[SmallCheckup] = fields.ForeignKeyField(
+        "models.SmallCheckup",
+        related_name="checkup_result_evaluation_guides",
+        on_delete=fields.RESTRICT,
+        description="판정한 검사항목(소분류)",
+    )
+    small_checkup_id: int
+    applied_default_text: fields.ForeignKeyRelation[EvaluationDefaultText] = fields.ForeignKeyField(
+        "models.EvaluationDefaultText",
+        related_name="checkup_result_evaluation_guides",
+        on_delete=fields.RESTRICT,
+        description="확정할 때의 시스템 기본 문구",
+    )
+    applied_default_text_id: int
+    applied_center_default_text: fields.ForeignKeyNullableRelation[EvaluationCenterDefaultText] = (
+        fields.ForeignKeyField(
+            "models.EvaluationCenterDefaultText",
+            related_name="checkup_result_evaluation_guides",
+            null=True,
+            on_delete=fields.RESTRICT,
+            description="확정할 때의 병원 기본 문구. 없으면 비어 있다",
+        )
+    )
+    applied_center_default_text_id: int | None
+    required_text = fields.TextField(description="필수 문구")
+    required_text_source = fields.CharEnumField(
+        EvaluationRequiredTextSource, max_length=20, description="필수 문구가 어디서 왔는지"
+    )
+    additional_text = fields.CharField(max_length=200, null=True, description="추가 문구")
+    updated_by: fields.ForeignKeyNullableRelation[Account] = fields.ForeignKeyField(
+        "models.Account",
+        related_name="checkup_result_evaluation_guides",
+        null=True,
+        on_delete=fields.SET_NULL,
+        description="마지막으로 바꾼 사람",
+    )
+    updated_by_id: int | None
+
+    class Meta:
+        table = "checkup_result_evaluation_guides"
+        unique_together = (("dispatch_id", "small_checkup_id"),)
+
+
+class CheckupResultEvaluationFollowup(Model, BaseMixin):
+    """유소견 검사 하나의 추적 주기와 발송일 설정. 검토를 확정할 때 만든다."""
+
+    dispatch: fields.ForeignKeyRelation[CheckupResultDispatch] = fields.ForeignKeyField(
+        "models.CheckupResultDispatch",
+        related_name="evaluation_followups",
+        on_delete=fields.CASCADE,
+        description="진행 상태 한 줄",
+    )
+    dispatch_id: int
+    small_checkup: fields.ForeignKeyRelation[SmallCheckup] = fields.ForeignKeyField(
+        "models.SmallCheckup",
+        related_name="checkup_result_evaluation_followups",
+        on_delete=fields.RESTRICT,
+        description="판정한 검사항목(소분류)",
+    )
+    small_checkup_id: int
+    cycle_months = fields.SmallIntField(
+        description="검진일부터 다시 검사할 때까지의 개월 수. 0 은 즉시"
+    )
+    lead_days = fields.SmallIntField(description="다시 검사할 날보다 먼저 안내를 보내는 일수")
+    cycle_source = fields.CharEnumField(
+        EvaluationCycleSource, max_length=20, description="주기를 누가 정했는지"
+    )
+    custom_send_date = fields.DateField(
+        null=True, description="직접 지정한 발송일 (KST). 비어 있으면 주기로 계산한다"
+    )
+    updated_by: fields.ForeignKeyNullableRelation[Account] = fields.ForeignKeyField(
+        "models.Account",
+        related_name="checkup_result_evaluation_followups",
+        null=True,
+        on_delete=fields.SET_NULL,
+        description="마지막으로 바꾼 사람",
+    )
+    updated_by_id: int | None
+
+    class Meta:
+        table = "checkup_result_evaluation_followups"
+        unique_together = (("dispatch_id", "small_checkup_id"),)
+
+
+class CheckupResultEvaluationDoctorNote(Model, BaseMixin):
+    """유소견 검사 하나의 의료진 소견. 병원 내부용이라 수검자에게 보이지 않는다.
+
+    소견을 비우면 줄을 지운다.
+    """
+
+    dispatch: fields.ForeignKeyRelation[CheckupResultDispatch] = fields.ForeignKeyField(
+        "models.CheckupResultDispatch",
+        related_name="evaluation_doctor_notes",
+        on_delete=fields.CASCADE,
+        description="진행 상태 한 줄",
+    )
+    dispatch_id: int
+    small_checkup: fields.ForeignKeyRelation[SmallCheckup] = fields.ForeignKeyField(
+        "models.SmallCheckup",
+        related_name="checkup_result_evaluation_doctor_notes",
+        on_delete=fields.RESTRICT,
+        description="판정한 검사항목(소분류)",
+    )
+    small_checkup_id: int
+    doctor_note = fields.TextField(description="의료진 소견")
+    updated_by: fields.ForeignKeyNullableRelation[Account] = fields.ForeignKeyField(
+        "models.Account",
+        related_name="checkup_result_evaluation_doctor_notes",
+        null=True,
+        on_delete=fields.SET_NULL,
+        description="마지막으로 바꾼 사람",
+    )
+    updated_by_id: int | None
+
+    class Meta:
+        table = "checkup_result_evaluation_doctor_notes"
+        unique_together = (("dispatch_id", "small_checkup_id"),)
+
+
 class CheckupResultEvaluationSendSchedule(Model, BaseMixin):
     """유소견 안내 발송 예약.
 
@@ -379,6 +515,20 @@ class CheckupResultEvaluationSendSchedule(Model, BaseMixin):
     msghub_registered_at = fields.DatetimeField(
         null=True, description="메시지허브에 넣은 시각. 집었는데 비어 있으면 들어갔는지 모른다"
     )
+    # 아래 값은 예약할 때 그대로 옮겨 둔다. 그 뒤에 판정이나 주기가 바뀌어도 고치지 않는다.
+    level = fields.CharEnumField(
+        EvaluationLevel, max_length=10, null=True, description="예약할 때의 판정 등급"
+    )
+    cycle_months = fields.SmallIntField(null=True, description="예약할 때의 추적 주기(개월)")
+    lead_days = fields.SmallIntField(null=True, description="예약할 때의 먼저 보내는 일수")
+    send_date_source = fields.CharEnumField(
+        EvaluationSendDateSource, max_length=20, null=True, description="발송일을 어떻게 정했는지"
+    )
+    planned_send_round = fields.IntField(
+        null=True, description="예정 차수. 이 예약이 성공하면 몇 번째 발송인지"
+    )
+    template_code = fields.CharField(max_length=50, null=True, description="알림톡 템플릿 코드")
+    fail_reason = fields.TextField(null=True, description="발송 실패 사유")
 
     class Meta:
         table = "checkup_result_evaluation_send_schedules"

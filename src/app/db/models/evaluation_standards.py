@@ -2,6 +2,8 @@ from tortoise import fields
 from tortoise.models import Model
 
 from app.db.base import BaseMixin
+from app.db.models.accounts import Account
+from app.db.models.checkup_centers import CheckupCenter
 from app.db.models.checkup_items import SmallCheckup
 from app.enums.checkup_results import EvaluationLevel
 
@@ -69,3 +71,45 @@ class EvaluationCycle(Model, BaseMixin):
     class Meta:
         table = "evaluation_cycles"
         unique_together = (("small_checkup_id", "level"),)
+
+
+class EvaluationCenterDefaultText(Model, BaseMixin):
+    """병원이 저장한 유소견 기본 안내 문구의 이력.
+
+    더하기만 하고 고치지 않는다. 센터·검사항목·판정 등급마다 가장 나중 줄이 지금 문구다.
+    """
+
+    center: fields.ForeignKeyRelation[CheckupCenter] = fields.ForeignKeyField(
+        "models.CheckupCenter",
+        related_name="evaluation_center_default_texts",
+        on_delete=fields.RESTRICT,
+        description="문구를 저장한 검진센터",
+    )
+    center_id: int
+    small_checkup: fields.ForeignKeyRelation[SmallCheckup] = fields.ForeignKeyField(
+        "models.SmallCheckup",
+        related_name="evaluation_center_default_texts",
+        on_delete=fields.RESTRICT,
+        description="검사항목(소분류)",
+    )
+    small_checkup_id: int
+    level = fields.CharEnumField(EvaluationLevel, max_length=10, description="판정 등급")
+    text = fields.TextField(
+        null=True, description="안내 문구. 비어 있으면 병원 기본 문구를 해제한 것이다"
+    )
+    created_by: fields.ForeignKeyNullableRelation[Account] = fields.ForeignKeyField(
+        "models.Account",
+        related_name="evaluation_center_default_texts",
+        null=True,
+        on_delete=fields.SET_NULL,
+        description="저장한 사람",
+    )
+    created_by_id: int | None
+    request_id = fields.CharField(
+        max_length=36, description="요청 번호. 같은 요청에서 생긴 변경 이벤트와 같다"
+    )
+
+    class Meta:
+        table = "evaluation_center_default_texts"
+        # 지금 문구 찾기
+        indexes = (("center_id", "small_checkup_id", "level", "id"),)
