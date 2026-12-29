@@ -6,7 +6,8 @@ class AccessAction(StrEnum):
 
     # 수검자 목록(유소견·추적관찰)을 검색어로 찾았다. detail 에 검색 조건.
     SEARCH = "SEARCH"
-    # 수검자 상세(검진 결과·유소견·추적관찰 보고서)를 열었다. checkup_result_id 에 본 결과.
+    # 수검자 상세(검진 결과·유소견·유소견 보고서·추적관찰 보고서)를 열었다.
+    # checkup_result_id 에 본 결과.
     VIEW = "VIEW"
     # 목록을 파일로 내려받았다. detail 에 검색 조건과 줄 수.
     DOWNLOAD = "DOWNLOAD"

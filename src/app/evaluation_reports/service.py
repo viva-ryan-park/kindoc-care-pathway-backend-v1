@@ -1,0 +1,143 @@
+from datetime import date
+
+from app.access_logs.schemas import AccessEntry
+from app.access_logs.service import AccessLogService
+from app.auth.schemas import ClientInfo, CurrentAccount
+from app.checkup_centers.service import CheckupCenterService
+from app.db.models import CheckupResultDispatch, CheckupResultEvaluation, LargeCheckup
+from app.enums.access_logs import AccessAction
+from app.enums.checkup_results import EvaluationState
+from app.evaluation_reports.exceptions import (
+    CheckupResultAccessDeniedError,
+    CheckupResultNotFoundError,
+    EvaluationReportNotAvailableError,
+)
+from app.evaluation_reports.repository import EvaluationReportRepository
+from app.evaluation_reports.schemas import (
+    EvaluationReportCenter,
+    EvaluationReportEvaluation,
+    EvaluationReportResponse,
+    EvaluationReportTarget,
+)
+from app.lib.timezones import to_kst
+
+# 보고서를 볼 수 있는 유소견 상태. 의료진이 확정한 판정만 보고서에 나온다.
+VIEWABLE_EVALUATION_STATES = frozenset(
+    {EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT}
+)
+
+
+class EvaluationReportService:
+    """유소견 보고서. 관리자·병원 담당자가 검진 결과 한 건을 미리 본다."""
+
+    def __init__(
+        self,
+        repository: EvaluationReportRepository,
+        center_service: CheckupCenterService,
+        access_log_service: AccessLogService,
+    ) -> None:
+        self.repository = repository
+        self.center_service = center_service
+        self.access_log_service = access_log_service
+
+    async def get_evaluation_report(
+        self, checkup_result_id: int, account: CurrentAccount, client: ClientInfo
+    ) -> EvaluationReportResponse:
+        """유소견 보고서 한 벌. 지금 저장된 값으로 만든다.
+
+        병원 담당자는 접근 범위 안의 운영 센터만 본다.
+
+        - 없는 결과: CheckupResultNotFoundError (404)
+        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
+        - 소견확정 전: EvaluationReportNotAvailableError (409)
+
+        열람 기록에 VIEW 를 남긴다. 관리자는 열람 사유가 없으면 여기서 막힌다.
+        """
+        dispatch = await self._find_viewable_dispatch(checkup_result_id, account)
+        await self.access_log_service.record(
+            AccessEntry(
+                action=AccessAction.VIEW,
+                account=account,
+                checkup_result_id=checkup_result_id,
+                ip_address=client.ip_address,
+                user_agent=client.user_agent,
+            )
+        )
+        return await self._build_report(dispatch)
+
+    async def _find_viewable_dispatch(
+        self, checkup_result_id: int, account: CurrentAccount
+    ) -> CheckupResultDispatch:
+        dispatch = await self.repository.find_dispatch(checkup_result_id)
+        if dispatch is None:
+            raise CheckupResultNotFoundError()
+        accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
+        if (
+            accessible_center_ids is not None
+            and dispatch.checkup_result.center_id not in accessible_center_ids
+        ):
+            raise CheckupResultAccessDeniedError()
+        if dispatch.evaluation_state not in VIEWABLE_EVALUATION_STATES:
+            raise EvaluationReportNotAvailableError(
+                details=[{"evaluationState": dispatch.evaluation_state}]
+            )
+        return dispatch
+
+    async def _build_report(self, dispatch: CheckupResultDispatch) -> EvaluationReportResponse:
+        checkup_result = dispatch.checkup_result
+        center = checkup_result.center
+        checkup_date = to_kst(checkup_result.checkup_date).date()
+        birthday = checkup_result.target_birthday
+        hospital_summary = await self.repository.find_latest_hospital_summary(dispatch.id)
+        evaluations = await self.repository.find_judged_evaluations(dispatch.id)
+        graph_types = await self.repository.find_active_basic_graph_types(
+            [evaluation.small_checkup_id for evaluation in evaluations]
+        )
+        return EvaluationReportResponse(
+            id=checkup_result.id,
+            target=EvaluationReportTarget(
+                name=checkup_result.target_name,
+                gender=checkup_result.target_gender,
+                age=None if birthday is None else _age_on(birthday, checkup_date),
+            ),
+            checkup_date=checkup_date,
+            center=EvaluationReportCenter(
+                name=center.name_kor, address=center.address_full, tel=center.tel or None
+            ),
+            # 빈 글은 병원 종합소견을 지운 것이다
+            hospital_summary=(hospital_summary.summary or None) if hospital_summary else None,
+            evaluations=[
+                _to_evaluation(evaluation, graph_types.get(evaluation.small_checkup_id))
+                for evaluation in sorted(
+                    evaluations,
+                    key=lambda evaluation: _large_checkup_order(
+                        evaluation.small_checkup.large_checkup
+                    ),
+                )
+            ],
+        )
+
+
+def _to_evaluation(
+    evaluation: CheckupResultEvaluation, basic_graph_type: int | None
+) -> EvaluationReportEvaluation:
+    small_checkup = evaluation.small_checkup
+    return EvaluationReportEvaluation(
+        small_checkup_code=small_checkup.code,
+        small_checkup_name=small_checkup.name,
+        level=evaluation.level,
+        origin_value=evaluation.origin_value,
+        unit=small_checkup.unit,
+        basic_graph_type=basic_graph_type,
+    )
+
+
+def _large_checkup_order(large_checkup: LargeCheckup) -> int:
+    """대분류 코드(CA 뒤에 숫자)의 숫자. 글자로 비교하면 CA10 이 CA2 보다 앞이 된다."""
+    return int(large_checkup.code.removeprefix("CA"))
+
+
+def _age_on(birthday: date, day: date) -> int:
+    """그날의 만 나이."""
+    is_before_birthday = (day.month, day.day) < (birthday.month, birthday.day)
+    return day.year - birthday.year - int(is_before_birthday)
