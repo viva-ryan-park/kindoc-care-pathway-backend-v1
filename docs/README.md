@@ -10,7 +10,7 @@
 
 ## 처음 왔다면 — 읽는 순서
 
-1. 저장소 루트의 `README.md` — 로컬에서 띄우고 테스트 돌리기 (`make setup`, `make run`, `make check`)
+1. 저장소 루트의 `README.md` — 로컬에서 띄우고 테스트 돌리기 (`make setup`, `make up`, `make migrate`, `make run`, `make check`)
 2. [용어집](guide/glossary.md) — 훑어만 본다. 모르는 단어가 나올 때 다시 찾아온다
 3. `guide/` 의 설명서 — 아래 표 순서대로 (특히 [요청의 흐름](guide/request-flow.md))
 4. [규약](conventions.md) 의 §1 폴더 구조, §2 레이어 — 이 두 절이 나머지 규칙의 바탕이다
@@ -24,13 +24,13 @@
 | [요청의 흐름](guide/request-flow.md) | 요청 하나가 미들웨어 → router → service → repository → DB → 응답으로 흐르는 길 |
 | [레이어와 의존 방향](guide/layers.md) | 왜 나누는지, 응집도·결합도, 다른 도메인이 필요할 때, ❌/✅ 비교 |
 | [에러 처리](guide/errors.md) | 예외를 어디서 던지고 응답이 어떤 모양이 되는지 |
-| [새 도메인 만들기](guide/new-domain.md) | 예시 도메인을 복사해 만드는 순서와 체크리스트 |
+| [새 도메인 만들기](guide/new-domain.md) | 도메인을 만드는 순서와 체크리스트 |
 | [테스트 작성](guide/testing.md) | 테스트 세 종류를 언제 쓰는지, factory 쓰는 법 |
 | [추적관찰 보고서 알림톡 발송](guide/follow-up-report-send.md) | 유소견 알림톡과 다른 점, 배포 전에 확인할 것 |
+| [센터 처음 데이터 넣기](guide/center-data-import.md) | 개발·QA·운영 DB 에 센터 데이터를 처음 한 번 넣는 순서 |
 | [보안 준수 기준](guide/security-baseline.md) | 이 서비스가 지키는 보안 기준과 식약처 요구사항 35개를 구현한 곳. 설계 문서의 바탕 |
 
-설명서는 `fastapi-template` 저장소의 예시 도메인(`product_categories`, `products`) 코드를 인용한다. 이 저장소에는 예시 도메인이 없다.
-코드를 바꾸면 인용한 설명서도 함께 고친다.
+설명서는 이 저장소의 코드를 인용한다. 코드를 바꾸면 인용한 설명서도 함께 고친다.
 
 ## 이럴 때는 여기
 
@@ -45,8 +45,9 @@
 | 다른 도메인의 데이터가 필요하다 | 규약 §2 레이어 (예시 2, 3), ADR 0008 |
 | 이름을 어떻게 지을지 모르겠다 | 규약 §7 네이밍 |
 | 로그를 남긴다 | 규약 §11 로깅 |
-| `make lint`·`make test` 가 import 규칙 위반으로 실패했다 | [레이어와 의존 방향](guide/layers.md) 의 "도구가 지킨다", ADR 0008 의 "패키지별 import 표" |
+| `make lint`·`make test` 가 import 규칙 위반으로 실패했다 | [레이어와 의존 방향](guide/layers.md) 의 "도구가 지킨다", ADR 0008 의 결정 1 (패키지별 import 표) |
 | 보안 요구사항·인허가 자료를 확인한다 | [보안 준수 기준](guide/security-baseline.md) |
+| 환경마다 센터 데이터를 처음 넣는다 | [센터 처음 데이터 넣기](guide/center-data-import.md) |
 | 테스트를 쓴다 | [테스트 작성](guide/testing.md), 규약 §13 |
 | 규칙을 바꾸고 싶다 | [`decisions/README.md`](decisions/README.md) 의 작성 방식대로 새 ADR 을 쓴다 |
 

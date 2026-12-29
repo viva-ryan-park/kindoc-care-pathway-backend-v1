@@ -31,6 +31,12 @@ services:
       DATABASE_URL: mysql://app:app@db:3306/kindoc-care-pathway-server # pragma: allowlist secret (로컬 전용 값)
       ENVIRONMENT: local
       JWT_SECRET: local-only-jwt-secret-for-docker-compose-app-0123456789abcdefghij # pragma: allowlist secret (로컬 전용 값)
+      # 아래 키는 .env.example 과 같은 로컬 전용 값이다
+      TOTP_ENCRYPTION_KEY: qcwtT8RZrveO_0ztk0-G6pzKTfiXHSK78jXSomaZV84= # pragma: allowlist secret (로컬 전용 값)
+      INNERPINK_BASE_URL: http://host.docker.internal:8100 # 내 컴퓨터에서 make run 으로 띄운 AI 더미 서버
+      INNERPINK_API_KEY: change-me-local-only-innerpink-key # pragma: allowlist secret (로컬 전용 값)
+      AI_CALLBACK_API_KEY: change-me-local-only-ai-callback-key-at-least-64-characters-0123456789 # pragma: allowlist secret (로컬 전용 값)
+      AI_USER_KEY_SECRET: change-me-local-only-ai-user-key-secret-at-least-64-characters-0123456789 # pragma: allowlist secret (로컬 전용 값)
       LOG_JSON: "true" # 운영과 같은 한 줄 JSON 로그를 확인한다
       REFRESH_COOKIE_SECURE: "false" # http 로 띄우므로
       GUNICORN_WORKERS: "2"
