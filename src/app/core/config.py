@@ -79,6 +79,10 @@ class Settings(BaseSettings):
     innerpink_connect_timeout_seconds: float = Field(default=3, gt=0)
     innerpink_read_timeout_seconds: float = Field(default=10, gt=0)
     innerpink_retry_count: int = Field(default=2, ge=0)
+    # AI 가 판정하지 못했거나 처리에 실패한 유소견 요청을 다시 보낼지. 다시 보내는 작업
+    # (build_evaluation_ai_retry_send_service)을 app/worker.py 에 먼저 등록하고 켠다.
+    # 등록하지 않고 켜면 다시 보낼 요청이 분류중에 머문다.
+    evaluation_ai_retry_enabled: bool = False
     # 부위별 건강나이를 주는 AI 서버의 결과 화면 서버 주소.
     # 큐를 받는 서버와 주소가 다르고 키는 같다.
     # 개발·QA·운영은 필수, 로컬·테스트는 없으면 건강나이를 받지 않고 비워 둔다.

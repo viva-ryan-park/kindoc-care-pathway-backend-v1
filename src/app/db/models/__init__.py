@@ -32,6 +32,7 @@ from app.db.models.checkup_results import (
     CheckupResultSummary,
     FollowUpReportSendSchedule,
 )
+from app.db.models.evaluation_ai_retries import EvaluationAiRetry
 from app.db.models.evaluation_standards import (
     EvaluationCenterDefaultText,
     EvaluationCycle,
@@ -65,6 +66,7 @@ __all__ = [
     "CheckupResultHealthAge",
     "CheckupResultMemo",
     "CheckupResultSummary",
+    "EvaluationAiRetry",
     "EvaluationCenterDefaultText",
     "EvaluationCycle",
     "EvaluationDefaultText",

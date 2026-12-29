@@ -50,6 +50,8 @@ from app.enums.checkup_results import (
     EvaluationLevel,
     EvaluationState,
 )
+from app.enums.evaluation_ai_retries import EvaluationAiRetryOutcome
+from app.evaluation_ai_retries.service import EvaluationAiRetryService, classify_outcome
 from app.evaluation_classifications.schemas import FAIL_REASON_AI_UNRESOLVED, EvaluationRowData
 from app.evaluation_classifications.service import EvaluationClassificationService
 from app.integrations.innerpink.client import InnerpinkClient
@@ -116,12 +118,14 @@ class AiSummaryService:
         innerpink_client: InnerpinkClient,
         center_service: CheckupCenterService,
         classification_service: EvaluationClassificationService,
+        retry_service: EvaluationAiRetryService,
         user_key_secret: str,
     ) -> None:
         self.repository = repository
         self.innerpink_client = innerpink_client
         self.center_service = center_service
         self.classification_service = classification_service
+        self.retry_service = retry_service
         self.user_key_secret = user_key_secret
 
     async def regenerate_evaluation(
@@ -147,7 +151,7 @@ class AiSummaryService:
                 raise AiEvaluationRegenerateNotAllowedError(
                     details=[{"evaluationState": previous_state}]
                 )
-            await self.repository.update_evaluation_transaction_id(dispatch.id, transaction_id)
+            await self._save_transaction_id(dispatch.id, transaction_id)
             await self.classification_service.change_state(
                 dispatch, EvaluationState.AI_PROCESSING, account.id
             )
@@ -190,7 +194,7 @@ class AiSummaryService:
         """재판정을 보내지 못하면 요청 전 상태로 되돌린다. 그사이 바뀐 상태는 그대로 둔다."""
         async with in_transaction(DEFAULT_CONNECTION):
             dispatch = await self.repository.get_dispatch_for_update(dispatch_id)
-            if not _is_waiting_callback(dispatch, transaction_id):
+            if not await self._is_waiting_callback(dispatch, transaction_id):
                 return
             if previous_state in CLASSIFYING_EVALUATION_STATES:
                 # 이전 요청의 콜백은 이미 버리기로 해서, 분류중으로 되돌리면 끝낼 콜백이 없다
@@ -234,14 +238,14 @@ class AiSummaryService:
             return
         async with in_transaction(DEFAULT_CONNECTION):
             locked = await self.repository.get_dispatch_for_update(dispatch.id)
-            if _is_waiting_callback(locked, transaction_id):
+            if await self._is_waiting_callback(locked, transaction_id):
                 await self.classification_service.finish_failed(locked)
 
     async def _start_evaluation_request(self, dispatch_id: int, transaction_id: str) -> None:
         """요청 번호를 남기고 분류중으로 바꾼다. 앞 판정으로 잡은 예약은 취소한다."""
         async with in_transaction(DEFAULT_CONNECTION):
             dispatch = await self.repository.get_dispatch_for_update(dispatch_id)
-            await self.repository.update_evaluation_transaction_id(dispatch_id, transaction_id)
+            await self._save_transaction_id(dispatch_id, transaction_id)
             if dispatch.evaluation_state in CONFIRMED_EVALUATION_STATES:
                 logger.warning(
                     "ai_evaluation_state_kept",
@@ -253,6 +257,24 @@ class AiSummaryService:
                 dispatch, EvaluationState.AI_PROCESSING, None
             )
             await self.classification_service.cancel_reservations(dispatch_id)
+
+    async def _save_transaction_id(self, dispatch_id: int, transaction_id: str) -> None:
+        """요청 번호를 남긴다. 자동 재시도를 켰으면 재시도 줄도 함께 만든다."""
+        await self.repository.update_evaluation_transaction_id(dispatch_id, transaction_id)
+        await self.retry_service.start(dispatch_id, transaction_id)
+
+    async def _is_waiting_callback(
+        self, dispatch: CheckupResultDispatch, transaction_id: str
+    ) -> bool:
+        """이 요청의 콜백을 아직 기다리는지. 콜백이 왔거나 새 요청이 나갔으면 아니다.
+
+        콜백이 왔어도 다시 요청하기로 했으면 분류중이라 재시도 줄도 본다.
+        """
+        return (
+            dispatch.evaluation_state == EvaluationState.AI_PROCESSING
+            and dispatch.evaluation_transaction_id == transaction_id
+            and not await self.retry_service.has_response(transaction_id)
+        )
 
     async def _find_evaluation_ranges(
         self, details: list[CheckupResultDetail]
@@ -288,6 +310,7 @@ class AiSummaryService:
         - 사람이 확정한 검사가 있음: 저장하지 않고 지금 상태와 저장된 판정을 돌려준다.
           오류를 주면 AI 서버가 다시 보낸다
         - 없는 소검사 코드: AiCallbackSmallCheckupNotFoundError (404 4040012)
+        - 자동으로 다시 요청하기로 함: 판정만 저장하고 분류중으로 둔다
         """
         result_key = request.result_key
         # 같은 소검사 코드가 두 번 오면 마지막 것만 남긴다
@@ -311,13 +334,20 @@ class AiSummaryService:
                 raise AiCallbackSmallCheckupNotFoundError(
                     f"소검사 정보를 찾을 수 없습니다: {missing}"
                 )
-            await self.classification_service.save_judgments(
-                dispatch,
+            managed_rows = await self.classification_service.store_judgments(
+                dispatch.id,
                 [
                     _evaluation_row(id_by_code[code], item, result_key)
                     for code, item in item_by_code.items()
                 ],
             )
+            if await self.retry_service.record_response(
+                dispatch,
+                request.transaction_id,
+                classify_outcome(row.fail_reason for row in managed_rows),
+            ):
+                return _evaluation_response(result_key, dispatch.evaluation_state, None)
+            await self.classification_service.finish(dispatch, managed_rows)
         logger.info(
             "ai_evaluation_callback_received",
             result_key=result_key,
@@ -340,7 +370,8 @@ class AiSummaryService:
 
         지금 검사값으로 한 앞 판정이 있으면 그 판정으로 되돌리고, 없으면 분류실패다.
         없는 결과·최신이 아닌 요청 번호는 성공 콜백과 같이 다룬다.
-        분류하는 중이 아니면 바꾸지 않고 지금 상태를 돌려준다.
+        분류하는 중이 아니면 바꾸지 않고 지금 상태를 돌려준다. 자동으로 다시 요청하기로 하면
+        분류중으로 둔다.
         """
         result_key = request.result_key
         async with in_transaction(DEFAULT_CONNECTION):
@@ -353,6 +384,13 @@ class AiSummaryService:
                     result_key=result_key,
                     evaluation_state=dispatch.evaluation_state,
                 )
+                return _evaluation_response(result_key, dispatch.evaluation_state, None)
+            # 요청 번호 없는 실패는 마지막 요청의 실패로 본다
+            if await self.retry_service.record_response(
+                dispatch,
+                request.transaction_id or dispatch.evaluation_transaction_id,
+                EvaluationAiRetryOutcome.PROCESSING_FAILED,
+            ):
                 return _evaluation_response(result_key, dispatch.evaluation_state, None)
             await self.classification_service.finish_failed(dispatch)
         logger.info(
@@ -494,14 +532,6 @@ def _to_evaluation_detail(
             )
             for evaluation_range in ([] if criteria is None else ranges.get(criteria.id, []))
         ],
-    )
-
-
-def _is_waiting_callback(dispatch: CheckupResultDispatch, transaction_id: str) -> bool:
-    """이 요청의 콜백을 아직 기다리는지. 콜백이 왔거나 새 요청이 나갔으면 아니다."""
-    return (
-        dispatch.evaluation_state == EvaluationState.AI_PROCESSING
-        and dispatch.evaluation_transaction_id == transaction_id
     )
 
 

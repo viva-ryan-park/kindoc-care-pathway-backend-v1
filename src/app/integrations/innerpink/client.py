@@ -65,25 +65,32 @@ class InnerpinkClient:
             json=request.model_dump(mode="json"),
         )
 
-    async def regenerate_evaluation(self, examinee_id: str, transaction_id: str) -> None:
+    async def regenerate_evaluation(
+        self, examinee_id: str, transaction_id: str, *, retry_count: int | None = None
+    ) -> None:
         """유소견 재판정. 200 이고 본문 success 가 참이어야 받은 것이다.
 
         AI 서버에 없으면 InnerpinkNotFoundError, 그 밖은 InnerpinkRequestError.
+        retry_count 를 주면 설정 대신 그 횟수만큼 다시 보낸다.
         """
         response = await self._put(
             REGENERATE_EVALUATION,
             examinee_id,
             transaction_id,
             params={"examinee_id": examinee_id, "transaction_id": transaction_id},
+            retry_count=retry_count,
         )
-        if not _is_success_body(response):
+        is_success = _find_success(response)
+        if is_success is not True:
             logger.warning(
                 "innerpink_request_rejected",
                 kind=REGENERATE_EVALUATION,
                 result_key=examinee_id,
                 transaction_id=transaction_id,
             )
-            raise InnerpinkRequestError(REGENERATE_EVALUATION, response.status_code)
+            raise InnerpinkRequestError(
+                REGENERATE_EVALUATION, response.status_code, is_unaccepted=is_success is False
+            )
 
     async def _put(
         self,
@@ -93,7 +100,10 @@ class InnerpinkClient:
         *,
         json: Any = None,
         params: Mapping[str, str] | None = None,
+        retry_count: int | None = None,
     ) -> httpx.Response:
+        if retry_count is None:
+            retry_count = self._retry_count
         started = time.monotonic()
         status_code: int | None = None
         attempt = 0
@@ -110,32 +120,45 @@ class InnerpinkClient:
                     try:
                         response = await client.put(_PATHS[kind], json=json, params=params)
                     except httpx.ConnectError, httpx.ConnectTimeout:
-                        if attempt > self._retry_count:
+                        if attempt > retry_count:
                             raise
                     else:
                         status_code = response.status_code
-                        if status_code not in _RETRY_STATUS_CODES or attempt > self._retry_count:
+                        if status_code not in _RETRY_STATUS_CODES or attempt > retry_count:
                             break
                     await asyncio.sleep(_RETRY_BACKOFF_SECONDS * attempt)
         except httpx.HTTPError as error:
             _log(kind, examinee_id, transaction_id, status_code, attempt, started, is_failed=True)
-            raise InnerpinkRequestError(kind, status_code) from error
+            raise InnerpinkRequestError(
+                kind,
+                status_code,
+                is_unaccepted=isinstance(error, httpx.ConnectError | httpx.ConnectTimeout),
+            ) from error
 
         is_failed = not 200 <= status_code < 300
         _log(kind, examinee_id, transaction_id, status_code, attempt, started, is_failed=is_failed)
         if status_code == httpx.codes.NOT_FOUND:
-            raise InnerpinkNotFoundError(kind, status_code)
+            raise InnerpinkNotFoundError(kind, status_code, is_unaccepted=True)
         if is_failed:
-            raise InnerpinkRequestError(kind, status_code)
+            raise InnerpinkRequestError(
+                kind, status_code, is_unaccepted=_is_rejected_status(status_code)
+            )
         return response
 
 
-def _is_success_body(response: httpx.Response) -> bool:
+def _find_success(response: httpx.Response) -> bool | None:
+    """본문의 success. 참도 거짓도 아니거나 읽을 수 없으면 None."""
     try:
         body = response.json()
     except ValueError:
-        return False
-    return isinstance(body, dict) and body.get("success") is True
+        return None
+    success = body.get("success") if isinstance(body, dict) else None
+    return success if isinstance(success, bool) else None
+
+
+def _is_rejected_status(status_code: int) -> bool:
+    """AI 서버가 받지 않은 응답인지. 그 밖의 5xx 는 받은 뒤 실패했을 수 있다."""
+    return status_code == httpx.codes.SERVICE_UNAVAILABLE or 400 <= status_code < 500
 
 
 def _log(

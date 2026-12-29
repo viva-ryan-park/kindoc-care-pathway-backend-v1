@@ -43,6 +43,7 @@ from app.enums.checkup_results import (
     EvaluationLevel,
     EvaluationState,
 )
+from app.evaluation_ai_retries.service import EvaluationAiRetryService
 from app.evaluation_classifications.schemas import EvaluationRowData
 from app.evaluation_classifications.service import EvaluationClassificationService
 from app.integrations.innerpink.client import InnerpinkClient
@@ -90,15 +91,29 @@ def classification_service(mocker: MockerFixture) -> AsyncMock:
     async def finish_failed(dispatch: Mock) -> None:
         dispatch.evaluation_state = EvaluationState.AI_FAILURE
 
-    async def save_judgments(dispatch: Mock, _: list[EvaluationRowData]) -> None:
+    async def store_judgments(
+        _: int, judgments: list[EvaluationRowData]
+    ) -> list[EvaluationRowData]:
+        return judgments
+
+    async def finish(dispatch: Mock, _: list[EvaluationRowData]) -> None:
         dispatch.evaluation_state = EvaluationState.AI_SUCCESS
 
     mock.change_state.side_effect = change_state
     mock.finish_failed.side_effect = finish_failed
-    mock.save_judgments.side_effect = save_judgments
+    mock.store_judgments.side_effect = store_judgments
+    mock.finish.side_effect = finish
     mock.is_judgment_protected.return_value = False
     mock.can_reclassify.return_value = True
     mock.find_cancellable_schedule_ids.return_value = []
+    return mock
+
+
+@pytest.fixture
+def retry_service(mocker: MockerFixture) -> AsyncMock:
+    mock: AsyncMock = mocker.create_autospec(EvaluationAiRetryService, instance=True)
+    mock.has_response.return_value = False
+    mock.record_response.return_value = False
     return mock
 
 
@@ -108,9 +123,15 @@ def service(
     innerpink_client: AsyncMock,
     center_service: AsyncMock,
     classification_service: AsyncMock,
+    retry_service: AsyncMock,
 ) -> AiSummaryService:
     return AiSummaryService(
-        repository, innerpink_client, center_service, classification_service, _SECRET
+        repository,
+        innerpink_client,
+        center_service,
+        classification_service,
+        retry_service,
+        _SECRET,
     )
 
 
@@ -639,8 +660,8 @@ async def test_receive_evaluation_saves_judgments_and_returns_received(
     assert [item.level for item in response.evaluations or []] == [3, None]
     repository.find_dispatch_by_result_key_for_update.assert_awaited_once_with(_RESULT_KEY)
     high = EvaluationLevel.HIGH
-    classification_service.save_judgments.assert_awaited_once_with(
-        dispatch,
+    classification_service.store_judgments.assert_awaited_once_with(
+        dispatch.id,
         [
             EvaluationRowData(1, high, high, "160", "100 미만", "mg/dL", None),
             EvaluationRowData(2, None, None, "160", None, None, "out_of_range"),
@@ -664,7 +685,7 @@ async def test_receive_evaluation_maps_legacy_level(
 
     await service.receive_evaluation(_success([_evaluation_item("CH1", number)]))
 
-    [rows] = classification_service.save_judgments.await_args.args[1:]
+    [rows] = classification_service.store_judgments.await_args.args[1:]
     assert rows[0].level == level
 
 
@@ -687,7 +708,7 @@ async def test_receive_evaluation_saves_fail_reason(
         _success([_evaluation_item("CH1", None, fail_reason=fail_reason)])
     )
 
-    [rows] = classification_service.save_judgments.await_args.args[1:]
+    [rows] = classification_service.store_judgments.await_args.args[1:]
     assert rows[0].fail_reason == saved
 
 
@@ -704,7 +725,7 @@ async def test_receive_evaluation_level_present_drops_fail_reason(
         _success([_evaluation_item("CH1", 2, fail_reason="out_of_range")])
     )
 
-    [rows] = classification_service.save_judgments.await_args.args[1:]
+    [rows] = classification_service.store_judgments.await_args.args[1:]
     assert rows[0].fail_reason is None
 
 
@@ -734,7 +755,7 @@ async def test_receive_evaluation_unknown_code_raises_and_saves_nothing(
         )
 
     assert error.value.detail == "소검사 정보를 찾을 수 없습니다: ['CH9']"
-    classification_service.save_judgments.assert_not_awaited()
+    classification_service.store_judgments.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -762,7 +783,7 @@ async def test_receive_evaluation_checks_latest_transaction(
 
     response = await service.receive_evaluation(_success([], transaction_id=received))
 
-    assert (classification_service.save_judgments.await_count == 1) is is_saved
+    assert (classification_service.store_judgments.await_count == 1) is is_saved
     assert response.state == (3 if is_saved else 2)
     if not is_saved:
         assert response.evaluations is None
@@ -796,7 +817,7 @@ async def test_receive_evaluation_protected_returns_stored(
         ("CH1", 3)
     ]
     repository.find_evaluations.assert_awaited_once_with(20)
-    classification_service.save_judgments.assert_not_awaited()
+    classification_service.store_judgments.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

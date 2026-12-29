@@ -12,6 +12,8 @@ from app.checkup_centers.dependencies import get_checkup_center_service
 from app.checkup_centers.service import CheckupCenterService
 from app.core.config import Settings, get_settings
 from app.core.context import get_client_ip
+from app.evaluation_ai_retries.dependencies import get_evaluation_ai_retry_service
+from app.evaluation_ai_retries.service import EvaluationAiRetryService
 from app.evaluation_classifications.dependencies import get_evaluation_classification_service
 from app.evaluation_classifications.service import EvaluationClassificationService
 from app.integrations.innerpink.client import InnerpinkClient
@@ -29,6 +31,7 @@ def get_ai_summary_service(
     classification_service: Annotated[
         EvaluationClassificationService, Depends(get_evaluation_classification_service)
     ],
+    retry_service: Annotated[EvaluationAiRetryService, Depends(get_evaluation_ai_retry_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AiSummaryService:
     return AiSummaryService(
@@ -36,6 +39,7 @@ def get_ai_summary_service(
         innerpink_client,
         center_service,
         classification_service,
+        retry_service,
         settings.ai_user_key_secret.get_secret_value(),
     )
 

@@ -288,3 +288,71 @@ async def test_regenerate_evaluation_not_found_raises_not_found() -> None:
 
     with pytest.raises(InnerpinkNotFoundError):
         await _client(handler).regenerate_evaluation(_RESULT_KEY, "rgn_1")
+
+
+async def _regenerate_error(handler: Handler, retry_count: int | None = 0) -> InnerpinkRequestError:
+    with pytest.raises(InnerpinkRequestError) as error:
+        await _client(handler).regenerate_evaluation(_RESULT_KEY, "rgn_1", retry_count=retry_count)
+    return error.value
+
+
+@pytest.mark.parametrize(
+    ("status_code", "is_unaccepted"),
+    [
+        (400, True),
+        (404, True),
+        (503, True),
+        (202, False),
+        (302, False),
+        (500, False),
+        (502, False),
+        (504, False),
+    ],
+)
+async def test_regenerate_evaluation_tells_if_server_surely_refused(
+    status_code: int, is_unaccepted: bool
+) -> None:
+    # 받았을 수 있는 응답을 거절로 보면 같은 요청을 겹쳐 보낸다
+    handler, _ = _answer_body(status_code)
+
+    assert (await _regenerate_error(handler)).is_unaccepted is is_unaccepted
+
+
+@pytest.mark.parametrize(
+    ("body", "is_unaccepted"), [({"success": False}, True), ({}, False), ({"success": "x"}, False)]
+)
+async def test_regenerate_evaluation_failure_body_is_refusal(
+    body: dict[str, Any], is_unaccepted: bool
+) -> None:
+    handler, _ = _answer_body(200, **body)
+
+    assert (await _regenerate_error(handler)).is_unaccepted is is_unaccepted
+
+
+@pytest.mark.parametrize(
+    ("failure", "is_unaccepted"),
+    [
+        (httpx.ConnectError, True),
+        (httpx.ConnectTimeout, True),
+        (httpx.ReadTimeout, False),
+        (httpx.RemoteProtocolError, False),
+    ],
+)
+async def test_regenerate_evaluation_connection_failure_is_refusal(
+    failure: type[httpx.TransportError], is_unaccepted: bool
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise failure("failed", request=request)
+
+    assert (await _regenerate_error(handler)).is_unaccepted is is_unaccepted
+
+
+@pytest.mark.parametrize(("retry_count", "sent_count"), [(0, 1), (None, 3)])
+async def test_regenerate_evaluation_retry_count_replaces_setting(
+    retry_count: int | None, sent_count: int
+) -> None:
+    handler, sent = _answer_body(503)
+
+    await _regenerate_error(handler, retry_count)
+
+    assert len(sent) == sent_count

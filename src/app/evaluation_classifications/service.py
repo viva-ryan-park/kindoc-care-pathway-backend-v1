@@ -93,8 +93,13 @@ class EvaluationClassificationService:
         self, dispatch: CheckupResultDispatch, judgments: list[EvaluationRowData]
     ) -> None:
         """AI 판정을 저장하고 분류를 끝낸다."""
-        managed_levels = await self._save(dispatch.id, judgments)
-        await self._finish(dispatch, managed_levels)
+        await self.finish(dispatch, await self.store_judgments(dispatch.id, judgments))
+
+    async def finish(
+        self, dispatch: CheckupResultDispatch, managed_rows: list[EvaluationRowData]
+    ) -> None:
+        """store_judgments 가 돌려준 판정으로 분류를 끝낸다."""
+        await self._finish(dispatch, {row.small_checkup_id: row.level for row in managed_rows})
 
     async def finish_failed(self, dispatch: CheckupResultDispatch) -> None:
         """AI 의 판정을 받지 못한 분류를 끝낸다.
@@ -136,11 +141,12 @@ class EvaluationClassificationService:
             dispatch, {key: row.level for key, row in stored.items() if key in managed_ids}
         )
 
-    async def _save(
+    async def store_judgments(
         self, dispatch_id: int, judgments: list[EvaluationRowData]
-    ) -> dict[int, EvaluationLevel | None]:
-        """판정을 앞 판정과 합쳐 저장하고, 판정 대상 검사의 등급을 돌려준다.
+    ) -> list[EvaluationRowData]:
+        """판정을 앞 판정과 합쳐 저장하고, 판정 대상 검사의 저장한 줄을 돌려준다.
 
+        유소견 상태는 바꾸지 않는다. 분류를 끝내려면 이어서 finish 를 부른다.
         판정 대상이 아닌 검사도 AI 가 보낸 것은 저장한다. 검사별 상태는 만들지 않는다.
         """
         stored = {
@@ -152,13 +158,13 @@ class EvaluationClassificationService:
         managed_ids = await self.repository.find_managed_small_checkup_ids(
             [row.small_checkup_id for row in rows]
         )
-        managed_levels = {
-            row.small_checkup_id: row.level for row in rows if row.small_checkup_id in managed_ids
-        }
+        managed_rows = [row for row in rows if row.small_checkup_id in managed_ids]
         # 앞 판정의 검토 완료가 새 판정에 붙지 않게 한다
-        await self.evaluation_state_service.reset_states(dispatch_id, list(managed_levels))
+        await self.evaluation_state_service.reset_states(
+            dispatch_id, [row.small_checkup_id for row in managed_rows]
+        )
         await self.followup_service.delete_settings(dispatch_id)
-        return managed_levels
+        return managed_rows
 
     async def _finish(
         self, dispatch: CheckupResultDispatch, managed_levels: dict[int, EvaluationLevel | None]

@@ -27,6 +27,7 @@
 | [새 도메인 만들기](guide/new-domain.md) | 도메인을 만드는 순서와 체크리스트 |
 | [테스트 작성](guide/testing.md) | 테스트 세 종류를 언제 쓰는지, factory 쓰는 법 |
 | [추적관찰 보고서 알림톡 발송](guide/follow-up-report-send.md) | 유소견 알림톡과 다른 점, 배포 전에 확인할 것 |
+| [유소견 AI 자동 재시도](guide/evaluation-ai-retry.md) | 다시 보내는 규칙, 켜고 끄는 순서 |
 | [센터 처음 데이터 넣기](guide/center-data-import.md) | 개발·QA·운영 DB 에 센터 데이터를 처음 한 번 넣는 순서 |
 | [보안 준수 기준](guide/security-baseline.md) | 이 서비스가 지키는 보안 기준과 식약처 요구사항 35개를 구현한 곳. 설계 문서의 바탕 |
 
