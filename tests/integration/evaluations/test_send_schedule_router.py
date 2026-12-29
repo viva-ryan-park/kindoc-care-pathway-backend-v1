@@ -59,7 +59,12 @@ async def _given(
     evaluations = [
         await CheckupResultEvaluation.create(
             dispatch=dispatch,
-            small_checkup=await create_small_checkup(is_evaluation_use=True),
+            small_checkup=await create_small_checkup(
+                is_evaluation_use=True,
+                evaluation_group="혈액",
+                evaluation_group_display_name="혈액",
+                evaluation_group_sort_order=1,
+            ),
             level=EvaluationLevel.HIGH,
         )
         for _ in range(items)

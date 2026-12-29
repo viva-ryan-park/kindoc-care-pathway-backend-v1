@@ -74,14 +74,19 @@ class EvaluationStateService:
 
     async def is_all_unresolved(self, dispatch_id: int) -> bool:
         """마지막 분류가 "AI 가 모든 검사를 판정하지 못함"으로 끝났는지."""
-        event = await self.repository.find_latest_event(
-            dispatch_id, [EvaluationEventType.REGISTERED, *_CLASSIFY_EVENT_TYPES]
+        return dispatch_id in await self.find_all_unresolved_ids([dispatch_id])
+
+    async def find_all_unresolved_ids(self, dispatch_ids: list[int]) -> set[int]:
+        """마지막 분류가 "AI 가 모든 검사를 판정하지 못함"으로 끝난 진행 상태들."""
+        events = await self.repository.find_latest_events(
+            dispatch_ids, [EvaluationEventType.REGISTERED, *_CLASSIFY_EVENT_TYPES]
         )
-        return (
-            event is not None
-            and event.event_type == EvaluationEventType.CLASSIFY_FAILED
+        return {
+            event.dispatch_id
+            for event in events
+            if event.event_type == EvaluationEventType.CLASSIFY_FAILED
             and event.detail.get("reason") == EvaluationClassifyFailReason.ALL_UNRESOLVED
-        )
+        }
 
     async def find_current_schedules(
         self, dispatch_id: int

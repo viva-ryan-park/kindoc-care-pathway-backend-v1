@@ -305,6 +305,44 @@ class EvaluationListChip(StrEnum):
     CANCELED = "CANCELED"
 
 
+class EvaluationListTab(StrEnum):
+    """유소견 현황 목록의 탭."""
+
+    # 전체
+    ALL = "ALL"
+    # 분류
+    CLASSIFY = "CLASSIFY"
+    # 검토
+    REVIEW = "REVIEW"
+    # 발송
+    SEND = "SEND"
+
+
+# 탭에 있는 칩
+EVALUATION_TAB_CHIPS = {
+    EvaluationListTab.ALL: frozenset(EvaluationListChip),
+    EvaluationListTab.CLASSIFY: frozenset(
+        {
+            EvaluationListChip.REGISTERED,
+            EvaluationListChip.CLASSIFYING,
+            EvaluationListChip.CLASSIFY_FAILED,
+        }
+    ),
+    EvaluationListTab.REVIEW: frozenset(
+        {EvaluationListChip.REVIEW_REQUIRED, EvaluationListChip.REVIEWED}
+    ),
+    EvaluationListTab.SEND: frozenset(
+        {
+            EvaluationListChip.UNSCHEDULED,
+            EvaluationListChip.SCHEDULED,
+            EvaluationListChip.SENT,
+            EvaluationListChip.FAILED,
+            EvaluationListChip.CANCELED,
+        }
+    ),
+}
+
+
 class FollowUpSendState(StrEnum):
     """추적관찰 목록의 발송 상태. 발송 상태가 없는 건은 발송가능이다."""
 

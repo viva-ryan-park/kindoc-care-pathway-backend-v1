@@ -1,5 +1,7 @@
 from datetime import UTC, datetime
 
+from tortoise.functions import Max
+
 from app.db.models import (
     CheckupResultEvaluation,
     CheckupResultEvaluationDoctorNote,
@@ -94,6 +96,24 @@ class EvaluationStateRepository:
             )
             .order_by("-id")
             .first()
+        )
+
+    async def find_latest_events(
+        self, dispatch_ids: list[int], event_types: list[EvaluationEventType]
+    ) -> list[CheckupResultEvaluationEvent]:
+        """진행 상태마다 이 종류들 가운데 가장 나중 이벤트."""
+        if not dispatch_ids:
+            return []
+        rows = (
+            await CheckupResultEvaluationEvent.filter(
+                dispatch_id__in=dispatch_ids, event_type__in=event_types
+            )
+            .annotate(latest_id=Max("id"))
+            .group_by("dispatch_id")
+            .values_list("latest_id", "dispatch_id")
+        )
+        return await CheckupResultEvaluationEvent.filter(
+            id__in=[latest_id for latest_id, _ in rows]
         )
 
     async def find_send_schedules(

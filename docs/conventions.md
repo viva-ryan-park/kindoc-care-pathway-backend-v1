@@ -334,7 +334,7 @@ class SmallCheckupListItem(Schema):
 
   | 예외 | 쓰는 곳 |
   |---|---|
-  | 동사 경로 | 인증 동작(`/auth/login`·`refresh`·`restore`·`logout`, `/auth/totp/setup`·`confirm`), 예약 취소(`…/send-schedule/cancel`, `…/send-reservation/cancel`), 파일 내려받기(`/evaluations/download`) |
+  | 동사 경로 | 인증 동작(`/auth/login`·`refresh`·`restore`·`logout`, `/auth/totp/setup`·`confirm`), 예약 취소(`…/send-schedule/cancel`, `…/send-reservation/cancel`) |
   | 단수 이름 | 하나에 하나만 딸린 것: 검진 결과의 `evaluation`, 판정의 `send-schedule`, 추적관찰 보고서의 `send-reservation`, 소분류의 `criteria`, 계정의 `status`·`password`·`totp`·`lock`. 그 밖에 `/small-checkups/result-input` |
   | 두 단계 중첩 | 유소견 발송일 지정과 취소(`/checkup-results/{checkupResultId}/evaluations/{evaluationId}/send-schedule`), 유소견의 발송 예약 이력과 재판정(`/checkup-results/{checkupResultId}/evaluation/send-schedule-logs`·`regeneration`), 수검자 보고서(`/examinee-reports/follow-up/{reportKey}/report`) |
   | AI 서버 콜백 | `/result/evaluation/callback/success`·`failure`. AI 서버와 맞춘 경로다 (ADR 0022) |
@@ -420,7 +420,7 @@ class SmallCheckupListItem(Schema):
   이유: 페이지 칸을 따로 받으면, 모르는 쿼리 이름을 거절하는 쿼리 스키마가 `page`·`size` 도 거절한다.
   응답 칸 이름이 모델과 다르면 한 건을 바꾸는 함수를 넘긴다: `to_page_response(page, _to_list_item)`.
   이유: 칸 이름이 다른 목록도 페이지 정보를 직접 조립하지 않게 한다.
-  목록에 다른 칸을 더하는 응답(상태별 건수가 있는 유소견 현황·추적관찰 목록)은 `items`, `pageData` 를 가진 자기 스키마를 만든다.
+  목록에 다른 칸을 더하는 응답(탭·상태별 건수가 있는 유소견 현황·추적관찰 목록)은 `items`, `pageData` 를 가진 자기 스키마를 만든다.
 
 ## 5. 에러
 

@@ -13,12 +13,10 @@ from app.db.models import (
 from app.enums.checkup_results import (
     DispatchStateType,
     EvaluationLevel,
-    EvaluationListDateType,
     EvaluationSendStatus,
     EvaluationState,
 )
 from app.evaluations.repository import EvaluationRepository
-from app.evaluations.schemas import EvaluationListFilter
 from tests.factories.accounts import create_account
 from tests.factories.checkup_items import create_small_checkup
 from tests.factories.checkup_results import (
@@ -28,29 +26,6 @@ from tests.factories.checkup_results import (
 )
 
 _repository = EvaluationRepository()
-
-
-def _all_period_filter() -> EvaluationListFilter:
-    return EvaluationListFilter(
-        date_type=EvaluationListDateType.CREATED,
-        start_at=datetime(2000, 1, 1, tzinfo=UTC),
-        end_at=datetime(2100, 1, 1, tzinfo=UTC),
-        search=None,
-        center_codes=None,
-        small_checkup_codes=None,
-        center_ids=None,
-    )
-
-
-async def test_count_evaluation_states_groups_by_state() -> None:
-    for state in (EvaluationState.AI_SUCCESS, EvaluationState.AI_SUCCESS, EvaluationState.SENDING):
-        dispatch = await create_checkup_result_dispatch()
-        dispatch.evaluation_state = state
-        await dispatch.save(update_fields=["evaluation_state"])
-
-    counts = await _repository.count_evaluation_states(_all_period_filter())
-
-    assert counts == {EvaluationState.AI_SUCCESS: 2, EvaluationState.SENDING: 1}
 
 
 async def test_find_judged_evaluations_leaves_out_unjudged_and_other_dispatches() -> None:
@@ -255,27 +230,3 @@ async def test_find_send_schedules_with_registrant_reads_relations() -> None:
     assert rows[0].account is not None
     assert (rows[0].account.name, rows[1].account) == (account.name, None)
     assert rows[0].small_checkup.name == "HDL 콜레스테롤"
-
-
-async def test_find_evaluation_groups_keeps_first_order_without_empty() -> None:
-    await create_small_checkup(evaluation_group="이상지질혈증")
-    await create_small_checkup()
-    await create_small_checkup(evaluation_group="당뇨")
-    await create_small_checkup(evaluation_group="이상지질혈증")
-
-    assert await _repository.find_evaluation_groups() == ["이상지질혈증", "당뇨"]
-
-
-async def test_find_dispatches_for_download_filters_states() -> None:
-    kept = await create_checkup_result_dispatch()
-    await CheckupResultDispatch.filter(id=kept.id).update(
-        evaluation_state=EvaluationState.AI_CONFIRM
-    )
-    await create_checkup_result_dispatch()
-
-    rows = await _repository.find_dispatches_for_download(
-        _all_period_filter(), [EvaluationState.AI_CONFIRM, EvaluationState.SENDING]
-    )
-
-    assert [row.id for row in rows] == [kept.id]
-    assert rows[0].checkup_result.center.name_kor == "강남센터"

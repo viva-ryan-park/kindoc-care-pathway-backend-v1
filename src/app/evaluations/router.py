@@ -1,57 +1,24 @@
 from typing import Annotated
-from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Path, Query, Response, status
+from fastapi import APIRouter, Depends, Path, status
 
-from app.auth.dependencies import get_client_info, get_current_account
-from app.auth.schemas import ClientInfo, CurrentAccount
+from app.auth.dependencies import get_current_account
+from app.auth.schemas import CurrentAccount
 from app.core.responses import ApiResponse, ok
 from app.evaluations.dependencies import get_evaluation_service
 from app.evaluations.schemas import (
     EvaluationConfirmRequest,
     EvaluationConfirmResponse,
-    EvaluationFilterQuery,
-    EvaluationListQuery,
-    EvaluationListResponse,
     EvaluationSendScheduleLogItem,
     EvaluationSendScheduleRequest,
     EvaluationSendScheduleResponse,
 )
 from app.evaluations.service import EvaluationService
 
-router = APIRouter(prefix="/evaluations", tags=["유소견 현황"])
-# 검진 결과 한 건의 유소견. 주소가 검진 결과 아래에 있다.
-checkup_result_router = APIRouter(prefix="/checkup-results", tags=["유소견 현황"])
+router = APIRouter(prefix="/checkup-results", tags=["유소견 현황"])
 
 
-@router.get(
-    "",
-    response_model=ApiResponse[EvaluationListResponse],
-    status_code=status.HTTP_200_OK,
-    summary="유소견 현황 목록",
-)
-async def list_evaluations(
-    query: Annotated[EvaluationListQuery, Query()],
-    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
-    client: Annotated[ClientInfo, Depends(get_client_info)],
-    service: Annotated[EvaluationService, Depends(get_evaluation_service)],
-) -> ApiResponse[EvaluationListResponse]:
-    """유소견 상태 순(결과등록 → 분류중 → 분류 성공 → 분류실패 → 검토 확정 → 발송 중 → 모두 발송),
-    등록(수정)일시 최근 순.
-
-    판정 결과는 AI 가 판정한 항목만 넣는다. 발송 현황은 검사항목마다 가장 나중 예약 줄로 센다.
-    소분류 코드를 고르면 그 가운데 하나라도 높음(HIGH) 판정인 결과만 본다.
-    병원 담당자는 접근 범위 안의 운영 센터만 본다. 병원코드를 고르면 그 안에서 겹치는 센터만 본다.
-    기간을 주지 않으면 최근 90일(KST)이다.
-    유소견 상태별 건수는 유소견 상태 필터를 뺀 같은 조건으로 센다.
-    검색어(이름·생년월일)를 넣은 조회만 열람 기록(SEARCH)을 남긴다.
-
-    - 400 VALIDATION_ERROR: 시작일이 종료일보다 늦음, 모르는 값
-    """
-    return ok(await service.list_evaluations(query, current_account, client))
-
-
-@checkup_result_router.post(
+@router.post(
     "/{checkupResultId}/evaluation",
     response_model=ApiResponse[EvaluationConfirmResponse],
     status_code=status.HTTP_200_OK,
@@ -77,7 +44,7 @@ async def confirm_evaluation(
     return ok(await service.confirm_evaluation(checkup_result_id, request, current_account))
 
 
-@checkup_result_router.post(
+@router.post(
     "/{checkupResultId}/evaluations/{evaluationId}/send-schedule",
     response_model=ApiResponse[EvaluationSendScheduleResponse],
     status_code=status.HTTP_200_OK,
@@ -108,7 +75,7 @@ async def set_evaluation_send_schedule(
     )
 
 
-@checkup_result_router.post(
+@router.post(
     "/{checkupResultId}/evaluations/{evaluationId}/send-schedule/cancel",
     response_model=ApiResponse[EvaluationSendScheduleResponse],
     status_code=status.HTTP_200_OK,
@@ -136,7 +103,7 @@ async def cancel_evaluation_send_schedule(
     return ok(await service.cancel_send_schedule(checkup_result_id, evaluation_id, current_account))
 
 
-@checkup_result_router.get(
+@router.get(
     "/{checkupResultId}/evaluation/send-schedule-logs",
     response_model=ApiResponse[list[EvaluationSendScheduleLogItem]],
     status_code=status.HTTP_200_OK,
@@ -159,36 +126,3 @@ async def list_evaluation_send_schedule_logs(
     - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
     """
     return ok(await service.list_send_schedule_logs(checkup_result_id, current_account))
-
-
-@router.get(
-    "/download",
-    response_class=Response,
-    status_code=status.HTTP_200_OK,
-    summary="유소견 현황 CSV 내려받기",
-    responses={200: {"content": {"text/csv": {}}, "description": "유소견현황_날짜.csv"}},
-)
-async def download_evaluations(
-    query: Annotated[EvaluationFilterQuery, Query()],
-    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
-    client: Annotated[ClientInfo, Depends(get_client_info)],
-    service: Annotated[EvaluationService, Depends(get_evaluation_service)],
-) -> Response:
-    """목록과 같은 조건의 유소견 현황을 CSV 파일로 바로 준다. 메일·파일 저장소는 쓰지 않는다.
-
-    유소견 상태를 고르지 않으면 분류 성공·검토 확정·발송 중·모두 발송을 넣는다.
-    고르면 그 상태만 넣는다.
-    칸은 기본 칸, 판정 그룹마다 한 칸, 기타다. 결과가 없으면 칸 제목만 있는 파일이다.
-    병원 담당자는 접근 범위 안의 운영 센터만 받는다. 내려받을 때마다 열람 기록(DOWNLOAD)을 남긴다.
-
-    - 400 VALIDATION_ERROR: 시작일이 종료일보다 늦음, 모르는 조건
-    """
-    csv_file = await service.download_evaluations(query, current_account, client)
-    return Response(
-        content=csv_file.content,
-        media_type="text/csv; charset=utf-8",
-        headers={
-            # 한글 파일 이름은 RFC 5987 형식으로 보낸다
-            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(csv_file.file_name)
-        },
-    )

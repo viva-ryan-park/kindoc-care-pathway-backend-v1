@@ -10,6 +10,7 @@ class AccessAction(StrEnum):
     # checkup_result_id 에 본 결과.
     VIEW = "VIEW"
     # 목록을 파일로 내려받았다. detail 에 검색 조건과 줄 수.
+    # 지금은 남기는 기능이 없고 앞 기록에만 있다.
     DOWNLOAD = "DOWNLOAD"
     # 감사로그(변경 기록·열람 기록)를 조회했다. detail 에 어느 기록인지와 검색 조건.
     LOG_VIEW = "LOG_VIEW"
