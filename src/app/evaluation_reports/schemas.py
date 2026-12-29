@@ -20,12 +20,24 @@ class EvaluationReportCenter(Schema):
     tel: str | None = Field(description="전화번호. 없으면 null")
 
 
+class EvaluationReportGuide(Schema):
+    required_text: str = Field(description="필수 안내")
+    additional_text: str | None = Field(description="추가 안내. 없으면 null")
+
+
 class EvaluationReportEvaluation(Schema):
-    """유소견 카드 하나. 정상 판정도 넣고, AI 가 판정하지 못한 항목은 넣지 않는다."""
+    """유소견 카드 하나. 의료진이 검토 완료한 판정만 넣는다. 정상 판정도 넣고 확인불가는 뺀다."""
 
     small_checkup_code: str = Field(description="소분류 코드")
     small_checkup_name: str = Field(description="소분류 이름")
-    level: EvaluationLevel = Field(description="판정 등급")
+    level: EvaluationLevel = Field(description="검토 완료한 판정 등급")
+    cycle_months: int | None = Field(
+        description="추적 주기(개월). 0 은 즉시. 발송일을 직접 지정해도 주기는 그대로다. "
+        "저장한 주기도 기준 주기도 없으면 null"
+    )
+    guide: EvaluationReportGuide | None = Field(
+        description="방문 전 안내. 저장한 안내도 기본 문구도 없으면 null"
+    )
     origin_value: str | None = Field(description="판정에 쓴 검진결과 값")
     unit: str = Field(description="소분류의 지금 단위. 없으면 빈 문자열")
     basic_graph_type: int | None = Field(
@@ -79,7 +91,9 @@ class EvaluationReportResponse(Schema):
         description="가장 최근의 병원 종합소견. 없거나 지웠으면 null"
     )
     evaluations: list[EvaluationReportEvaluation] = Field(
-        description="유소견 카드. 대분류 코드 번호 순(CA2 < CA10), 그 안은 판정한 순서"
+        description="유소견 카드. 질환의심, 경계, 정상 순이고 그 안은 추적 주기가 짧은 순. "
+        "주기를 모르면 같은 등급의 맨 뒤, 주기가 같으면 유소견 상세와 같은 순서. "
+        "분류가 끝나지 않았거나 검토 완료한 검사가 없으면 빈 목록"
     )
     total_count: int = Field(description="전체 검사 수. 신체 부위가 없는 검사도 센다")
     caution_count: int = Field(description="주의 검사 수. 신체 부위가 없는 검사도 센다")

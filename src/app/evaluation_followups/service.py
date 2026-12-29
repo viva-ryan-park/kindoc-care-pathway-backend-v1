@@ -331,6 +331,10 @@ class EvaluationFollowupService:
         await self.repository.save_doctor_note(note)
         return old_note
 
+    async def find_guides(self, dispatch_id: int) -> dict[int, CheckupResultEvaluationGuide]:
+        """소분류 번호 → 확정한 안내."""
+        return await self.repository.find_guides(dispatch_id)
+
     async def find_followups(self, dispatch_id: int) -> dict[int, CheckupResultEvaluationFollowup]:
         """소분류 번호 → 확정한 추적 설정."""
         return await self.repository.find_followups(dispatch_id)

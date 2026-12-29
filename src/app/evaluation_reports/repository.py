@@ -27,10 +27,17 @@ class EvaluationReportRepository:
         )
 
     async def find_judged_evaluations(self, dispatch_id: int) -> list[CheckupResultEvaluation]:
-        """AI 가 판정한 항목을 판정한 순서로. 소분류와 대분류를 함께 읽는다."""
+        """유소견 판정 대상 검사의 판정을 유소견 상세와 같은 순서로. 소분류를 함께 읽는다.
+
+        판정하지 못했거나 확인불가인 검사는 뺀다.
+        """
         return (
-            await CheckupResultEvaluation.filter(dispatch_id=dispatch_id, level__isnull=False)
-            .select_related("small_checkup__large_checkup")
+            await CheckupResultEvaluation.filter(
+                dispatch_id=dispatch_id,
+                level__isnull=False,
+                small_checkup__is_evaluation_use=True,
+            )
+            .select_related("small_checkup")
             .order_by("id")
         )
 

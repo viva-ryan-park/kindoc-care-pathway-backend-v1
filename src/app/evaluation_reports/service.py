@@ -1,42 +1,53 @@
 from collections import Counter
 from datetime import date
 
+from loguru import logger
+from tortoise.transactions import in_transaction
+
 from app.access_logs.schemas import AccessEntry
 from app.access_logs.service import AccessLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
+from app.db.config import DEFAULT_CONNECTION
 from app.db.models import (
     BodyPart,
     CheckupResultDetail,
     CheckupResultDispatch,
     CheckupResultEvaluation,
+    CheckupResultEvaluationFollowup,
+    CheckupResultEvaluationGuide,
     LargeCheckup,
     SmallCheckup,
     SmallCheckupCriteria,
 )
 from app.enums.access_logs import AccessAction
-from app.enums.checkup_results import EvaluationState
+from app.enums.checkup_results import EvaluationLevel
+from app.evaluation_followups.service import (
+    EvaluationFollowupService,
+    EvaluationStandards,
+    select_guide,
+)
 from app.evaluation_reports.exceptions import (
     CheckupResultAccessDeniedError,
     CheckupResultNotFoundError,
-    EvaluationReportNotAvailableError,
 )
 from app.evaluation_reports.repository import EvaluationReportRepository
 from app.evaluation_reports.schemas import (
     EvaluationReportBodyPart,
     EvaluationReportCenter,
     EvaluationReportEvaluation,
+    EvaluationReportGuide,
     EvaluationReportResponse,
     EvaluationReportResult,
     EvaluationReportTarget,
 )
+from app.evaluation_states.service import EvaluationStateService
+from app.evaluations.service import is_confirmable
 from app.lib.normal_ranges import get_normal_range
 from app.lib.timezones import to_kst
 
-# 보고서를 볼 수 있는 유소견 상태. 의료진이 확정한 판정만 보고서에 나온다.
-VIEWABLE_EVALUATION_STATES = frozenset(
-    {EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT}
-)
+# 유소견 카드를 보이는 순서
+_LEVEL_ORDER = {EvaluationLevel.HIGH: 0, EvaluationLevel.MEDIUM: 1, EvaluationLevel.LOW: 2}
 
 # 해석 기준의 결과 표시 유형 가운데 텍스트. 등록할 때 주의를 계산하지 않는다.
 _TEXT_GRAPH_TYPE = 0
@@ -50,10 +61,14 @@ class EvaluationReportService:
         repository: EvaluationReportRepository,
         center_service: CheckupCenterService,
         access_log_service: AccessLogService,
+        evaluation_state_service: EvaluationStateService,
+        followup_service: EvaluationFollowupService,
     ) -> None:
         self.repository = repository
         self.center_service = center_service
         self.access_log_service = access_log_service
+        self.evaluation_state_service = evaluation_state_service
+        self.followup_service = followup_service
 
     async def get_evaluation_report(
         self, checkup_result_id: int, account: CurrentAccount, client: ClientInfo
@@ -64,11 +79,15 @@ class EvaluationReportService:
 
         - 없는 결과: CheckupResultNotFoundError (404)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
-        - 소견확정 전: EvaluationReportNotAvailableError (409)
+        - 관리자가 열람 사유를 적지 않음: AccessReasonRequiredError (403)
 
-        열람 기록에 VIEW 를 남긴다. 관리자는 열람 사유가 없으면 여기서 막힌다.
+        볼 때마다 열람 기록에 VIEW 를 남긴다.
         """
-        dispatch = await self._find_viewable_dispatch(checkup_result_id, account)
+        accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
+        # 읽는 도중에 다시 분류하거나 안내를 고쳐도 판정·안내·주기가 같은 시점의 값이 되게 한다
+        async with in_transaction(DEFAULT_CONNECTION):
+            dispatch = await self._find_dispatch(checkup_result_id, accessible_center_ids)
+            report = await self._build_report(dispatch)
         await self.access_log_service.record(
             AccessEntry(
                 action=AccessAction.VIEW,
@@ -78,24 +97,19 @@ class EvaluationReportService:
                 user_agent=client.user_agent,
             )
         )
-        return await self._build_report(dispatch)
+        return report
 
-    async def _find_viewable_dispatch(
-        self, checkup_result_id: int, account: CurrentAccount
+    async def _find_dispatch(
+        self, checkup_result_id: int, accessible_center_ids: list[int] | None
     ) -> CheckupResultDispatch:
         dispatch = await self.repository.find_dispatch(checkup_result_id)
         if dispatch is None:
             raise CheckupResultNotFoundError()
-        accessible_center_ids = await self.center_service.find_accessible_center_ids(account)
         if (
             accessible_center_ids is not None
             and dispatch.checkup_result.center_id not in accessible_center_ids
         ):
             raise CheckupResultAccessDeniedError()
-        if dispatch.evaluation_state not in VIEWABLE_EVALUATION_STATES:
-            raise EvaluationReportNotAvailableError(
-                details=[{"evaluationState": dispatch.evaluation_state}]
-            )
         return dispatch
 
     async def _build_report(self, dispatch: CheckupResultDispatch) -> EvaluationReportResponse:
@@ -104,10 +118,6 @@ class EvaluationReportService:
         checkup_date = to_kst(checkup_result.checkup_date).date()
         birthday = checkup_result.target_birthday
         hospital_summary = await self.repository.find_latest_hospital_summary(dispatch.id)
-        evaluations = await self.repository.find_judged_evaluations(dispatch.id)
-        graph_types = await self.repository.find_active_basic_graph_types(
-            [evaluation.small_checkup_id for evaluation in evaluations]
-        )
         details = await self.repository.find_details(checkup_result.id)
         # 소분류가 지워진 줄은 무슨 검사인지 알 수 없어 뺀다
         items = [
@@ -132,34 +142,105 @@ class EvaluationReportService:
             ),
             # 빈 글은 병원 종합소견을 지운 것이다
             hospital_summary=(hospital_summary.summary or None) if hospital_summary else None,
-            evaluations=[
-                _to_evaluation(evaluation, graph_types.get(evaluation.small_checkup_id))
-                for evaluation in sorted(
-                    evaluations,
-                    key=lambda evaluation: _large_checkup_order(
-                        evaluation.small_checkup.large_checkup
-                    ),
-                )
-            ],
+            evaluations=await self._build_evaluations(dispatch),
             total_count=len(results),
             caution_count=sum(1 for result in results if result.is_caution),
             body_parts=_count_by_body_part(body_parts, results),
             results=results,
         )
 
+    async def _build_evaluations(
+        self, dispatch: CheckupResultDispatch
+    ) -> list[EvaluationReportEvaluation]:
+        """의료진이 검토 완료한 판정만. AI 판정은 그대로 쓰지 않는다."""
+        # 분류중이면 앞 분류의 검토 완료가 남아 있어, 검토하지 않은 새 판정이 나갈 수 있다
+        if not await is_confirmable(self.evaluation_state_service, dispatch):
+            return []
+        confirmed_ids = await self.evaluation_state_service.find_confirmed_small_checkup_ids(
+            dispatch.id
+        )
+        rows = [
+            row
+            for row in await self.repository.find_judged_evaluations(dispatch.id)
+            if row.small_checkup_id in confirmed_ids
+        ]
+        if not rows:
+            return []
+        ids = [row.small_checkup_id for row in rows]
+        standards = await self.followup_service.find_standards(
+            dispatch.checkup_result.center_id, ids
+        )
+        guides = await self.followup_service.find_guides(dispatch.id)
+        followups = await self.followup_service.find_followups(dispatch.id)
+        graph_types = await self.repository.find_active_basic_graph_types(ids)
+        evaluations = [
+            _to_evaluation(
+                row,
+                row.level,
+                standards,
+                guide=guides.get(row.small_checkup_id),
+                followup=followups.get(row.small_checkup_id),
+                basic_graph_type=graph_types.get(row.small_checkup_id),
+            )
+            for row in rows
+            if row.level is not None
+        ]
+        missing = [
+            evaluation.small_checkup_code
+            for evaluation in evaluations
+            if evaluation.guide is None or evaluation.cycle_months is None
+        ]
+        if missing:
+            logger.error("evaluation_standard_missing", small_checkup_codes=missing)
+        return sorted(evaluations, key=_evaluation_order)
+
+
+def _evaluation_order(evaluation: EvaluationReportEvaluation) -> tuple[int, bool, int]:
+    """질환의심, 경계, 정상 순이고 그 안은 주기가 짧은 순. 주기를 모르면 같은 등급의 맨 뒤다."""
+    cycle_months = evaluation.cycle_months
+    return _LEVEL_ORDER[evaluation.level], cycle_months is None, cycle_months or 0
+
 
 def _to_evaluation(
-    evaluation: CheckupResultEvaluation, basic_graph_type: int | None
+    evaluation: CheckupResultEvaluation,
+    level: EvaluationLevel,
+    standards: EvaluationStandards,
+    *,
+    guide: CheckupResultEvaluationGuide | None,
+    followup: CheckupResultEvaluationFollowup | None,
+    basic_graph_type: int | None,
 ) -> EvaluationReportEvaluation:
+    """저장한 안내와 추적 설정이 없으면 유소견 상세처럼 지금 기준값을 보인다."""
     small_checkup = evaluation.small_checkup
+    cycle = followup or standards.cycles.get((small_checkup.id, level))
     return EvaluationReportEvaluation(
         small_checkup_code=small_checkup.code,
         small_checkup_name=small_checkup.name,
-        level=evaluation.level,
+        level=level,
+        cycle_months=None if cycle is None else cycle.cycle_months,
+        guide=_to_guide(small_checkup.id, level, standards, guide),
         origin_value=evaluation.origin_value,
         unit=small_checkup.unit,
         basic_graph_type=basic_graph_type,
     )
+
+
+def _to_guide(
+    small_checkup_id: int,
+    level: EvaluationLevel,
+    standards: EvaluationStandards,
+    guide: CheckupResultEvaluationGuide | None,
+) -> EvaluationReportGuide | None:
+    if guide is not None:
+        return EvaluationReportGuide(
+            required_text=guide.required_text, additional_text=guide.additional_text
+        )
+    default = select_guide(
+        small_checkup_id, level, standards.default_texts, standards.center_default_texts
+    )
+    if default is None:
+        return None
+    return EvaluationReportGuide(required_text=default.text, additional_text=None)
 
 
 def _to_result(
