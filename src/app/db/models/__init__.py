@@ -29,6 +29,11 @@ from app.db.models.checkup_results import (
     CheckupResultSummary,
     FollowUpReportSendSchedule,
 )
+from app.db.models.evaluation_standards import (
+    EvaluationCycle,
+    EvaluationDefaultText,
+    EvaluationDefaultTextVersion,
+)
 from app.db.models.examinee_reports import ExamineeAccessLog
 from app.db.models.health_ages import CheckupResultHealthAge
 from app.db.models.login_locks import LoginFailure, LoginLock
@@ -53,6 +58,9 @@ __all__ = [
     "CheckupResultHealthAge",
     "CheckupResultMemo",
     "CheckupResultSummary",
+    "EvaluationCycle",
+    "EvaluationDefaultText",
+    "EvaluationDefaultTextVersion",
     "ExamineeAccessLog",
     "FollowUpReportSendSchedule",
     "HospitalCategory",
