@@ -122,29 +122,6 @@ async def test_find_latest_evaluation_state_log_reads_evaluation_only() -> None:
     assert await _repository.find_latest_evaluation_state_log(other.id) is None
 
 
-async def test_find_evaluation_state_logs_reads_changer_newest_first() -> None:
-    dispatch = await create_checkup_result_dispatch()
-    account = await create_account()
-    first = await CheckupResultDispatchStateLog.create(
-        dispatch=dispatch, state_type=DispatchStateType.EVALUATION, state=EvaluationState.AI_SUCCESS
-    )
-    second = await CheckupResultDispatchStateLog.create(
-        dispatch=dispatch,
-        state_type=DispatchStateType.EVALUATION,
-        state=EvaluationState.AI_CONFIRM,
-        account=account,
-    )
-    await CheckupResultDispatchStateLog.create(
-        dispatch=dispatch, state_type=DispatchStateType.SEND, state="WAIT"
-    )
-
-    rows = await _repository.find_evaluation_state_logs(dispatch.id)
-
-    assert [row.id for row in rows] == [second.id, first.id]
-    assert rows[0].account is not None
-    assert rows[0].account.name == account.name
-
-
 async def test_change_evaluation_state_keeps_writer_and_logs() -> None:
     dispatch = await create_checkup_result_dispatch()
     account = await create_account()

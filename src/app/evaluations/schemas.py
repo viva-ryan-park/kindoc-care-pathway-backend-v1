@@ -164,8 +164,8 @@ class EvaluationItemSendInfo(Schema):
     )
 
 
-class EvaluationDetailItem(EvaluationListEvaluation):
-    """유소견 상세의 판정 하나. AI 가 판정하지 못한 항목은 넣지 않는다."""
+class EvaluationConfirmItem(EvaluationListEvaluation):
+    """확정한 뒤의 판정 하나. AI 가 판정하지 못한 항목은 넣지 않는다."""
 
     id: int = Field(description="판정 번호. 발송일 지정·취소 주소에 쓴다")
     send_info: EvaluationItemSendInfo | None = Field(
@@ -173,28 +173,19 @@ class EvaluationDetailItem(EvaluationListEvaluation):
     )
 
 
-class EvaluationDetailResponse(Schema):
-    """유소견 상세의 판정과 유소견 상태. 상세 화면 위쪽의 상태·변경 시각도 여기서 준다."""
+class EvaluationConfirmResponse(Schema):
+    """확정한 뒤의 판정과 유소견 상태."""
 
-    items: list[EvaluationDetailItem] = Field(description="판정 결과")
+    items: list[EvaluationConfirmItem] = Field(description="판정 결과")
     evaluation_state: EvaluationState = Field(description="유소견 상태")
     state_last_edited_at: KstDatetime | None = Field(
         description="유소견 상태가 마지막으로 바뀐 시각 (상태 이력의 가장 나중 줄). 없으면 null"
     )
 
 
-class EvaluationStateLogChanger(Schema):
+class EvaluationRegistrant(Schema):
     id: int = Field(description="계정 번호")
     name: str = Field(description="이름")
-
-
-class EvaluationStateLogItem(Schema):
-    id: int = Field(description="상태 이력 번호")
-    evaluation_state: EvaluationState = Field(description="바뀐 뒤 유소견 상태")
-    changed_at: KstDatetime = Field(description="바꾼 시각")
-    changer: EvaluationStateLogChanger | None = Field(
-        description="바꾼 사람. 시스템 처리이거나 병원 담당자에게 가린 사람이면 null"
-    )
 
 
 class EvaluationEditValue(RequestSchema):
@@ -232,7 +223,7 @@ class EvaluationSendScheduleLogItem(Schema):
     )
     send_date: date = Field(description="그 예약의 발송일 (KST)")
     occurred_at: KstDatetime = Field(description="사건이 일어난 시각")
-    registrant: EvaluationStateLogChanger | None = Field(
+    registrant: EvaluationRegistrant | None = Field(
         description="등록한 사람. 등록 사건에만 넣는다. 시스템 등록이거나 "
         "병원 담당자에게 가린 사람이면 null"
     )

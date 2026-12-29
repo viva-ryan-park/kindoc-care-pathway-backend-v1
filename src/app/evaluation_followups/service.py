@@ -141,6 +141,11 @@ def get_from_today_presets(today: date) -> dict[EvaluationSendDatePreset, date]:
     }
 
 
+def get_earliest_send_date(today: date, *, allows_same_day: bool) -> date:
+    """고를 수 있는 가장 이른 발송일."""
+    return today if allows_same_day else today + timedelta(days=1)
+
+
 def find_schedule_block_reason(
     *,
     is_reviewed: bool,

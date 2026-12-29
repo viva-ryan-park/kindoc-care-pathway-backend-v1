@@ -1,0 +1,35 @@
+from typing import Annotated
+
+from fastapi import Depends
+
+from app.access_logs.dependencies import get_access_log_service
+from app.access_logs.service import AccessLogService
+from app.checkup_centers.dependencies import get_checkup_center_service
+from app.checkup_centers.service import CheckupCenterService
+from app.core.config import Settings, get_settings
+from app.evaluation_details.repository import EvaluationDetailRepository
+from app.evaluation_details.service import EvaluationDetailService
+from app.evaluation_states.dependencies import get_evaluation_state_service
+from app.evaluation_states.service import EvaluationStateService
+
+
+def get_evaluation_detail_repository() -> EvaluationDetailRepository:
+    return EvaluationDetailRepository()
+
+
+def get_evaluation_detail_service(
+    repository: Annotated[EvaluationDetailRepository, Depends(get_evaluation_detail_repository)],
+    center_service: Annotated[CheckupCenterService, Depends(get_checkup_center_service)],
+    access_log_service: Annotated[AccessLogService, Depends(get_access_log_service)],
+    evaluation_state_service: Annotated[
+        EvaluationStateService, Depends(get_evaluation_state_service)
+    ],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> EvaluationDetailService:
+    return EvaluationDetailService(
+        repository,
+        center_service,
+        access_log_service,
+        evaluation_state_service,
+        allows_same_day_send=settings.environment != "prod",
+    )

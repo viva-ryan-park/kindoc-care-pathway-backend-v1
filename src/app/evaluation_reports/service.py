@@ -30,6 +30,7 @@ from app.evaluation_reports.schemas import (
     EvaluationReportResult,
     EvaluationReportTarget,
 )
+from app.lib.normal_ranges import get_normal_range
 from app.lib.timezones import to_kst
 
 # 보고서를 볼 수 있는 유소견 상태. 의료진이 확정한 판정만 보고서에 나온다.
@@ -37,7 +38,6 @@ VIEWABLE_EVALUATION_STATES = frozenset(
     {EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT}
 )
 
-_MALE = 1
 # 해석 기준의 결과 표시 유형 가운데 텍스트. 등록할 때 주의를 계산하지 않는다.
 _TEXT_GRAPH_TYPE = 0
 
@@ -190,15 +190,14 @@ def _to_result(
 def _normal_range(
     criteria: SmallCheckupCriteria | None, gender: int | None
 ) -> tuple[float | None, float | None]:
-    """수검자 성별의 정상 범위 (하한, 상한).
-
-    등록할 때 주의를 계산하는 규칙과 같다. 남성이 아니면 여성 기준을 쓰고, 0 은 기준 없음이다.
-    """
+    """수검자 성별의 정상 범위 (하한, 상한). 해석 기준이 없으면 비운다."""
     if criteria is None:
         return None, None
-    if gender == _MALE:
-        return criteria.male_min or None, criteria.male_max or None
-    return criteria.female_min or None, criteria.female_max or None
+    return get_normal_range(
+        gender,
+        (criteria.male_min, criteria.male_max),
+        (criteria.female_min, criteria.female_max),
+    )
 
 
 def _count_by_body_part(

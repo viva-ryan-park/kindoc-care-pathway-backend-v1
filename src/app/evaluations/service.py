@@ -16,7 +16,6 @@ from app.db.config import DEFAULT_CONNECTION
 from app.db.models import (
     Account,
     CheckupResultDispatch,
-    CheckupResultDispatchStateLog,
     CheckupResultEvaluation,
     CheckupResultEvaluationSendSchedule,
     SmallCheckup,
@@ -32,6 +31,7 @@ from app.enums.checkup_results import (
     EvaluationState,
     ReservationType,
 )
+from app.evaluation_followups.service import get_earliest_send_date
 from app.evaluation_states.service import EvaluationStateService
 from app.evaluations.exceptions import (
     CheckupResultAccessDeniedError,
@@ -46,10 +46,10 @@ from app.evaluations.exceptions import (
 )
 from app.evaluations.repository import EvaluationRepository
 from app.evaluations.schemas import (
+    EvaluationConfirmItem,
     EvaluationConfirmRequest,
+    EvaluationConfirmResponse,
     EvaluationCsv,
-    EvaluationDetailItem,
-    EvaluationDetailResponse,
     EvaluationFilterQuery,
     EvaluationItemSendInfo,
     EvaluationListEvaluation,
@@ -57,13 +57,12 @@ from app.evaluations.schemas import (
     EvaluationListItem,
     EvaluationListQuery,
     EvaluationListResponse,
+    EvaluationRegistrant,
     EvaluationSendCount,
     EvaluationSendInfo,
     EvaluationSendScheduleLogItem,
     EvaluationSendScheduleRequest,
     EvaluationSendScheduleResponse,
-    EvaluationStateLogChanger,
-    EvaluationStateLogItem,
 )
 from app.integrations.msghub.client import SUCCESS_CODE, MsgHubClient, MsgHubMessage
 from app.integrations.msghub.exceptions import MsgHubRequestError
@@ -294,38 +293,14 @@ class EvaluationService:
         )
         return list_filter, start_date, end_date
 
-    async def get_evaluations(
-        self, checkup_result_id: int, account: CurrentAccount, client: ClientInfo
-    ) -> EvaluationDetailResponse:
-        """유소견 상세의 판정과 유소견 상태. 볼 때마다 열람 기록에 VIEW 를 남긴다.
-
-        판정은 AI 가 판정한 항목만 넣는다. 항목마다 그 소분류의 가장 나중 예약 줄을 발송 정보로
-        붙인다. 판정이 없으면 빈 목록이다.
-
-        - 없음: CheckupResultNotFoundError (404)
-        - 다룰 수 없는 센터: CheckupResultAccessDeniedError (403)
-        """
-        dispatch = await self._find_accessible_dispatch(checkup_result_id, account)
-        response = await self._detail_response(dispatch.id, dispatch.evaluation_state)
-        await self.access_log_service.record(
-            AccessEntry(
-                action=AccessAction.VIEW,
-                account=account,
-                checkup_result_id=checkup_result_id,
-                ip_address=client.ip_address,
-                user_agent=client.user_agent,
-            )
-        )
-        return response
-
     async def confirm_evaluation(
         self, checkup_result_id: int, request: EvaluationConfirmRequest, account: CurrentAccount
-    ) -> EvaluationDetailResponse:
+    ) -> EvaluationConfirmResponse:
         """판정 등급을 고치고 검토 확정한다. 한 트랜잭션이다.
 
         보낸 항목의 등급만 고친다. 확정한 계정이 작성자가 되고 유소견 수정 시각을 채운다.
         확정할 때마다 검토 확정 이력을 남긴다. 그 뒤 발송 예약을 보고 상태를 다시 정해,
-        바뀌면 이력을 한 줄 더 남긴다. 응답은 판정 조회와 같은 모양이다.
+        바뀌면 이력을 한 줄 더 남긴다.
 
         - 없는 결과: CheckupResultNotFoundError (404)
         - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
@@ -366,7 +341,7 @@ class EvaluationService:
             account_id=account.id,
             evaluation_state=evaluation_state,
         )
-        return await self._detail_response(dispatch.id, evaluation_state)
+        return await self._confirm_response(dispatch.id, evaluation_state)
 
     async def set_send_schedule(
         self,
@@ -462,8 +437,9 @@ class EvaluationService:
             raise EvaluationSendAlreadyProcessingError(details=[{"evaluationId": evaluation_id}])
 
     def _earliest_send_date(self) -> date:
-        today = datetime.now(KST).date()
-        return today if self.allows_same_day_send else today + timedelta(days=1)
+        return get_earliest_send_date(
+            datetime.now(KST).date(), allows_same_day=self.allows_same_day_send
+        )
 
     async def _find_schedulable_evaluation(
         self, checkup_result_id: int, evaluation_id: int, account: CurrentAccount
@@ -488,15 +464,15 @@ class EvaluationService:
         await _change_derived_state(self.repository, dispatch, account.id)
         await self.repository.mark_evaluation_edited(dispatch.id)
 
-    async def _detail_response(
+    async def _confirm_response(
         self, dispatch_id: int, evaluation_state: EvaluationState
-    ) -> EvaluationDetailResponse:
+    ) -> EvaluationConfirmResponse:
         evaluations = await self.repository.find_judged_evaluations([dispatch_id])
         latest = latest_send_schedules(await self.repository.find_send_schedules([dispatch_id]))
         last_log = await self.repository.find_latest_evaluation_state_log(dispatch_id)
-        return EvaluationDetailResponse(
+        return EvaluationConfirmResponse(
             items=[
-                EvaluationDetailItem(
+                EvaluationConfirmItem(
                     **_to_list_evaluation(evaluation).model_dump(),
                     id=evaluation.id,
                     send_info=_to_item_send_info(latest.get(evaluation.small_checkup_id)),
@@ -507,28 +483,12 @@ class EvaluationService:
             state_last_edited_at=None if last_log is None else last_log.created_at,
         )
 
-    async def list_state_logs(
-        self, checkup_result_id: int, account: CurrentAccount
-    ) -> list[EvaluationStateLogItem]:
-        """유소견 상태 이력. 최신순이고 이력이 없으면 빈 목록이다.
-
-        병원 담당자가 보면 다룰 수 있는 센터의 병원 담당자가 아닌 변경자는 가린다
-        (추적관찰 상태 이력과 같음).
-        수검자 개인정보가 없어 열람 기록은 남기지 않는다.
-
-        - 없는 결과: CheckupResultNotFoundError (404)
-        - 다룰 수 없는 센터의 결과: CheckupResultAccessDeniedError (403)
-        """
-        dispatch, accessible_center_ids = await self._check_access(checkup_result_id, account)
-        logs = await self.repository.find_evaluation_state_logs(dispatch.id)
-        return [_to_state_log_item(log, accessible_center_ids) for log in logs]
-
     async def list_send_schedule_logs(
         self, checkup_result_id: int, account: CurrentAccount
     ) -> list[EvaluationSendScheduleLogItem]:
         """발송 예약 이력. 예약 줄 하나를 등록 사건과 끝난 사건으로 펼쳐 최신순으로 준다.
 
-        등록한 사람은 등록 사건에만 넣고, 상태 이력과 같은 규칙으로 가린다.
+        등록한 사람은 등록 사건에만 넣고, 병원 담당자가 볼 수 없는 사람은 가린다.
         수검자 개인정보가 없어 열람 기록은 남기지 않는다.
 
         - 없는 결과: CheckupResultNotFoundError (404)
@@ -540,18 +500,11 @@ class EvaluationService:
             event
             for schedule in schedules
             for event in _expand_send_schedule_events(
-                schedule, _visible_changer(schedule.account, accessible_center_ids)
+                schedule, find_visible_account(schedule.account, accessible_center_ids)
             )
         ]
         # 시각이 같으면 먼저 펼친 사건이 앞이다
         return sorted(events, key=lambda event: event.occurred_at, reverse=True)
-
-    async def _find_accessible_dispatch(
-        self, checkup_result_id: int, account: CurrentAccount
-    ) -> CheckupResultDispatch:
-        """없으면 404, 다룰 수 없는 센터면 403."""
-        dispatch, _ = await self._check_access(checkup_result_id, account)
-        return dispatch
 
     async def _check_access(
         self, checkup_result_id: int, account: CurrentAccount
@@ -1037,19 +990,7 @@ def _to_item_send_info(
     )
 
 
-def _to_state_log_item(
-    log: CheckupResultDispatchStateLog, accessible_center_ids: list[int] | None
-) -> EvaluationStateLogItem:
-    changer = _visible_changer(log.account, accessible_center_ids)
-    return EvaluationStateLogItem(
-        id=log.id,
-        evaluation_state=EvaluationState(log.state),
-        changed_at=log.created_at,
-        changer=EvaluationStateLogChanger(id=changer.id, name=changer.name) if changer else None,
-    )
-
-
-def _visible_changer(
+def find_visible_account(
     account: Account | None, accessible_center_ids: list[int] | None
 ) -> Account | None:
     """관리자가 보면 모두, 병원 담당자가 보면 다룰 수 있는 센터의 병원 담당자만 보인다."""
@@ -1082,9 +1023,7 @@ def _expand_send_schedule_events(
             send_date=schedule.send_date,
             occurred_at=schedule.created_at,
             registrant=(
-                EvaluationStateLogChanger(id=registrant.id, name=registrant.name)
-                if registrant
-                else None
+                EvaluationRegistrant(id=registrant.id, name=registrant.name) if registrant else None
             ),
         )
     ]

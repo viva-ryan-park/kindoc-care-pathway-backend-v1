@@ -19,6 +19,7 @@ from app.evaluation_followups.service import (
     SendPlan,
     find_schedule_block_reason,
     get_cycle_preset,
+    get_earliest_send_date,
     get_from_today_presets,
     get_visit_date,
     plan_send_date,
@@ -252,3 +253,10 @@ def test_schedule_block_reason(
     )
 
     assert reason == expected
+
+
+def test_get_earliest_send_date_is_tomorrow_unless_same_day_is_allowed() -> None:
+    today = date(2026, 12, 31)
+
+    assert get_earliest_send_date(today, allows_same_day=False) == date(2027, 1, 1)
+    assert get_earliest_send_date(today, allows_same_day=True) == today

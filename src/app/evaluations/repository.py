@@ -145,18 +145,6 @@ class EvaluationRepository:
             .first()
         )
 
-    async def find_evaluation_state_logs(
-        self, dispatch_id: int
-    ) -> list[CheckupResultDispatchStateLog]:
-        """유소견 상태 이력. 최신순이다. 바꾼 사람을 함께 읽는다."""
-        return (
-            await CheckupResultDispatchStateLog.filter(
-                dispatch_id=dispatch_id, state_type=DispatchStateType.EVALUATION
-            )
-            .select_related("account")
-            .order_by("-id")
-        )
-
     async def find_judged_evaluations(
         self, dispatch_ids: list[int]
     ) -> list[CheckupResultEvaluation]:

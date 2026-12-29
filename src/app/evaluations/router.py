@@ -9,14 +9,13 @@ from app.core.responses import ApiResponse, ok
 from app.evaluations.dependencies import get_evaluation_service
 from app.evaluations.schemas import (
     EvaluationConfirmRequest,
-    EvaluationDetailResponse,
+    EvaluationConfirmResponse,
     EvaluationFilterQuery,
     EvaluationListQuery,
     EvaluationListResponse,
     EvaluationSendScheduleLogItem,
     EvaluationSendScheduleRequest,
     EvaluationSendScheduleResponse,
-    EvaluationStateLogItem,
 )
 from app.evaluations.service import EvaluationService
 
@@ -52,55 +51,9 @@ async def list_evaluations(
     return ok(await service.list_evaluations(query, current_account, client))
 
 
-@checkup_result_router.get(
-    "/{checkupResultId}/evaluations",
-    response_model=ApiResponse[EvaluationDetailResponse],
-    status_code=status.HTTP_200_OK,
-    summary="유소견 판정 조회",
-)
-async def get_evaluations(
-    checkup_result_id: Annotated[int, Path(alias="checkupResultId", description="검진 결과 번호")],
-    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
-    client: Annotated[ClientInfo, Depends(get_client_info)],
-    service: Annotated[EvaluationService, Depends(get_evaluation_service)],
-) -> ApiResponse[EvaluationDetailResponse]:
-    """검사항목별 판정과 발송 정보, 유소견 상태와 마지막 상태 변경 시각.
-
-    판정은 AI 가 판정한 항목만 넣는다. 발송 정보는 그 항목의 가장 나중 예약 줄이고,
-    예약한 적이 없으면 null 이다. 볼 때마다 열람 기록(VIEW)을 남긴다.
-    병원 담당자는 접근 범위 안의 운영 센터만 본다.
-
-    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
-    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
-    """
-    return ok(await service.get_evaluations(checkup_result_id, current_account, client))
-
-
-@checkup_result_router.get(
-    "/{checkupResultId}/evaluation/state-logs",
-    response_model=ApiResponse[list[EvaluationStateLogItem]],
-    status_code=status.HTTP_200_OK,
-    summary="유소견 상태 이력",
-)
-async def list_evaluation_state_logs(
-    checkup_result_id: Annotated[int, Path(alias="checkupResultId", description="검진 결과 번호")],
-    current_account: Annotated[CurrentAccount, Depends(get_current_account)],
-    service: Annotated[EvaluationService, Depends(get_evaluation_service)],
-) -> ApiResponse[list[EvaluationStateLogItem]]:
-    """유소견 상태가 바뀐 이력. 최신순이고 이력이 없으면 빈 목록이다.
-
-    병원 담당자가 보면 다룰 수 있는 센터의 병원 담당자가 아닌 변경자(관리자 등)는 null 이다.
-    수검자 개인정보가 없어 열람 기록은 남기지 않는다.
-
-    - 404 CHECKUP_RESULT_NOT_FOUND: 없는 검진 결과
-    - 403 CENTER_ACCESS_DENIED: 다룰 수 없는 센터의 결과
-    """
-    return ok(await service.list_state_logs(checkup_result_id, current_account))
-
-
 @checkup_result_router.post(
     "/{checkupResultId}/evaluation",
-    response_model=ApiResponse[EvaluationDetailResponse],
+    response_model=ApiResponse[EvaluationConfirmResponse],
     status_code=status.HTTP_200_OK,
     summary="유소견 판정 수정·검토 확정",
 )
@@ -109,8 +62,8 @@ async def confirm_evaluation(
     request: EvaluationConfirmRequest,
     current_account: Annotated[CurrentAccount, Depends(get_current_account)],
     service: Annotated[EvaluationService, Depends(get_evaluation_service)],
-) -> ApiResponse[EvaluationDetailResponse]:
-    """보낸 항목의 판정 등급을 고치고 검토 확정한다. 응답은 판정 조회와 같은 모양이다.
+) -> ApiResponse[EvaluationConfirmResponse]:
+    """보낸 항목의 판정 등급을 고치고 검토 확정한다.
 
     분류 성공·검토 확정·발송 중·모두 발송에서 확정한다. 확정한 계정이 작성자가 되고,
     확정할 때마다 상태 이력을 남긴다. 발송 예약이 있으면 확정 뒤 그 예약에 맞춰

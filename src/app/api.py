@@ -18,6 +18,7 @@ from app.checkup_result_memos.router import router as checkup_result_memos_route
 from app.checkup_result_uploads.router import router as checkup_result_uploads_router
 from app.checkup_results.router import router as checkup_results_router
 from app.evaluation_categories.router import router as evaluation_categories_router
+from app.evaluation_details.router import router as evaluation_details_router
 from app.evaluation_reports.router import router as evaluation_reports_router
 from app.evaluations.router import checkup_result_router as evaluation_checkup_result_router
 from app.evaluations.router import router as evaluations_router
@@ -50,6 +51,7 @@ api_router.include_router(follow_up_reports_router)
 api_router.include_router(examinee_reports_router)
 api_router.include_router(evaluation_categories_router)
 api_router.include_router(evaluations_router)
+api_router.include_router(evaluation_details_router)
 api_router.include_router(evaluation_checkup_result_router)
 api_router.include_router(evaluation_reports_router)
 api_router.include_router(checkup_result_memos_router)

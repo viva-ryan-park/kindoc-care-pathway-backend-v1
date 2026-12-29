@@ -59,7 +59,7 @@ async def _given(
     evaluations = [
         await CheckupResultEvaluation.create(
             dispatch=dispatch,
-            small_checkup=await create_small_checkup(),
+            small_checkup=await create_small_checkup(is_evaluation_use=True),
             level=EvaluationLevel.HIGH,
         )
         for _ in range(items)
@@ -419,5 +419,5 @@ async def test_read_evaluations_does_not_read_send_results(client: AsyncClient) 
     )
 
     assert (listed.status_code, detail.status_code) == (200, 200)
-    assert detail.json()["data"]["items"][0]["sendInfo"]["state"] == "RESERVED"
+    assert detail.json()["data"]["items"][0]["activeScheduleId"] == schedule.id
     assert [row[2] for row in await _schedules(dispatch)] == [EvaluationSendStatus.RESERVED]
