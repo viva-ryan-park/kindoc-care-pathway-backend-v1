@@ -101,8 +101,8 @@ class Settings(BaseSettings):
     msghub_database_url: SecretStr | None = None
     # 알림톡 링크에 쓰는 착한의사 웹 주소. 개발·QA·운영은 필수.
     adoc_web_url: str | None = None
-    # 유소견 안내 알림톡을 처음 넣는 시각 (KST). 고른 날 이 시각부터 한 시간 간격으로 세 번 넣는다
-    # (ADR 0023).
+    # 유소견 안내와 추적관찰 보고서 알림톡을 처음 넣는 시각 (KST). 고른 날 이 시각부터 한 시간
+    # 간격으로 세 번 넣는다 (ADR 0023).
     evaluation_alimtalk_send_time: time = time(14, 0)
 
     @field_validator("totp_encryption_key")

@@ -8,45 +8,64 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
+from typing import Protocol
 
 from loguru import logger
 
 from app.core.config import Settings
 from app.evaluations.dependencies import build_evaluation_send_service
-from app.evaluations.service import EvaluationSendService
+from app.follow_up_reports.dependencies import build_follow_up_send_service
 from app.lib.send_times import SEND_CYCLE_INTERVAL
+
+
+class SendService(Protocol):
+    """발송 작업 하나. 도메인마다 있다."""
+
+    async def run_cycle(self, now: datetime) -> None: ...
 
 
 @asynccontextmanager
 async def run_background_workers(settings: Settings) -> AsyncIterator[None]:
     """앱이 떠 있는 동안 작업을 돌린다. DB 연결 풀이 열려 있는 안쪽에서 쓴다.
 
+    작업마다 따로 돌려 한쪽이 느려도 다른 쪽 발송이 늦어지지 않는다.
     메시지허브 접속 정보가 없으면(로컬) 보낼 곳이 없어 돌리지 않는다.
     """
     if settings.msghub_database_url is None:
         yield
         return
-    task = asyncio.create_task(run_evaluation_send_worker(build_evaluation_send_service(settings)))
+    services: dict[str, SendService] = {
+        "evaluation_send": build_evaluation_send_service(settings),
+        "follow_up_send": build_follow_up_send_service(settings),
+    }
+    tasks = [
+        asyncio.create_task(run_send_worker(name, service)) for name, service in services.items()
+    ]
     try:
         yield
     finally:
         # 넣다가 멈춘 예약은 다음 바퀴에 들어갔는지 확인한다
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with suppress(asyncio.CancelledError):
+                await task
 
 
-async def run_evaluation_send_worker(service: EvaluationSendService) -> None:
-    """유소견 알림톡 발송 작업을 뜨자마자 한 번, 그 뒤 10분 눈금마다 돌린다. 끝나지 않는다."""
+async def run_send_worker(name: str, service: SendService) -> None:
+    """발송 작업을 뜨자마자 한 번, 그 뒤 10분 눈금마다 돌린다. 끝나지 않는다.
+
+    name 은 로그 이름의 앞부분이다.
+    """
     while True:
         started_at = datetime.now(UTC)
         try:
             await service.run_cycle(started_at)
         except Exception:
-            logger.opt(exception=True).error("evaluation_send_cycle_failed")
+            logger.opt(exception=True).error(f"{name}_cycle_failed")
         finished_at = datetime.now(UTC)
         logger.info(
-            "evaluation_send_cycle_finished",
+            f"{name}_cycle_finished",
             duration_ms=round((finished_at - started_at).total_seconds() * 1000),
         )
         await asyncio.sleep(seconds_until_next_cycle(finished_at))

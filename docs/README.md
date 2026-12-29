@@ -26,7 +26,7 @@
 | [에러 처리](guide/errors.md) | 예외를 어디서 던지고 응답이 어떤 모양이 되는지 |
 | [새 도메인 만들기](guide/new-domain.md) | 예시 도메인을 복사해 만드는 순서와 체크리스트 |
 | [테스트 작성](guide/testing.md) | 테스트 세 종류를 언제 쓰는지, factory 쓰는 법 |
-| [추적관찰 보고서 발송 코드를 만들 때 할 일](guide/follow-up-report-send.md) | 발송성공으로 바꿀 때 남길 이력, 한 번만 보내기 |
+| [추적관찰 보고서 알림톡 발송](guide/follow-up-report-send.md) | 유소견 알림톡과 다른 점, 배포 전에 확인할 것 |
 | [보안](guide/security.md) | 식약처 의료기기 사이버보안 기준(요구사항 35개)과 템플릿 적용 현황 (초안) |
 | [보안 준수 기준](guide/security-baseline.md) | 이 서비스가 지킬 보안 기준. 로그인·계정·인증부터 적용. 설계 문서의 바탕 (초안) |
 

@@ -89,12 +89,12 @@ async def app(database_url: str) -> AsyncIterator[FastAPI]:
     test_app = create_app()
     with pytest.MonkeyPatch.context() as patch:
         # 발송 작업이 실제 시계로 돌면 테스트가 넣은 예약을 건드린다. 규칙은 직접 불러 확인한다
-        patch.setattr("app.worker.run_evaluation_send_worker", _wait_forever)
+        patch.setattr("app.worker.run_send_worker", _wait_forever)
         async with test_app.router.lifespan_context(test_app):
             yield test_app
 
 
-async def _wait_forever(_service: object) -> None:
+async def _wait_forever(_name: str, _service: object) -> None:
     await asyncio.Event().wait()
 
 
