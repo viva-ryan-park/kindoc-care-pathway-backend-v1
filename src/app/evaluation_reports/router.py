@@ -24,7 +24,8 @@ async def get_evaluation_report(
     client: Annotated[ClientInfo, Depends(get_client_info)],
     service: Annotated[EvaluationReportService, Depends(get_evaluation_report_service)],
 ) -> ApiResponse[EvaluationReportResponse]:
-    """보고서에 넣는 값 한 벌. 수검자, 병원, 병원 종합소견, 유소견 카드다.
+    """보고서에 넣는 값 한 벌. 수검자, 병원, 병원 종합소견, 유소견 카드,
+    검진 결과, 신체 부위별 검사 수다.
 
     유소견 상태가 소견확정·발송관리중·발송완료일 때만 준다. 지금 저장된 값으로 만든다.
     유소견 카드에는 정상 판정도 넣고, AI 가 판정하지 못한 항목은 넣지 않는다.

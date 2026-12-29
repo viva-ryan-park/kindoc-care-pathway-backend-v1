@@ -1,4 +1,6 @@
 from app.db.models import (
+    BodyPart,
+    CheckupResultDetail,
     CheckupResultDispatch,
     CheckupResultEvaluation,
     CheckupResultSummary,
@@ -31,6 +33,23 @@ class EvaluationReportRepository:
             .select_related("small_checkup__large_checkup")
             .order_by("id")
         )
+
+    async def find_details(self, checkup_result_id: int) -> list[CheckupResultDetail]:
+        """결과 값을 저장한 순서로.
+
+        소분류·대분류·신체 부위와 저장할 때 연결한 해석 기준을 함께 읽는다.
+        """
+        return (
+            await CheckupResultDetail.filter(checkup_result_id=checkup_result_id)
+            .select_related(
+                "small_checkup__large_checkup", "small_checkup__body_part", "small_checkup_criteria"
+            )
+            .order_by("id")
+        )
+
+    async def find_body_parts(self) -> list[BodyPart]:
+        """신체 부위 전부를 화면에 보이는 순서로."""
+        return await BodyPart.all().order_by("sort_order", "id")
 
     async def find_active_basic_graph_types(self, small_checkup_ids: list[int]) -> dict[int, int]:
         """소분류 번호 → 지금 쓰는 해석 기준의 결과 표시 유형. 기준이 없는 소분류는 빠진다."""

@@ -15,11 +15,13 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from testcontainers.community.mysql import MySqlContainer
 from tortoise import Tortoise
+from tortoise.contrib.test import truncate_all_models
 from tortoise.migrations.api.migrate import migrate
+from tortoise.transactions import in_transaction
 from tortoise.utils import generate_schema_for_client
 
 from app.core.config import get_settings
-from app.db.config import MSGHUB_CONNECTION, build_tortoise_config
+from app.db.config import DEFAULT_CONNECTION, MSGHUB_CONNECTION, build_tortoise_config
 from tests.totp_test_keys import TEST_TOTP_ENCRYPTION_KEY
 
 _MYSQL_IMAGE = "mysql:9.7.4"
@@ -76,6 +78,9 @@ async def app(database_url: str) -> AsyncIterator[FastAPI]:
     await Tortoise.close_connections()
     await Tortoise.init(config=build_tortoise_config(database_url, database_url))
     await generate_schema_for_client(Tortoise.get_connection(MSGHUB_CONNECTION), safe=True)
+    # 마이그레이션이 넣은 데이터(신체 부위)를 비워 첫 테스트도 빈 DB 에서 시작한다
+    async with in_transaction(DEFAULT_CONNECTION):
+        await truncate_all_models()
     await Tortoise.close_connections()
 
     # 환경 변수를 바꾼 뒤에 import 한다. app.main 은 import 될 때 설정을 읽어 앱을 만든다.

@@ -1,6 +1,7 @@
 """유소견 보고서 조회 API 통합 테스트 — HTTP 요청부터 DB 까지."""
 
 from datetime import UTC, date, datetime
+from typing import Any
 
 import pytest
 from httpx import AsyncClient, Response
@@ -8,8 +9,10 @@ from httpx import AsyncClient, Response
 from app.db.models import (
     AccessLog,
     Account,
+    BodyPart,
     CheckupCenter,
     CheckupResult,
+    CheckupResultDetail,
     CheckupResultDispatch,
     CheckupResultSummary,
     SmallCheckup,
@@ -72,6 +75,30 @@ async def _create_item(code: str, large_code: str, *, unit: str = "") -> SmallCh
     )
 
 
+async def _given_detail(
+    dispatch: CheckupResultDispatch,
+    small_checkup: SmallCheckup | None,
+    criteria: SmallCheckupCriteria | None = None,
+    *,
+    value: str = "55",
+    is_warning: bool = False,
+) -> None:
+    await CheckupResultDetail.create(
+        checkup_result_id=dispatch.checkup_result_id,
+        small_checkup=small_checkup,
+        small_checkup_criteria=criteria,
+        value=value,
+        unit="mg/dL",
+        is_warning=is_warning,
+    )
+
+
+async def _criteria(small_checkup: SmallCheckup, **values: Any) -> SmallCheckupCriteria:
+    criteria = await create_small_checkup_criteria(small_checkup=small_checkup)
+    await SmallCheckupCriteria.filter(id=criteria.id).update(**values)
+    return await SmallCheckupCriteria.get(id=criteria.id)
+
+
 async def test_get_evaluation_report_returns_whole_report(client: AsyncClient) -> None:
     center = await create_checkup_center(name_kor="강남센터")
     dispatch = await _given_dispatch(center)
@@ -79,6 +106,9 @@ async def test_get_evaluation_report_returns_whole_report(client: AsyncClient) -
     criteria = await create_small_checkup_criteria(small_checkup=sugar)
     await SmallCheckupCriteria.filter(id=criteria.id).update(basic_graph_type=3)
     await create_checkup_result_evaluation(dispatch=dispatch, small_checkup=sugar)
+    blood = await BodyPart.create(code="etc_blood", name="기타·혈액", sort_order=10)
+    await SmallCheckup.filter(id=sugar.id).update(body_part_id=blood.id, reference="GC Labs")
+    await _given_detail(dispatch, sugar, criteria, value="160", is_warning=True)
     await CheckupResultSummary.create(
         dispatch=dispatch, summary="병원 소견", status=SummaryKind.HUMAN_PRIMARY
     )
@@ -106,6 +136,27 @@ async def test_get_evaluation_report_returns_whole_report(client: AsyncClient) -
                 "originValue": "160",
                 "unit": "mg/dL",
                 "basicGraphType": 3,
+            }
+        ],
+        "totalCount": 1,
+        "cautionCount": 1,
+        "bodyParts": [
+            {"code": "etc_blood", "name": "기타·혈액", "totalCount": 1, "cautionCount": 1}
+        ],
+        "results": [
+            {
+                "smallCheckupCode": "CH164",
+                "smallCheckupName": "검사 CH164",
+                "bodyPartCode": "etc_blood",
+                "largeCheckupCode": "CA1",
+                "largeCheckupName": "혈액",
+                "value": "160",
+                "unit": "mg/dL",
+                "normalMin": 40.0,
+                "normalMax": 60.0,
+                "reference": "GC Labs",
+                "basicGraphType": 3,
+                "isCaution": True,
             }
         ],
     }
@@ -276,3 +327,104 @@ async def test_unknown_result_returns_404_and_login_is_required(client: AsyncCli
     assert unknown.status_code == 404
     assert unknown.json()["error"]["code"] == "CHECKUP_RESULT_NOT_FOUND"
     assert without_login.status_code == 401
+
+
+async def test_counts_include_items_without_body_part_and_empty_body_parts(
+    client: AsyncClient,
+) -> None:
+    center = await create_checkup_center()
+    dispatch = await _given_dispatch(center)
+    # 넣은 순서와 화면에 보이는 순서가 다르다
+    kidney = await BodyPart.create(code="kidney", name="신장", sort_order=7)
+    await BodyPart.create(code="lung", name="폐", sort_order=3)
+    for number, (body_part, graph_type, is_warning) in enumerate(
+        [
+            (kidney, 2, True),
+            (kidney, 2, False),
+            # 텍스트 결과는 주의를 판별하지 않아 주의 수에 들어가지 않는다
+            (kidney, 0, True),
+            # 부위가 없는 검사는 전체 수와 주의 수에만 들어간다
+            (None, 1, True),
+        ],
+        start=1,
+    ):
+        small_checkup = await _create_item(f"CH{number}", f"CA{number}")
+        await SmallCheckup.filter(id=small_checkup.id).update(
+            body_part_id=None if body_part is None else body_part.id
+        )
+        criteria = await _criteria(small_checkup, basic_graph_type=graph_type)
+        await _given_detail(dispatch, small_checkup, criteria, is_warning=is_warning)
+
+    response = await _get(
+        client, await _hospital_headers(client, center), dispatch.checkup_result_id
+    )
+
+    data = response.json()["data"]
+    assert (data["totalCount"], data["cautionCount"]) == (4, 2)
+    assert data["bodyParts"] == [
+        {"code": "lung", "name": "폐", "totalCount": 0, "cautionCount": 0},
+        {"code": "kidney", "name": "신장", "totalCount": 3, "cautionCount": 1},
+    ]
+    assert [(item["bodyPartCode"], item["isCaution"]) for item in data["results"]] == [
+        ("kidney", True),
+        ("kidney", False),
+        ("kidney", None),
+        (None, True),
+    ]
+
+
+async def test_results_are_in_large_checkup_order_and_skip_deleted_item(
+    client: AsyncClient,
+) -> None:
+    center = await create_checkup_center()
+    dispatch = await _given_dispatch(center)
+    second_large = await create_middle_checkup(large_checkup=await create_large_checkup(code="CA2"))
+    # 저장한 순서: CA10 → CA2 둘. 같은 대분류 안에서는 저장한 순서를 지킨다
+    await _given_detail(dispatch, await _create_item("CH1", "CA10"))
+    # 종합소견 소분류(CH673)도 다른 검사와 같게 다룬다
+    for code in ("CH673", "CH3"):
+        await _given_detail(
+            dispatch, await create_small_checkup(code=code, middle_checkup=second_large)
+        )
+    await _given_detail(dispatch, None)
+
+    response = await _get(
+        client, await _hospital_headers(client, center), dispatch.checkup_result_id
+    )
+
+    data = response.json()["data"]
+    assert [item["smallCheckupCode"] for item in data["results"]] == ["CH673", "CH3", "CH1"]
+    assert data["totalCount"] == 3
+    # 해석 기준이 연결되지 않은 검사는 범위도 주의도 판별하지 않는다
+    without_criteria = data["results"][0]
+    assert (
+        without_criteria["normalMin"],
+        without_criteria["normalMax"],
+        without_criteria["basicGraphType"],
+        without_criteria["isCaution"],
+    ) == (None, None, None, None)
+
+
+@pytest.mark.parametrize(
+    ("gender", "expected"),
+    # 남성이 아니면 여성 기준이다. 등록할 때 주의를 계산하는 규칙과 같다
+    [(1, (None, 60.0)), (2, (50.0, None)), (None, (50.0, None))],
+)
+async def test_normal_range_follows_gender_and_zero_is_no_limit(
+    client: AsyncClient, gender: int | None, expected: tuple[float | None, float | None]
+) -> None:
+    center = await create_checkup_center()
+    dispatch = await _given_dispatch(center)
+    await CheckupResult.filter(id=dispatch.checkup_result_id).update(target_gender=gender)
+    small_checkup = await _create_item("CH1", "CA1")
+    criteria = await _criteria(
+        small_checkup, male_min=0, male_max=60, female_min=50, female_max=None
+    )
+    await _given_detail(dispatch, small_checkup, criteria)
+
+    response = await _get(
+        client, await _hospital_headers(client, center), dispatch.checkup_result_id
+    )
+
+    result = response.json()["data"]["results"][0]
+    assert (result["normalMin"], result["normalMax"]) == expected

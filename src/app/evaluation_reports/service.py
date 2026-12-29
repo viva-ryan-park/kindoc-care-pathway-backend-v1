@@ -1,10 +1,19 @@
+from collections import Counter
 from datetime import date
 
 from app.access_logs.schemas import AccessEntry
 from app.access_logs.service import AccessLogService
 from app.auth.schemas import ClientInfo, CurrentAccount
 from app.checkup_centers.service import CheckupCenterService
-from app.db.models import CheckupResultDispatch, CheckupResultEvaluation, LargeCheckup
+from app.db.models import (
+    BodyPart,
+    CheckupResultDetail,
+    CheckupResultDispatch,
+    CheckupResultEvaluation,
+    LargeCheckup,
+    SmallCheckup,
+    SmallCheckupCriteria,
+)
 from app.enums.access_logs import AccessAction
 from app.enums.checkup_results import EvaluationState
 from app.evaluation_reports.exceptions import (
@@ -14,9 +23,11 @@ from app.evaluation_reports.exceptions import (
 )
 from app.evaluation_reports.repository import EvaluationReportRepository
 from app.evaluation_reports.schemas import (
+    EvaluationReportBodyPart,
     EvaluationReportCenter,
     EvaluationReportEvaluation,
     EvaluationReportResponse,
+    EvaluationReportResult,
     EvaluationReportTarget,
 )
 from app.lib.timezones import to_kst
@@ -25,6 +36,10 @@ from app.lib.timezones import to_kst
 VIEWABLE_EVALUATION_STATES = frozenset(
     {EvaluationState.AI_CONFIRM, EvaluationState.SENDING, EvaluationState.ALL_SENT}
 )
+
+_MALE = 1
+# 해석 기준의 결과 표시 유형 가운데 텍스트. 등록할 때 주의를 계산하지 않는다.
+_TEXT_GRAPH_TYPE = 0
 
 
 class EvaluationReportService:
@@ -93,6 +108,17 @@ class EvaluationReportService:
         graph_types = await self.repository.find_active_basic_graph_types(
             [evaluation.small_checkup_id for evaluation in evaluations]
         )
+        details = await self.repository.find_details(checkup_result.id)
+        # 소분류가 지워진 줄은 무슨 검사인지 알 수 없어 뺀다
+        items = [
+            (detail, detail.small_checkup) for detail in details if detail.small_checkup is not None
+        ]
+        items.sort(key=lambda item: _large_checkup_order(item[1].large_checkup))
+        results = [
+            _to_result(detail, small_checkup, checkup_result.target_gender)
+            for detail, small_checkup in items
+        ]
+        body_parts = await self.repository.find_body_parts()
         return EvaluationReportResponse(
             id=checkup_result.id,
             target=EvaluationReportTarget(
@@ -115,6 +141,10 @@ class EvaluationReportService:
                     ),
                 )
             ],
+            total_count=len(results),
+            caution_count=sum(1 for result in results if result.is_caution),
+            body_parts=_count_by_body_part(body_parts, results),
+            results=results,
         )
 
 
@@ -130,6 +160,61 @@ def _to_evaluation(
         unit=small_checkup.unit,
         basic_graph_type=basic_graph_type,
     )
+
+
+def _to_result(
+    detail: CheckupResultDetail, small_checkup: SmallCheckup, gender: int | None
+) -> EvaluationReportResult:
+    criteria = detail.small_checkup_criteria
+    normal_min, normal_max = _normal_range(criteria, gender)
+    return EvaluationReportResult(
+        small_checkup_code=small_checkup.code,
+        small_checkup_name=small_checkup.name,
+        body_part_code=None if small_checkup.body_part is None else small_checkup.body_part.code,
+        large_checkup_code=small_checkup.large_checkup.code,
+        large_checkup_name=small_checkup.large_checkup.name,
+        value=detail.value,
+        unit=detail.unit,
+        normal_min=normal_min,
+        normal_max=normal_max,
+        reference=small_checkup.reference,
+        basic_graph_type=None if criteria is None else criteria.basic_graph_type,
+        is_caution=(
+            None
+            if criteria is None or criteria.basic_graph_type == _TEXT_GRAPH_TYPE
+            else detail.is_warning
+        ),
+    )
+
+
+def _normal_range(
+    criteria: SmallCheckupCriteria | None, gender: int | None
+) -> tuple[float | None, float | None]:
+    """수검자 성별의 정상 범위 (하한, 상한).
+
+    등록할 때 주의를 계산하는 규칙과 같다. 남성이 아니면 여성 기준을 쓰고, 0 은 기준 없음이다.
+    """
+    if criteria is None:
+        return None, None
+    if gender == _MALE:
+        return criteria.male_min or None, criteria.male_max or None
+    return criteria.female_min or None, criteria.female_max or None
+
+
+def _count_by_body_part(
+    body_parts: list[BodyPart], results: list[EvaluationReportResult]
+) -> list[EvaluationReportBodyPart]:
+    totals = Counter(result.body_part_code for result in results)
+    cautions = Counter(result.body_part_code for result in results if result.is_caution)
+    return [
+        EvaluationReportBodyPart(
+            code=body_part.code,
+            name=body_part.name,
+            total_count=totals[body_part.code],
+            caution_count=cautions[body_part.code],
+        )
+        for body_part in body_parts
+    ]
 
 
 def _large_checkup_order(large_checkup: LargeCheckup) -> int:

@@ -34,6 +34,40 @@ class EvaluationReportEvaluation(Schema):
     )
 
 
+class EvaluationReportBodyPart(Schema):
+    code: str = Field(description="신체 부위 코드")
+    name: str = Field(description="신체 부위 이름")
+    total_count: int = Field(description="이 부위의 검사 수")
+    caution_count: int = Field(description="이 부위의 주의 검사 수")
+
+
+class EvaluationReportResult(Schema):
+    """검진 결과의 검사 하나. 정상 범위와 표시 유형은 저장할 때 연결한 해석 기준의 값이다."""
+
+    small_checkup_code: str = Field(description="소분류 코드")
+    small_checkup_name: str = Field(description="소분류 이름")
+    body_part_code: str | None = Field(description="신체 부위 코드. 정하지 않은 검사는 null")
+    large_checkup_code: str = Field(description="대분류 코드")
+    large_checkup_name: str = Field(description="대분류 이름")
+    value: str = Field(description="결과 값")
+    unit: str = Field(description="저장 당시 단위. 없으면 빈 문자열")
+    normal_min: float | None = Field(
+        description="수검자 성별의 정상 범위 하한 (이상). 하한이나 해석 기준이 없으면 null"
+    )
+    normal_max: float | None = Field(
+        description="수검자 성별의 정상 범위 상한 (이하). 상한이나 해석 기준이 없으면 null"
+    )
+    reference: str = Field(description="정상 범위 출처. 없으면 빈 문자열")
+    basic_graph_type: int | None = Field(
+        description="결과 표시 유형. 0 텍스트, 1 음성·양성, 2~4 범위 그래프. "
+        "해석 기준이 없으면 null"
+    )
+    is_caution: bool | None = Field(
+        description="주의 여부. 저장할 때 계산한 값이다. "
+        "텍스트 결과(표시 유형 0)이거나 해석 기준이 없으면 판별하지 않아 null"
+    )
+
+
 class EvaluationReportResponse(Schema):
     """유소견 보고서에 넣는 값 한 벌."""
 
@@ -46,4 +80,13 @@ class EvaluationReportResponse(Schema):
     )
     evaluations: list[EvaluationReportEvaluation] = Field(
         description="유소견 카드. 대분류 코드 번호 순(CA2 < CA10), 그 안은 판정한 순서"
+    )
+    total_count: int = Field(description="전체 검사 수. 신체 부위가 없는 검사도 센다")
+    caution_count: int = Field(description="주의 검사 수. 신체 부위가 없는 검사도 센다")
+    body_parts: list[EvaluationReportBodyPart] = Field(
+        description="신체 부위 전부를 화면에 보이는 순서로. 검사가 없는 부위도 0건으로 넣는다"
+    )
+    results: list[EvaluationReportResult] = Field(
+        description="검진 결과. 대분류 코드 번호 순(CA2 < CA10), 그 안은 저장한 순서. "
+        "소분류가 지워진 줄은 빠진다"
     )
