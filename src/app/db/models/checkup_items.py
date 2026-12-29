@@ -40,6 +40,20 @@ class MiddleCheckup(Model, BaseMixin):
         table = "middle_checkups"
 
 
+class BodyPart(Model, BaseMixin):
+    """검사의 신체 부위. 유소견 보고서에서 부위별로 검사를 센다.
+
+    화면에서 만들거나 고치지 않는다. 마이그레이션으로만 넣는다.
+    """
+
+    code = fields.CharField(max_length=30, unique=True, description="부위 코드 (예: thyroid)")
+    name = fields.CharField(max_length=30, description="화면에 보이는 부위 이름")
+    sort_order = fields.IntField(default=0, description="화면에 보이는 순서")
+
+    class Meta:
+        table = "body_parts"
+
+
 class SmallCheckup(Model, BaseMixin):
     """검사 소분류 = 검사 항목.
 
@@ -107,6 +121,14 @@ class SmallCheckup(Model, BaseMixin):
         default=SmallCheckupValueType.STRING,
         description="결과값 허용 형식. 결과 등록 때 값 형식 검사에 쓴다",
     )
+    body_part: fields.ForeignKeyNullableRelation[BodyPart] = fields.ForeignKeyField(
+        "models.BodyPart",
+        related_name="small_checkups",
+        on_delete=fields.RESTRICT,
+        null=True,
+        description="신체 부위. 정하지 않은 항목은 비어 있다",
+    )
+    body_part_id: int | None
 
     class Meta:
         table = "small_checkups"

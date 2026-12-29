@@ -9,6 +9,7 @@ from app.db.models.accounts import Account, PasswordHistory
 from app.db.models.audit_logs import AuditLog
 from app.db.models.checkup_centers import CenterGroup, CheckupCenter, HospitalCategory
 from app.db.models.checkup_items import (
+    BodyPart,
     LargeCheckup,
     MiddleCheckup,
     SmallCheckup,
@@ -35,6 +36,7 @@ __all__ = [
     "AccessReasonRecord",
     "Account",
     "AuditLog",
+    "BodyPart",
     "CenterGroup",
     "CheckupCenter",
     "CheckupResult",
