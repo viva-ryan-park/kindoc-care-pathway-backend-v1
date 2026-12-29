@@ -35,6 +35,7 @@ from app.evaluations.schemas import (
 from app.evaluations.service import (
     EvaluationService,
     _log_months,
+    alimtalk_client_key,
     derive_evaluation_state,
     find_send_attempt,
     oldest_send_date,
@@ -347,6 +348,14 @@ async def test_download_evaluations_without_state_asks_four_states(
         AccessAction.DOWNLOAD,
         0,
     )
+
+
+def test_alimtalk_client_key_with_largest_number_fits_msghub_column() -> None:
+    # 가장 긴 환경 이름과 id 칸(BIGINT)의 가장 큰 값. UMS_MSG.CLIENT_KEY 는 40자까지다
+    client_key = alimtalk_client_key("local", 2**63 - 1)
+
+    assert client_key == "pw1-evs-local-9223372036854775807"  # pragma: allowlist secret
+    assert len(client_key) <= 40
 
 
 def test_log_months_includes_previous_and_next_month() -> None:

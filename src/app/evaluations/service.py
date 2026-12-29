@@ -891,8 +891,12 @@ def _send_attempts(now: datetime, send_time: time) -> list[datetime]:
 
 
 def alimtalk_client_key(environment: str, schedule_id: int) -> str:
-    """알림톡 키. 예약 줄 하나에 하나다. 메시지허브의 PK 라 같은 예약이 두 번 들어가지 않는다."""
-    return f"evs-{environment}-{schedule_id}"
+    """알림톡 키. 예약 줄 하나에 하나다. 메시지허브의 PK 라 같은 예약이 두 번 들어가지 않는다.
+
+    같은 메시지허브를 쓰는 다른 서비스도 evs-<환경>-<번호> 를 쓴다. 겹치면 그쪽 발송 결과를 우리
+    예약의 결과로 읽으므로 앞에 이 서비스를 뜻하는 pw1 을 붙인다.
+    """
+    return f"pw1-evs-{environment}-{schedule_id}"
 
 
 def derive_evaluation_state(

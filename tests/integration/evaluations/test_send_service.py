@@ -61,7 +61,7 @@ def _service(*, enabled: bool = True) -> EvaluationSendService:
 
 
 def _key(schedule: CheckupResultEvaluationSendSchedule) -> str:
-    return f"evs-test-{schedule.id}"
+    return f"pw1-evs-test-{schedule.id}"
 
 
 async def _given(
@@ -139,6 +139,26 @@ async def test_register_due_schedules_takes_three_days(send_date: date, is_sent:
     await _service().register_due_schedules(_SEND_AT)
 
     assert await _keys() == ([_key(schedule)] if is_sent else [])
+
+
+async def test_other_service_message_with_same_number_is_not_taken_as_ours() -> None:
+    schedule = await _given()
+    # 같은 메시지허브를 쓰는 다른 서비스가 같은 환경, 같은 번호로 넣어 이미 나간 알림톡
+    await UmsMsg.create(
+        client_key=f"evs-test-{schedule.id}",
+        traffic_type="normal",
+        req_date=_SEND_AT,
+        msg_status="complete",
+        template_code=_TEMPLATE_CODE,
+        done_code="10000",
+    )
+
+    await _service().run_cycle(_SEND_AT)
+    await _service().run_cycle(_SEND_AT + timedelta(minutes=10))
+
+    # 우리 알림톡도 들어가고, 다른 서비스의 결과를 우리 결과로 읽지 않는다
+    assert (await UmsMsg.get(client_key=_key(schedule))).msg_status == "ready"
+    assert (await _saved(schedule)).status == EvaluationSendStatus.RESERVED
 
 
 async def test_register_due_schedules_skips_closed_and_claimed() -> None:
