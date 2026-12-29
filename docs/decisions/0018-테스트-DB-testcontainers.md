@@ -1,7 +1,7 @@
 # 0018. 테스트 DB 는 testcontainers 로 띄운다
 
 - 상태: 채택
-- 관련: ADR 0002(결정 원칙), `docs/conventions.md` §13
+- 관련: `docs/conventions.md` §13
 
 ## 배경
 
@@ -23,7 +23,7 @@ CI 는 러너에 설치된 MySQL 을 켜서 DB 를 만든다. 동작은 하지�
 ## 결정
 
 - `tests/conftest.py` 의 세션 fixture 가 `testcontainers[mysql]` 로 MySQL 9.7 컨테이너를 띄우고, 마이그레이션을 적용한다.
-- 테스트마다 데이터를 격리한다 (트랜잭션 롤백 또는 테이블 비우기 — 구현 단계에서 Tortoise 1.x 에 맞는 방식으로 정한다).
+- 테스트마다 데이터를 격리한다. 통합 테스트가 하나 끝날 때마다 모든 테이블을 비운다 (`tests/integration/conftest.py`).
 - 로컬과 CI 모두 `make test` 하나로 실행한다.
 
 ## 결과
@@ -38,6 +38,4 @@ CI 는 러너에 설치된 MySQL 을 켜서 DB 를 만든다. 동작은 하지�
 
 - 로컬에 Docker 가 필요하다 (팀은 이미 Docker 를 쓴다).
 - 테스트 세션 시작마다 컨테이너 기동 시간(수 초~십수 초)이 든다.
-- `pytest-xdist` 로 병렬 실행하면 워커마다 컨테이너가 하나씩 뜬다. 병렬 수만큼 메모리를 쓰므로 워커 수를 제한한다.
 - **CI**: MySQL 을 켜고 DB 를 만드는 단계가 빠진다. GitHub Actions 의 Ubuntu 러너는 Docker 를 기본 제공한다.
-- **배포**: 영향 없음.

@@ -1,7 +1,7 @@
 # 0006. 라우팅은 FastAPI 표준 `APIRouter` 로 한다
 
 - 상태: 채택
-- 관련: ADR 0002(결정 원칙), ADR 0005(예외 계층), `docs/conventions.md` §3, §6
+- 관련: ADR 0005(예외 계층), `docs/conventions.md` §3, §6
 
 ## 배경
 
@@ -45,10 +45,9 @@
 - 상태 코드(201, 204)와 PATCH 를 규약 §3 대로 쓴다.
 - 경로는 도메인의 `router.py` 에 있고, `src/app/api.py` 에는 도메인마다 `include_router` 한 줄만 추가한다.
 - FastAPI 공식 문서와 예제를 그대로 적용할 수 있어 새로 온 사람이 바로 읽는다.
-- 동작형 엔드포인트(`POST /orders/{id}/cancellations`)도 같은 방식으로 만든다.
+- 동작형 엔드포인트(`POST /checkup-results/{checkupResultId}/access-reasons`)도 같은 방식으로 만든다.
 
 **영향**
 
 - 라우트마다 데코레이터 인자(`response_model`, `summary` 등)를 직접 쓰므로 코드가 조금 길어진다. 빠뜨림은 리뷰와 규약으로 막는다.
 - `BaseResource`·`create_router()` 에 익숙한 팀원은 방식이 바뀐다. 가이드의 "새 도메인 만들기"에서 예제로 설명한다.
-- 배포·CI 영향 없음.

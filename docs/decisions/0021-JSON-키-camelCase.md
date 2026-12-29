@@ -1,20 +1,19 @@
 # 0021. JSON 키는 camelCase 로 주고받는다
 
 - 상태: 채택
-- 관련: 규약 §3, §4, §5.2, ADR 0004(응답 envelope, 예정), ADR 0010(페이지네이션, 예정)
+- 관련: 규약 §3, §4, §5.2
 
 ## 배경
 
-템플릿은 envelope 의 `requestId` 한 칸만 필드 별칭으로 camelCase 로 주고, `data` 안과 쿼리 파라미터는 snake_case 로 두었다.
-여러 서비스가 같은 응답 모양을 쓴다는 전제였다. 이 서비스는 다른 서비스와 연동하지 않고, 화면(웹)은 JavaScript 라
-camelCase 가 화면의 이름 규칙이다. 파이썬 코드와 DB 는 snake_case 를 그대로 쓰고 싶다.
+이 API 는 이 서비스의 화면(웹)이 쓴다. 화면은 JavaScript 라 camelCase 가 이름 규칙이고,
+파이썬 코드와 DB 는 snake_case 가 이름 규칙이다.
 
 ## 고려한 대안
 
 | 대안 | 판단 |
 |---|---|
-| snake_case 유지 | 기존 서비스와 같고 바꿀 것이 없다. 화면 코드에 snake_case 키가 섞인다 |
-| 필드마다 `alias` 적기 (`requestId` 방식) | 모든 스키마의 모든 칸에 적어야 하고, 빠뜨리면 그 칸만 snake_case 로 나간다. 도구로 잡기 어렵다 |
+| snake_case 로 주고받기 | 바꿀 것이 없지만, 화면 코드에 snake_case 키가 섞인다 |
+| 필드마다 `alias` 적기 | 모든 스키마의 모든 칸에 적어야 하고, 빠뜨리면 그 칸만 snake_case 로 나간다. 도구로 잡기 어렵다 |
 | 응답 클래스에서 키 바꾸기 (`CamelResponse`) | 응답은 바뀌지만 들어오는 키, API 문서(Swagger), 검증 오류의 칸 위치를 바꾸는 코드를 따로 만들어야 한다 |
 | **스키마 베이스에서 별칭 자동 생성 (채택)** | `Schema` 의 `alias_generator=to_camel` 한 줄로 응답·요청·쿼리·검증 오류 위치·문서가 함께 camelCase 가 된다. pydantic·FastAPI 기본 기능이다 |
 
@@ -40,4 +39,4 @@ camelCase 가 화면의 이름 규칙이다. 파이썬 코드와 DB 는 snake_ca
 - 코드 안에서 요청 스키마를 만들 때 `model_validate({...}, by_name=True)` 를 쓴다 (관리자 만들기 명령, 단위 테스트).
 - 코드 안에서 스키마를 dict 로 바꿀 때 `model_dump(by_alias=False)` 를 준다. 주지 않으면 camelCase 키가 나온다.
 - 스키마가 아닌 dict(에러 `details` 등)는 자동으로 바뀌지 않아 키를 camelCase 로 적는다.
-- Pathway 웹은 snake_case 키를 읽고 있어 함께 고쳐야 한다.
+- AI 서버와 주고받는 것은 이 규칙을 쓰지 않는다 (ADR 0022).
