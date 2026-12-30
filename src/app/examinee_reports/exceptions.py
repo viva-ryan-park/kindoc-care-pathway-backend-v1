@@ -7,7 +7,10 @@ from app.core.exceptions import (
 
 
 class ExamineeReportNotFoundError(NotFoundError):
-    """없는 링크, 발송성공한 적 없음, 볼 수 있는 기간이 지남. 어느 것인지 알려 주지 않는다."""
+    """없는 링크, 유소견 알림톡을 보낸 적 없음, 볼 수 있는 기간이 지남.
+
+    어느 것인지 알려 주지 않는다.
+    """
 
     code = "EXAMINEE_REPORT_NOT_FOUND"
     message = "볼 수 있는 보고서가 없습니다."

@@ -183,18 +183,28 @@ def test_hash_token_same_token_returns_same_sha256_hex() -> None:
 
 def test_examinee_token_round_trip() -> None:
     expires_at = _expires_in(1800)
-    token = encode_examinee_token(report_key="report-key", expires_at=expires_at, secret=_SECRET)
+    token = encode_examinee_token(
+        report_type="FOLLOW_UP", report_key="report-key", expires_at=expires_at, secret=_SECRET
+    )
 
     claims = decode_examinee_token(token, _SECRET)
-    assert (claims.report_key, claims.expires_at) == ("report-key", expires_at)
-    # 보고서 키와 만료 시각만 들어 있다
-    assert set(jwt.decode(token, options={"verify_signature": False})) == {"report_key", "exp"}
+    assert (claims.report_type, claims.report_key, claims.expires_at) == (
+        "FOLLOW_UP",
+        "report-key",
+        expires_at,
+    )
+    # 보고서 종류와 키, 만료 시각만 들어 있다
+    assert set(jwt.decode(token, options={"verify_signature": False})) == {
+        "report_type",
+        "report_key",
+        "exp",
+    }
 
 
 @pytest.mark.parametrize("algorithm", ["HS384", "HS512"])
 def test_examinee_token_signed_like_account_token_raises(algorithm: str) -> None:
     # 필요한 값이 다 있어도 계정 토큰의 서명 방식이면 받지 않는다
-    payload = {"report_key": "report-key", "exp": _expires_in(1800)}
+    payload = {"report_type": "FOLLOW_UP", "report_key": "report-key", "exp": _expires_in(1800)}
 
     with pytest.raises(InvalidTokenError):
         decode_examinee_token(jwt.encode(payload, _SECRET, algorithm=algorithm), _SECRET)
@@ -202,7 +212,10 @@ def test_examinee_token_signed_like_account_token_raises(algorithm: str) -> None
 
 def test_examinee_token_expired_raises() -> None:
     token = encode_examinee_token(
-        report_key="report-key", expires_at=_expires_in(-1), secret=_SECRET
+        report_type="FOLLOW_UP",
+        report_key="report-key",
+        expires_at=_expires_in(-1),
+        secret=_SECRET,
     )
 
     with pytest.raises(TokenExpiredError):
@@ -213,9 +226,18 @@ def test_examinee_token_expired_raises() -> None:
     "token",
     [
         encode_examinee_token(
-            report_key="report-key", expires_at=_expires_in(1800), secret=_OTHER_SECRET
+            report_type="FOLLOW_UP",
+            report_key="report-key",
+            expires_at=_expires_in(1800),
+            secret=_OTHER_SECRET,
         ),
-        encode_examinee_token(report_key="", expires_at=_expires_in(1800), secret=_SECRET),
+        encode_examinee_token(
+            report_type="FOLLOW_UP", report_key="", expires_at=_expires_in(1800), secret=_SECRET
+        ),
+        # 보고서 종류가 없는 토큰
+        encode_examinee_token(
+            report_type="", report_key="report-key", expires_at=_expires_in(1800), secret=_SECRET
+        ),
         _access_token(),
         _refresh_token(),
         "",

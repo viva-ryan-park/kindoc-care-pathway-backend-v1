@@ -19,6 +19,7 @@ from app.db.models import (
 )
 from app.enums.accounts import AccountRole
 from app.enums.checkup_results import SendState, SummaryKind
+from app.enums.examinee_reports import ExamineeReportType
 from app.enums.health_ages import HealthAgeOrgan
 from app.examinee_reports.repository import ExamineeReportRepository
 from app.examinee_reports.router import EXAMINEE_COOKIE_NAME
@@ -56,9 +57,16 @@ def _expires_at(minutes: int = 30) -> datetime:
     return datetime.now(UTC).replace(microsecond=0) + timedelta(minutes=minutes)
 
 
-def _token(report_key: str, expires_at: datetime | None = None) -> str:
+def _token(
+    report_key: str,
+    expires_at: datetime | None = None,
+    report_type: ExamineeReportType = ExamineeReportType.FOLLOW_UP,
+) -> str:
     return encode_examinee_token(
-        report_key=report_key, expires_at=expires_at or _expires_at(), secret=TEST_JWT_SECRET
+        report_type=report_type,
+        report_key=report_key,
+        expires_at=expires_at or _expires_at(),
+        secret=TEST_JWT_SECRET,
     )
 
 
@@ -191,6 +199,11 @@ def _other_report_token(_report_key: str) -> str:
     return _token("3f2b8c1e-9a4d-4c7b-8e21-5d6f0a9b1c2d")
 
 
+def _evaluation_report_token(report_key: str) -> str:
+    # 유소견 보고서의 본인인증은 연락처를 보지 않아 추적관찰 보고서에 쓸 수 없다
+    return _token(report_key, report_type=ExamineeReportType.EVALUATION)
+
+
 def _account_token(report_key: str) -> str:
     return encode_access_token(
         user_key=report_key,
@@ -201,7 +214,8 @@ def _account_token(report_key: str) -> str:
 
 
 @pytest.mark.parametrize(
-    "make_token", [_no_token, _expired_token, _other_report_token, _account_token]
+    "make_token",
+    [_no_token, _expired_token, _other_report_token, _evaluation_report_token, _account_token],
 )
 async def test_get_report_without_verification_returns_401_without_record(
     client: AsyncClient, checkup_result: CheckupResult, make_token: Any

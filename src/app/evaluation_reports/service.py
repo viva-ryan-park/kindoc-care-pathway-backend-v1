@@ -54,7 +54,7 @@ _TEXT_GRAPH_TYPE = 0
 
 
 class EvaluationReportService:
-    """유소견 보고서. 관리자·병원 담당자가 검진 결과 한 건을 미리 본다."""
+    """유소견 보고서. 관리자·병원 담당자의 미리보기와 수검자용이 같은 내용이다."""
 
     def __init__(
         self,
@@ -98,6 +98,20 @@ class EvaluationReportService:
             )
         )
         return report
+
+    async def build_examinee_report(self, checkup_result_id: int) -> EvaluationReportResponse:
+        """본인인증한 수검자에게 보일 보고서 한 벌. 지금 저장된 값으로 만든다.
+
+        계정 권한을 보지 않고 열람 기록도 남기지 않는다. 부르는 쪽이 본인인증을 확인하고
+        수검자 열람 기록을 남긴다.
+
+        - 없는 결과: CheckupResultNotFoundError (404)
+        """
+        async with in_transaction(DEFAULT_CONNECTION):
+            dispatch = await self.repository.find_dispatch(checkup_result_id)
+            if dispatch is None:
+                raise CheckupResultNotFoundError()
+            return await self._build_report(dispatch)
 
     async def _find_dispatch(
         self, checkup_result_id: int, accessible_center_ids: list[int] | None

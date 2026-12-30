@@ -17,56 +17,16 @@ from app.db.models import (
     ExamineeAccessLog,
 )
 from app.examinee_reports.router import EXAMINEE_COOKIE_NAME
-from app.integrations.portone.client import PortoneClient
-from app.integrations.portone.dependencies import get_portone_client
 from app.lib.tokens import decode_examinee_token
 from tests.conftest import TEST_JWT_SECRET
 from tests.factories.accounts import PASSWORD, create_account
 from tests.factories.checkup_centers import create_checkup_center
 from tests.factories.checkup_results import create_checkup_result, create_checkup_result_dispatch
+from tests.integration.examinee_reports.conftest import FakePortone
 from tests.logins import post_login
 
 _URL = "/api/v1/examinee-reports/follow-up"
 _VERIFICATION_ID = "imp_123456789012"
-
-
-class _FakePortone:
-    """포트원 대신 인증한 사람을 돌려준다. 기본은 더미 수검자 본인이다."""
-
-    def __init__(self) -> None:
-        self.person: dict[str, Any] = {
-            "certified": True,
-            "name": "홍길동",
-            "birthday": "1980-01-02",
-            "gender": "male",
-            "phone": "01012345678",
-        }
-        self.status_code = 200
-        self.requests: list[httpx.Request] = []
-
-    def handle(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append(request)
-        if request.method == "POST":
-            return httpx.Response(200, json={"code": 0, "response": {"access_token": "token"}})
-        return httpx.Response(self.status_code, json={"code": 0, "response": self.person})
-
-    def client(self, api_key: str | None = "unit-test-only-key") -> PortoneClient:
-        return PortoneClient(
-            api_key=api_key,
-            api_secret="unit-test-only-secret",  # pragma: allowlist secret
-            connect_timeout_seconds=1,
-            read_timeout_seconds=1,
-            delete_after_read=False,
-            transport=httpx.MockTransport(self.handle),
-        )
-
-
-@pytest.fixture
-def portone(app: FastAPI) -> Iterator[_FakePortone]:
-    fake = _FakePortone()
-    app.dependency_overrides[get_portone_client] = lambda: fake.client()
-    yield fake
-    app.dependency_overrides.pop(get_portone_client, None)
 
 
 @pytest.fixture
@@ -122,7 +82,7 @@ async def test_path_without_report_type_returns_404(
 
 
 async def test_verify_identity_sets_cookie_for_thirty_minutes(
-    client: AsyncClient, checkup_result: CheckupResult, portone: _FakePortone
+    client: AsyncClient, checkup_result: CheckupResult, portone: FakePortone
 ) -> None:
     before = datetime.now(UTC).replace(microsecond=0)
 
@@ -143,7 +103,11 @@ async def test_verify_identity_sets_cookie_for_thirty_minutes(
         f"path=/api/v1/examinee-reports/follow-up/{checkup_result.result_key}",
     }
     claims = decode_examinee_token(token, TEST_JWT_SECRET)
-    assert (claims.report_key, claims.expires_at) == (checkup_result.result_key, expires_at)
+    assert (claims.report_type, claims.report_key, claims.expires_at) == (
+        "FOLLOW_UP",
+        checkup_result.result_key,
+        expires_at,
+    )
     # 토큰은 쿠키로만 준다
     assert token not in response.text
     assert portone.requests[-1].url.path == f"/certifications/{_VERIFICATION_ID}"
@@ -162,7 +126,7 @@ async def test_verify_identity_sets_cookie_for_thirty_minutes(
 async def test_verify_identity_any_different_value_returns_403_and_records(
     client: AsyncClient,
     checkup_result: CheckupResult,
-    portone: _FakePortone,
+    portone: FakePortone,
     different: dict[str, str],
 ) -> None:
     portone.person |= different
@@ -179,7 +143,7 @@ async def test_verify_identity_any_different_value_returns_403_and_records(
 
 @pytest.mark.parametrize("missing", ["target_birthday", "target_gender"])
 async def test_verify_identity_missing_saved_value_returns_403(
-    client: AsyncClient, checkup_result: CheckupResult, portone: _FakePortone, missing: str
+    client: AsyncClient, checkup_result: CheckupResult, portone: FakePortone, missing: str
 ) -> None:
     await CheckupResult.filter(id=checkup_result.id).update(**{missing: None})
 
@@ -189,7 +153,7 @@ async def test_verify_identity_missing_saved_value_returns_403(
 
 
 async def test_verify_identity_ignores_phone_hyphen_and_name_case(
-    client: AsyncClient, checkup_result: CheckupResult, portone: _FakePortone
+    client: AsyncClient, checkup_result: CheckupResult, portone: FakePortone
 ) -> None:
     await CheckupResult.filter(id=checkup_result.id).update(
         target_name="John Kim", target_gender=2, target_birthday=date(1990, 3, 4)
@@ -210,7 +174,7 @@ async def test_verify_identity_ignores_phone_hyphen_and_name_case(
 
 
 async def test_verify_identity_portone_failure_returns_502_without_record(
-    client: AsyncClient, checkup_result: CheckupResult, portone: _FakePortone
+    client: AsyncClient, checkup_result: CheckupResult, portone: FakePortone
 ) -> None:
     portone.status_code = 404
 
@@ -235,7 +199,7 @@ async def _expired(checkup_result: CheckupResult) -> str:
 
 @pytest.mark.parametrize("given", [_unknown, _expired])
 async def test_not_viewable_report_returns_same_404_without_portone(
-    client: AsyncClient, checkup_result: CheckupResult, portone: _FakePortone, given: Any
+    client: AsyncClient, checkup_result: CheckupResult, portone: FakePortone, given: Any
 ) -> None:
     report_key = await given(checkup_result)
 
@@ -283,7 +247,7 @@ async def test_local_verification_without_portone_key(
 
 @pytest.mark.usefixtures("local_verification")
 async def test_local_verification_with_portone_key_uses_portone(
-    client: AsyncClient, checkup_result: CheckupResult, portone: _FakePortone
+    client: AsyncClient, checkup_result: CheckupResult, portone: FakePortone
 ) -> None:
     portone.status_code = 404
 
@@ -304,7 +268,7 @@ async def test_local_match_is_rejected_when_local_verification_is_off(
 
 
 async def test_examinee_token_is_not_accepted_as_account_token(
-    client: AsyncClient, checkup_result: CheckupResult, portone: _FakePortone
+    client: AsyncClient, checkup_result: CheckupResult, portone: FakePortone
 ) -> None:
     response = await _verify(client, checkup_result.result_key)
     match = re.match(rf"{EXAMINEE_COOKIE_NAME}=([^;]+)", response.headers["set-cookie"])
@@ -319,7 +283,7 @@ async def test_examinee_token_is_not_accepted_as_account_token(
 
 
 async def test_account_login_does_not_replace_identity_verification(
-    client: AsyncClient, checkup_result: CheckupResult, portone: _FakePortone
+    client: AsyncClient, checkup_result: CheckupResult, portone: FakePortone
 ) -> None:
     account = await create_account()
     login = await post_login(client, json={"email": account.email, "password": PASSWORD})
