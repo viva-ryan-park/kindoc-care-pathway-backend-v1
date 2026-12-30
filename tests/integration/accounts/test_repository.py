@@ -393,7 +393,7 @@ async def test_delete_account_with_password_history_raises_integrity_error(
 async def test_create_account_unknown_center_raises_integrity_error(
     repository: AccountRepository,
 ) -> None:
-    # 계정의 소속 센터는 외래키다 (0009 마이그레이션).
+    # 계정의 소속 센터는 외래키다.
     with pytest.raises(IntegrityError):
         await repository.create_account(_create_data("kim@kindoc.care", center_id=999_999))
 

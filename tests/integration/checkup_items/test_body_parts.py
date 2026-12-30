@@ -1,4 +1,4 @@
-"""검사항목과 신체 부위 연결의 외래키 제약(0013) 통합 테스트."""
+"""검사항목과 신체 부위 연결의 외래키 제약 통합 테스트."""
 
 import pytest
 from tortoise.exceptions import IntegrityError

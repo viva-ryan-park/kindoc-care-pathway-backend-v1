@@ -70,7 +70,18 @@ SQL 을 꼭 읽어 본다 — 컬럼 타입, null 여부, 인덱스, FK 동작(`
 uv run tortoise makemigrations --empty -n <이름> models
 ```
 
-빈 파일에 `RunSQL` 로 제약을 거는 SQL 과 되돌리는 SQL 을 쓴다. `migrations/0013_body_part_foreign_key.py` 를 본다.
+빈 파일에 `RunSQL` 로 제약을 거는 SQL 과 되돌리는 SQL 을 쓴다. 제약과 함께 생긴 인덱스도 되돌릴 때 지운다.
+
+```python
+operations = [
+    ops.RunSQL(
+        "ALTER TABLE `<테이블>` ADD CONSTRAINT `fk_<테이블>_<칸>` "
+        "FOREIGN KEY (`<칸>`) REFERENCES `<대상 테이블>` (`id`) ON DELETE RESTRICT",
+        "ALTER TABLE `<테이블>` DROP FOREIGN KEY `fk_<테이블>_<칸>`, "
+        "DROP INDEX `fk_<테이블>_<칸>`",
+    ),
+]
+```
 
 ## 3. 도메인 폴더 — `checkup_centers/` 를 복사
 
