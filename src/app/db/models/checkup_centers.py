@@ -8,7 +8,7 @@ from app.enums.checkup_centers import CenterAccessScope
 class HospitalCategory(Model, BaseMixin):
     """병원규모.
 
-    추가·수정 기능이 없다. 담당자가 DB 에 직접 넣는다 (docs/guide/center-data-import.md).
+    추가·수정 기능이 없다. 마이그레이션으로만 넣는다.
     """
 
     # DB 칸 이름은 node_code 다.

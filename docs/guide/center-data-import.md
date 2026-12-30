@@ -1,39 +1,26 @@
 # 센터 처음 데이터 넣기
 
 기존 서비스(adoc-backend) 운영 DB 의 센터 데이터를 Pathway DB(개발·QA·운영)에 **환경마다 한 번** 넣는 순서다.
-담당자가 직접 실행한다. 운영 데이터는 저장소에 넣지 않는다 (마이그레이션은 이 세 테이블을 비운 채로 만든다).
+담당자가 직접 실행한다. 운영 데이터는 저장소에 넣지 않는다 (마이그레이션은 이 두 테이블을 비운 채로 만든다).
+모든 환경이 같은 값을 쓰는 병원규모(`hospital_categories`)와 검사항목은 마이그레이션이 넣는다.
 
 로컬과 테스트는 운영 데이터를 쓰지 않는다. `tests/factories/checkup_centers.py` 의 함수로 만든다.
 
 ## 넣는 테이블과 차례
 
-외래키 때문에 이 차례를 지킨다. 세 테이블 모두 **기존 id 를 그대로** 넣는다 (센터·병원대분류 번호가 기존과 같아야 한다).
+외래키 때문에 이 차례를 지킨다. 두 테이블 모두 **기존 id 를 그대로** 넣는다 (센터·병원대분류 번호가 기존과 같아야 한다).
 
 | 차례 | 테이블 | 방법 |
 |---|---|---|
-| 1 | `hospital_categories` (병원규모) | 기존 테이블 데이터를 그대로 넣는다 (칸이 같다) |
-| 2 | `center_groups` (병원대분류) | 기존 테이블 데이터를 그대로 넣는다 (칸이 같다) |
-| 3 | `checkup_centers` (센터) | 기존 테이블에서 Pathway 칸만 골라 넣는다 (칸이 다르다) |
+| 1 | `center_groups` (병원대분류) | 기존 테이블 데이터를 그대로 넣는다 (칸이 같다) |
+| 2 | `checkup_centers` (센터) | 기존 테이블에서 Pathway 칸만 골라 넣는다 (칸이 다르다) |
 
 ## 0. 준비
 
-1. Pathway DB 에 마이그레이션을 끝까지 적용한다 (`make migrate`, 운영은 배포 절차). 세 테이블이 비어 있어야 한다.
-
+1. Pathway DB 에 마이그레이션을 끝까지 적용한다 (`make migrate`, 운영은 배포 절차). 두 테이블이 비어 있어야 한다.
 2. 기존 운영 DB 는 **읽기만** 한다. 아래 SQL 가운데 "기존 DB" 라고 적은 것만 기존 DB 에서 실행한다.
 
-## 1. 병원규모 (`hospital_categories`)
-
-칸이 기존과 같으므로 데이터만 뽑아 그대로 넣는다. 쓰지 않는 병원규모도 모두 넣는다.
-관리자 화면의 병원규모 선택지는 화면 코드에 고정된 4개(HC1~HC4)이고, API 는 받은 이름·코드로 이 테이블에서 찾는다.
-
-```bash
-# 기존 DB
-mysqldump --no-create-info --complete-insert --skip-triggers <기존 DB 이름> hospital_categories > hospital_categories.sql
-# Pathway DB
-mysql <Pathway DB 이름> < hospital_categories.sql
-```
-
-## 2. 병원대분류 (`center_groups`)
+## 1. 병원대분류 (`center_groups`)
 
 칸이 기존과 같으므로 데이터만 뽑아 그대로 넣는다.
 
@@ -59,7 +46,7 @@ mysql <Pathway DB 이름> < center_groups.sql
 ```
 
 결과가 있으면 같은 이름 가운데 번호가 가장 작은 행만 넣고 나머지는 건너뛴다.
-건너뛴 병원대분류를 쓰던 센터는 3 단계에서 같은 이름의 넣은 행에 연결한다.
+건너뛴 병원대분류를 쓰던 센터는 2 단계에서 같은 이름의 넣은 행에 연결한다.
 
 1. 기존 데이터를 임시 테이블 `legacy_center_groups` 에 받는다.
 
@@ -88,9 +75,9 @@ mysql <Pathway DB 이름> < center_groups.sql
    );
    ```
 
-3. 임시 테이블은 3 단계에서 쓰므로 지우지 않는다.
+3. 임시 테이블은 2 단계에서 쓰므로 지우지 않는다.
 
-## 3. 센터 (`checkup_centers`)
+## 2. 센터 (`checkup_centers`)
 
 Pathway 의 `checkup_centers` 는 기존 테이블 가운데 병원 등록 '기본정보' 칸만 가진다.
 기존 데이터를 임시 테이블에 그대로 받은 뒤 필요한 칸만 옮기고 임시 테이블을 지운다.
@@ -124,7 +111,7 @@ FROM legacy_checkup_centers;
 DROP TABLE legacy_checkup_centers;
 ```
 
-2 단계에서 같은 이름을 건너뛰었으면 위 SQL 대신 아래를 실행한다.
+1 단계에서 같은 이름을 건너뛰었으면 위 SQL 대신 아래를 실행한다.
 
 ```sql
 -- Pathway DB
@@ -143,18 +130,17 @@ DROP TABLE legacy_checkup_centers;
 DROP TABLE legacy_center_groups;
 ```
 
-`INSERT ... SELECT` 가 외래키 오류로 실패하면 1·2 단계에서 빠진 병원규모·병원대분류가 있는 것이다.
-빠진 값을 넣고 다시 실행한다.
+`INSERT ... SELECT` 가 외래키 오류로 실패하면 1 단계에서 빠진 병원대분류가 있거나, 기존 DB 의 병원규모가 Pathway 와 다른 것이다.
+원인을 확인하고 다시 실행한다.
 
-## 4. 확인
+## 3. 확인
 
-건수를 기존 DB 와 비교한다. 세 값이 모두 같아야 한다.
-2 단계에서 건너뛴 만큼 병원대분류 건수가 적다.
+건수를 기존 DB 와 비교한다. 두 값이 모두 같아야 한다.
+1 단계에서 건너뛴 만큼 병원대분류 건수가 적다.
 
 ```sql
 -- 기존 DB 와 Pathway DB 에서 각각
 SELECT
-    (SELECT COUNT(*) FROM hospital_categories) AS hospital_category_count,
     (SELECT COUNT(*) FROM center_groups)       AS center_group_count,
     (SELECT COUNT(*) FROM checkup_centers)     AS center_count;
 ```

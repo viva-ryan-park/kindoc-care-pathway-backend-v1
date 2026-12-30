@@ -679,6 +679,7 @@ service:
   이유: Tortoise 기본값(클래스 이름 소문자)에 맡기면 클래스 이름을 바꿀 때 테이블 이름도 바뀐다.
 - [마이그레이션](guide/glossary.md#migration)은 Tortoise 내장 CLI 로 만든다 (`make makemigrations`, `make migrate`).
   생성된 파일은 손으로 고치지 않는다. 데이터 변환이 필요하면 `RunPython`/`RunSQL` 마이그레이션을 따로 만든다.
+  모든 환경이 같은 값을 쓰는 기초 데이터도 마이그레이션으로 넣고, 값은 `migrations/base_data/` 에 둔다 (ADR 0003).
   있는 테이블에 외래키 칸을 추가하면 외래키 제약도 `RunSQL` 마이그레이션으로 따로 건다 (ADR 0003).
   이유: Tortoise 의 MySQL `AddField` 는 칸만 만들고 제약을 오류 없이 빠뜨린다.
 - [트랜잭션](guide/glossary.md#transaction)은 service 에서 `in_transaction(DEFAULT_CONNECTION)` 으로 연다. repository 는 트랜잭션을 열지 않는다.

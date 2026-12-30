@@ -1,0 +1,17 @@
+[
+{"id": 1, "legacy_code": 1, "name": "상급병원", "description": "보건복지부 지정 병원", "code": "HC1", "sort": 4},
+{"id": 2, "legacy_code": 11, "name": "종합병원", "description": "병상 100개 이상의 병원", "code": "HC2", "sort": 3},
+{"id": 3, "legacy_code": 21, "name": "병원", "description": "병상 30개 이상의 병원", "code": "HC3", "sort": 2},
+{"id": 4, "legacy_code": 31, "name": "의원", "description": "병상 30개 미만의 병원", "code": "HC4", "sort": 1},
+{"id": 5, "legacy_code": 92, "name": "한방병원", "description": "병상 30개 이상의 병원", "code": "HC5", "sort": 6},
+{"id": 6, "legacy_code": 75, "name": "보건의료원", "description": "", "code": "HC6", "sort": 0},
+{"id": 7, "legacy_code": 28, "name": "요양병원", "description": "요양병상 30개 이상의 병원", "code": "HC7", "sort": 7},
+{"id": 8, "legacy_code": 41, "name": "치과병원", "description": "별도 병상 요건 없음", "code": "HC8", "sort": 5},
+{"id": 9, "legacy_code": 81, "name": "약국", "description": "", "code": "HC9", "sort": 0},
+{"id": 10, "legacy_code": 93, "name": "한의원", "description": "", "code": "HC10", "sort": 0},
+{"id": 11, "legacy_code": 51, "name": "치과의원", "description": "", "code": "HC11", "sort": 0},
+{"id": 12, "legacy_code": 72, "name": "보건지소", "description": "", "code": "HC12", "sort": 0},
+{"id": 13, "legacy_code": 73, "name": "보건진료소", "description": "", "code": "HC13", "sort": 0},
+{"id": 14, "legacy_code": 71, "name": "보건소", "description": "", "code": "HC14", "sort": 0},
+{"id": 15, "legacy_code": 61, "name": "조산원", "description": "", "code": "HC15", "sort": 0}
+]
