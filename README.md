@@ -30,7 +30,7 @@ make up
 make migrate
 ```
 
-테이블을 만든다 (마이그레이션 적용).
+테이블을 만들고 검사항목, 유소견 판정 기준, 병원규모 같은 기초 데이터를 넣는다 (마이그레이션 적용).
 
 ```bash
 make create-admin email=admin@example.com name=관리자

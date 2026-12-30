@@ -78,7 +78,7 @@ async def app(database_url: str) -> AsyncIterator[FastAPI]:
     await Tortoise.close_connections()
     await Tortoise.init(config=build_tortoise_config(database_url, database_url))
     await generate_schema_for_client(Tortoise.get_connection(MSGHUB_CONNECTION), safe=True)
-    # 마이그레이션이 넣은 데이터(신체 부위)를 비워 첫 테스트도 빈 DB 에서 시작한다
+    # 마이그레이션이 넣은 기초 데이터를 비워 첫 테스트도 빈 DB 에서 시작한다
     async with in_transaction(DEFAULT_CONNECTION):
         await truncate_all_models()
     await Tortoise.close_connections()
