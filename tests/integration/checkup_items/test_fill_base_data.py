@@ -1,7 +1,6 @@
 """기초 데이터 마이그레이션(0002) 통합 테스트."""
 
-import importlib.util
-from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -15,19 +14,12 @@ from app.db.models import (
     SmallCheckupCriteria,
 )
 
-_PATH = Path(__file__).parents[3] / "migrations" / "0002_fill_base_data.py"
 _MODELS = (HospitalCategory, LargeCheckup, MiddleCheckup, SmallCheckup, SmallCheckupCriteria)
 
 
 @pytest.fixture
-def migration() -> Any:
-    # 파일 이름이 숫자로 시작해 import 문으로 읽을 수 없다
-    spec = importlib.util.spec_from_file_location("fill_base_data", _PATH)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def migration(load_migration: Callable[[str], Any]) -> Any:
+    return load_migration("0002_fill_base_data")
 
 
 async def _counts() -> list[int]:
